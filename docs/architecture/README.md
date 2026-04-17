@@ -1,0 +1,129 @@
+# Architecture
+
+TritonDrive is a storage gateway that stores encrypted, redundantly-coded data
+across consumer and commercial cloud accounts, and presents it back through
+ordinary storage protocols.
+
+## Layers
+
+![TritonDrive layer architecture: each layer, its job, and the contract at each boundary](layers.svg)
+
+The diagram shows each layer's job, the Go contract at each boundary, the
+plaintext/ciphertext trust line, and how much of each layer exists in code
+today. The source is [`layers.svg`](layers.svg); edit it by hand, and keep it in
+step with the packages under `src/internal/`.
+
+Compact form:
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ L4   Web application (React)          just another client    │
+├──────────────────────────────────────────────────────────────┤
+│ L3b  Protocol adapters    S3 │ SFTP │ WebDAV │ FTP │ HTTP    │
+│ L3a  VFS core             namespace, metadata, CoW, locking  │
+├──────────────────────────────────────────────────────────────┤
+│ L2   Crypto               framed AEAD, per-file DEK, KEK     │
+├──────────────────────────────────────────────────────────────┤
+│ L1c  Cache                local disk, holds ciphertext       │
+│ L1b  Redundancy           replication / erasure coding       │
+│ L1a  Backends             Google Drive │ S3 │ R2 │ B2        │
+└──────────────────────────────────────────────────────────────┘
+```
+
+Source layout mirrors this exactly, under `src/internal/`.
+
+## The rule that keeps it honest
+
+**Each layer talks only to the one directly below it.**
+
+An adapter that reaches past the VFS into the crypto or block layer will
+invent its own consistency rules, and overlapping access through two protocols
+will corrupt data in ways that are very hard to diagnose. This is the one
+architectural constraint worth being inflexible about.
+
+## Layer 1 composes as decorators
+
+Layer 1 is the storage pool. Its full requirements and design are in
+[layer1.md](layer1.md). Every part implements the same
+`blockstore.BlockStore` interface, and the `stack` package assembles and runs
+it:
+
+```go
+backends, _ := stack.OpenBackends(ctx, cfg)        // L1a via the registry, with retries
+pool, _     := stack.Create(ctx, cfg, backends)    // or stack.Open, or stack.Import
+var store blockstore.BlockStore = pool             // cache (L1c) over redundancy (L1b)
+go pool.RunMaintenance(ctx, stack.MaintenanceOptions{})
+```
+
+Callers see one interface and never learn whether a read came from local disk,
+from a single provider, or from reconstruction across parity shards. Each layer
+is independently testable: redundancy and cache are exercised entirely against
+the `memory` mock provider, with no network and no credentials.
+
+### What each part of Layer 1 does
+
+| Part | Package | Job |
+| --- | --- | --- |
+| L1a | `backend` | The generic provider interface (`Put`/`Get`/`Delete`/`Stat`/`List` of opaque objects, optional usage reporting), the registry drivers plug into ([ADR-0006](adr/0006-provider-drivers-are-compile-time-plugins.md)), and the retry wrapper. Every driver passes the `backendtest` contract suite. |
+| L1a | `backend/memory` | The mock provider: in-memory, with fault injection — outages, failed or ambiguous writes, bit rot, lost objects, throttling, full accounts. |
+| L1b | `redundancy` | Replication or Reed-Solomon per named profile; capacity-weighted placement across failure domains, honouring quotas and provider limits; per-shard checksums; rebuild from parity on read; repair, light and deep scrubs, orphan sweep; drain, rebalance and profile migration; pool status and free space; rebuilding placements from a listing. Placement records live in Layer 1's own SQLite database ([ADR-0005](adr/0005-layer1-placement-database.md)). |
+| L1c | `cache` | Whole blocks on local disk, as ciphertext, verified on every hit. Scan-resistant eviction. Write-through, or write-back with a journal, a dirty cap with backpressure, and retrying uploads that survive restarts. |
+| — | `pool` | The pool's on-cloud identity: a superblock and metadata snapshots replicated to every backend ([ADR-0008](adr/0008-self-describing-pool-format.md)). |
+| — | `stack` | Creates, opens and imports pools; snapshots; status; the maintenance runner. |
+
+Writes pick a profile with `blockstore.WithProfile(ctx, "mirror")`; without
+one, the default profile applies. Reads need no profile: the placement record
+says how the block was stored. Whole-block reads are verified; partial ranges
+are verified by Layer 2 ([ADR-0007](adr/0007-range-reads-are-verified-above-layer-1.md)).
+
+## Two granularities
+
+| Unit | Size | Owner | Why |
+| --- | --- | --- | --- |
+| Frame | 256 KiB | L2 | AEAD unit. Gives seekable, individually authenticated random access. Matches Google's 256 KiB resumable-chunk requirement. |
+| Block | 4–8 MiB | L1 | Storage and erasure-coding unit. One block is a whole number of frames. |
+
+Block size is the parameter most likely to sink the project if chosen badly.
+At 64 KiB, a 1 GB file becomes 16,384 objects, which Google Drive's per-user
+request quota will not tolerate. Too large and repair becomes expensive and
+random access poor. See [ADR-0003](adr/0003-block-and-frame-sizes.md).
+
+## Properties worth stating explicitly
+
+**Blocks are immutable and content-addressed.** This is load-bearing. It makes
+`Put` idempotent, gives deduplication, lets any reconstruction be verified
+against the ID it claims to be, and removes cache invalidation entirely — a
+cached block can never be stale.
+
+**The cache holds ciphertext.** Local disk sits at the same trust level as
+Google Drive. See [ADR-0004](adr/0004-cache-stores-ciphertext.md).
+
+**Failure domains are configuration, not an implementation detail.** Six Google
+Drive accounts owned by one person are *one* failure domain: a single account
+suspension takes them all. Placement must spread shards across genuinely
+independent domains or the redundancy is theatre.
+
+**Metadata confidentiality is separate from content confidentiality.** Layer 2
+encrypts content. Filenames, sizes, directory structure and timestamps live in
+the Layer 3 metadata store in plaintext. "Google Drive exposed leaks nothing"
+holds; the database now holds the secrets, and must be protected accordingly.
+
+## Build order
+
+Bottom up, and resist adding adapters early:
+
+1. `backend` — memory ✅, then S3, then Google Drive
+2. `redundancy` — replication ✅, Reed-Solomon ✅, repair ✅
+3. `cache` ✅
+4. `crypto`
+5. `vfs` + `meta`
+6. Adapters, then the web application
+
+The milestone that proves the foundation: write a file, destroy a backend, read
+it back byte-identical. Get that working before writing a line of S3 or SFTP —
+the adapters are the easy part, and the block store and VFS are where this
+succeeds or fails.
+
+At the block level this milestone passes:
+`stack.TestMilestoneDestroyABackend` and `TestMilestoneEveryProviderInTurn`.
+The file-level version needs Layers 2 and 3.

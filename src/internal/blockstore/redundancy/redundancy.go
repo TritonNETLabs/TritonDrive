@@ -1,0 +1,561 @@
+package redundancy
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/internal/keylock"
+)
+
+// Options configures a Store.
+type Options struct {
+	// PoolID names the pool. Every object the store writes lives under
+	// td/<PoolID>/, and it never touches anything outside that prefix.
+	// Required; see ValidatePoolID.
+	PoolID string
+
+	// Backends are the provider accounts shards may be placed on. Names must
+	// be unique; they are what placement records refer to.
+	Backends []backend.Backend
+
+	// Quotas caps the bytes the pool may store on a backend, by name. Use it
+	// to bound spend on pay-per-byte providers, or to make an unlimited
+	// account take part in rebalancing.
+	Quotas map[string]int64
+
+	// Draining names backends that take no new shards; Drain empties them.
+	Draining []string
+
+	// Profiles are the durability policies available to writers.
+	Profiles []Profile
+
+	// DefaultProfile is used for a Put whose context names no profile. It may
+	// be empty when there is exactly one profile.
+	DefaultProfile string
+
+	// Placements persists placement records. Required.
+	Placements PlacementStore
+
+	// VerifyRangeReads makes every range read fetch and verify the whole
+	// block. Off by default: a range read then fetches only the bytes it
+	// needs and leaves integrity to Layer 2 (ADR-0007).
+	VerifyRangeReads bool
+
+	// RepairQueueSize bounds the queue of blocks waiting for repair. When it
+	// is full new entries are dropped and counted; a scrub finds them again.
+	// Default 4096.
+	RepairQueueSize int
+
+	// HealthCooldown is how long a backend that failed with a transient error
+	// is tried after healthy ones. Default 30s.
+	HealthCooldown time.Duration
+
+	// Now replaces time.Now, for tests.
+	Now func() time.Time
+}
+
+// Store is Layer 1b. It implements blockstore.BlockStore.
+type Store struct {
+	poolID     string
+	backends   []backend.Backend
+	byName     map[string]backend.Backend
+	profiles   map[string]Profile
+	defaultPr  string
+	placements PlacementStore
+	verifyAll  bool
+	now        func() time.Time
+
+	health *health
+	locks  keylock.Map[blockstore.BlockID]
+
+	capMu sync.Mutex
+	cap   capacityState
+
+	repairMu      sync.Mutex
+	repairPending map[blockstore.BlockID]bool
+	repairQueue   chan blockstore.BlockID
+
+	stats counters
+}
+
+var _ blockstore.BlockStore = (*Store)(nil)
+
+// New validates the configuration and returns a Store. Every profile must be
+// satisfiable by the backends at its spread granularity; one that is not is
+// rejected here, with a message naming what it would need.
+//
+// It reads per-backend usage from the placement store, asks providers for
+// their usage, and queues every degraded block for repair.
+func New(ctx context.Context, opts Options) (*Store, error) {
+	if err := ValidatePoolID(opts.PoolID); err != nil {
+		return nil, fmt.Errorf("redundancy: %w", err)
+	}
+	if opts.Placements == nil {
+		return nil, fmt.Errorf("redundancy: no placement store")
+	}
+	if len(opts.Backends) == 0 {
+		return nil, fmt.Errorf("redundancy: no backends")
+	}
+	s := &Store{
+		poolID:        opts.PoolID,
+		backends:      opts.Backends,
+		byName:        map[string]backend.Backend{},
+		profiles:      map[string]Profile{},
+		placements:    opts.Placements,
+		verifyAll:     opts.VerifyRangeReads,
+		now:           opts.Now,
+		cap:           newCapacityState(),
+		repairPending: map[blockstore.BlockID]bool{},
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	for _, b := range opts.Backends {
+		if b.Name() == "" {
+			return nil, fmt.Errorf("redundancy: backend with empty name")
+		}
+		if _, dup := s.byName[b.Name()]; dup {
+			return nil, fmt.Errorf("redundancy: backend name %q used twice", b.Name())
+		}
+		if err := backend.ValidateDomain(b.Domain()); err != nil {
+			return nil, fmt.Errorf("redundancy: backend %q: %w", b.Name(), err)
+		}
+		s.byName[b.Name()] = b
+	}
+	for name, q := range opts.Quotas {
+		if _, ok := s.byName[name]; !ok {
+			return nil, fmt.Errorf("redundancy: quota for unknown backend %q", name)
+		}
+		if q < 0 {
+			return nil, fmt.Errorf("redundancy: negative quota for backend %q", name)
+		}
+		s.cap.quota[name] = q
+	}
+	for _, name := range opts.Draining {
+		if _, ok := s.byName[name]; !ok {
+			return nil, fmt.Errorf("redundancy: draining unknown backend %q", name)
+		}
+		s.cap.draining[name] = true
+	}
+
+	if len(opts.Profiles) == 0 {
+		return nil, fmt.Errorf("redundancy: no profiles")
+	}
+	for _, p := range opts.Profiles {
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("redundancy: %w", err)
+		}
+		if _, dup := s.profiles[p.Name]; dup {
+			return nil, fmt.Errorf("redundancy: profile %q defined twice", p.Name)
+		}
+		if n, keys := countDomains(p, opts.Backends); n < p.TotalShards() {
+			return nil, fmt.Errorf("redundancy: profile %q needs %d failure domains at spread_by=%s, but the backends form %d (%s)",
+				p.Name, p.TotalShards(), p.spread(), n, strings.Join(keys, ", "))
+		}
+		s.profiles[p.Name] = p
+	}
+	s.defaultPr = opts.DefaultProfile
+	if s.defaultPr == "" {
+		if len(opts.Profiles) != 1 {
+			return nil, fmt.Errorf("redundancy: %d profiles and no default_profile", len(opts.Profiles))
+		}
+		s.defaultPr = opts.Profiles[0].Name
+	}
+	if _, ok := s.profiles[s.defaultPr]; !ok {
+		return nil, fmt.Errorf("redundancy: default profile %q is not defined", s.defaultPr)
+	}
+
+	cooldown := opts.HealthCooldown
+	if cooldown == 0 {
+		cooldown = 30 * time.Second
+	}
+	s.health = newHealth(cooldown, s.now)
+
+	qsize := opts.RepairQueueSize
+	if qsize == 0 {
+		qsize = 4096
+	}
+	s.repairQueue = make(chan blockstore.BlockID, qsize)
+
+	sum, err := s.placements.Summary(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("redundancy: read usage: %w", err)
+	}
+	for name, u := range sum.Backends {
+		s.cap.used[name] = u.Bytes
+	}
+	s.RefreshUsage(ctx) // best effort: unknown usage means unlimited until the next refresh
+	if err := s.queueDegraded(ctx); err != nil {
+		return nil, fmt.Errorf("redundancy: queue degraded blocks: %w", err)
+	}
+	return s, nil
+}
+
+// PoolID returns the pool's id.
+func (s *Store) PoolID() string { return s.poolID }
+
+// Backends returns the configured backends.
+func (s *Store) Backends() []backend.Backend { return s.backends }
+
+func (s *Store) queueDegraded(ctx context.Context) error {
+	var after blockstore.BlockID
+	for {
+		ids, err := s.placements.ListDegraded(ctx, after, 256)
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		for _, id := range ids {
+			s.enqueueRepair(id)
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+func (s *Store) profileFor(ctx context.Context) (Profile, error) {
+	name, ok := blockstore.ProfileFrom(ctx)
+	if !ok {
+		name = s.defaultPr
+	}
+	p, ok := s.profiles[name]
+	if !ok {
+		return Profile{}, fmt.Errorf("redundancy: unknown profile %q", name)
+	}
+	return p, nil
+}
+
+// Put implements blockstore.BlockStore.
+//
+// Shards are written in parallel, each to a different failure domain chosen
+// by free space. A shard whose backend fails is retried on the next unused
+// domain. The write is acknowledged once the profile's MinWrite shards are
+// stored; shards that could not be stored are recorded as missing and the
+// block is queued for repair. The placement record is written last, after the
+// shards it points to, so a crash leaves at worst unreferenced shards for the
+// sweeper -- never a record pointing at data that was not written.
+//
+// When too few failure domains have room, Put fails with ErrNoSpace.
+func (s *Store) Put(ctx context.Context, id blockstore.BlockID, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := blockstore.Verify(id, data); err != nil {
+		return err
+	}
+	prof, err := s.profileFor(ctx)
+	if err != nil {
+		return err
+	}
+
+	unlock := s.locks.Lock(id)
+	defer unlock()
+
+	if _, err := s.placements.Get(ctx, id); err == nil {
+		return nil // content-addressed: already stored
+	} else if !errors.Is(err, blockstore.ErrNotFound) {
+		return fmt.Errorf("redundancy: put %s: %w", id, err)
+	}
+	p, err := s.store(ctx, prof, id, data, 0)
+	if err != nil {
+		return fmt.Errorf("redundancy: put %s: %w", id, err)
+	}
+	s.stats.puts.Add(1)
+	if p.MissingShards() > 0 {
+		s.stats.degradedWrites.Add(1)
+		s.enqueueRepair(id)
+	}
+	return nil
+}
+
+// store encodes data under prof as generation gen, writes the shards, and
+// saves the placement. On failure nothing it wrote is left referenced.
+func (s *Store) store(ctx context.Context, prof Profile, id blockstore.BlockID, data []byte, gen int) (Placement, error) {
+	k := prof.RequiredShards()
+	cd, err := codecFor(prof.Scheme, k, prof.TotalShards()-k)
+	if err != nil {
+		return Placement{}, err
+	}
+	shards, err := cd.encode(data)
+	if err != nil {
+		return Placement{}, fmt.Errorf("encode: %w", err)
+	}
+	p := Placement{
+		ID:           id,
+		Size:         int64(len(data)),
+		Profile:      prof.Name,
+		Scheme:       prof.Scheme,
+		DataShards:   k,
+		ParityShards: prof.TotalShards() - k,
+		ShardSize:    int64(len(shards[0])),
+		Generation:   gen,
+		CreatedAt:    s.now().UTC(),
+	}
+	locs, errs, noSpace := s.writeShards(ctx, prof, p, shards)
+	p.Shards = locs
+	stored := len(locs) - p.MissingShards()
+	if err := ctx.Err(); err != nil {
+		s.discard(ctx, p)
+		return Placement{}, err
+	}
+	if stored < prof.WriteQuorum() {
+		s.discard(ctx, p)
+		kind := blockstore.ErrUnavailable
+		if noSpace {
+			kind = blockstore.ErrNoSpace
+		}
+		return Placement{}, fmt.Errorf("%w: stored %d of %d shards, profile %q needs %d: %w",
+			kind, stored, len(shards), prof.Name, prof.WriteQuorum(), errors.Join(errs...))
+	}
+	if err := s.placements.Put(ctx, p); err != nil {
+		s.discard(ctx, p)
+		return Placement{}, fmt.Errorf("save placement: %w", err)
+	}
+	return p, nil
+}
+
+// writeShards stores shards[i] as shard i of the block p describes, each in a
+// distinct failure domain. It returns one location per shard, Missing where
+// every attempt failed, the errors that caused it, and whether lack of space
+// kept a shard from being placed.
+func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shards [][]byte) ([]ShardLocation, []error, bool) {
+	n := len(shards)
+	groups, noSpace := s.candidateGroups(prof, p.ID, p.ShardSize, nil)
+	var assigned, spares []domainGroup
+	if len(groups) >= n {
+		assigned, spares = groups[:n], groups[n:]
+	} else {
+		assigned = groups
+		noSpace = true
+	}
+	var spareMu sync.Mutex
+	nextSpare := func() (domainGroup, bool) {
+		spareMu.Lock()
+		defer spareMu.Unlock()
+		if len(spares) == 0 {
+			return domainGroup{}, false
+		}
+		g := spares[0]
+		spares = spares[1:]
+		return g, true
+	}
+
+	locs := make([]ShardLocation, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range shards {
+		obj := s.objectName(nameOf(p, i))
+		locs[i] = ShardLocation{Index: i, ObjectID: obj, Checksum: sha256.Sum256(shards[i]), Missing: true}
+		if i >= len(assigned) {
+			errs[i] = fmt.Errorf("shard %d: %w", i, blockstore.ErrNoSpace)
+			continue
+		}
+		wg.Add(1)
+		go func(i int, g domainGroup) {
+			defer wg.Done()
+			for {
+				for _, b := range g.backends {
+					err := b.Put(ctx, locs[i].ObjectID, shards[i])
+					s.health.observe(b.Name(), err)
+					if err == nil {
+						locs[i].BackendName = b.Name()
+						locs[i].Missing = false
+						errs[i] = nil
+						s.addUsed(b.Name(), p.ShardSize)
+						return
+					}
+					if errors.Is(err, backend.ErrCapacity) {
+						s.markFull(b.Name())
+					}
+					errs[i] = fmt.Errorf("shard %d on %s: %w", i, b.Name(), err)
+					if ctx.Err() != nil {
+						return
+					}
+				}
+				var ok bool
+				if g, ok = nextSpare(); !ok {
+					return
+				}
+			}
+		}(i, assigned[i])
+	}
+	wg.Wait()
+	return locs, errs, noSpace
+}
+
+// discard removes shards written for a placement that is not going to be
+// saved. Failures are left for the sweeper.
+func (s *Store) discard(ctx context.Context, p Placement) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	for _, l := range p.Shards {
+		if l.Missing {
+			continue
+		}
+		s.addUsed(l.BackendName, -p.ShardSize)
+		if b, ok := s.byName[l.BackendName]; ok {
+			if err := b.Delete(ctx, l.ObjectID); err != nil {
+				s.stats.orphanedShards.Add(1)
+			}
+		}
+	}
+}
+
+// deleteShards deletes the stored shards of a placement that is no longer
+// referenced. Failures are left for the sweeper.
+func (s *Store) deleteShards(ctx context.Context, p Placement) {
+	for _, l := range p.Shards {
+		if l.Missing {
+			continue
+		}
+		s.addUsed(l.BackendName, -p.ShardSize)
+		b, ok := s.byName[l.BackendName]
+		if !ok {
+			s.stats.orphanedShards.Add(1)
+			continue
+		}
+		err := b.Delete(ctx, l.ObjectID)
+		s.health.observe(b.Name(), err)
+		if err != nil {
+			s.stats.orphanedShards.Add(1)
+		}
+	}
+}
+
+// Delete implements blockstore.BlockStore.
+//
+// The placement record goes first: from that moment the block is gone. Shard
+// deletions that then fail leave unreferenced objects, which the sweeper
+// reclaims; they are ciphertext, so leaving them briefly costs space, not
+// confidentiality.
+//
+// Delete is unconditional. Deciding that no one references a block any more
+// is Layer 3's job (ADR-0009).
+func (s *Store) Delete(ctx context.Context, id blockstore.BlockID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unlock := s.locks.Lock(id)
+	defer unlock()
+
+	p, err := s.placements.Get(ctx, id)
+	if errors.Is(err, blockstore.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("redundancy: delete %s: %w", id, err)
+	}
+	if err := s.placements.Delete(ctx, id); err != nil {
+		return fmt.Errorf("redundancy: delete %s: %w", id, err)
+	}
+	s.stats.deletes.Add(1)
+	s.deleteShards(ctx, p)
+	return nil
+}
+
+// Stat implements blockstore.BlockStore. It answers from the placement record
+// without touching any backend.
+func (s *Store) Stat(ctx context.Context, id blockstore.BlockID) (blockstore.Info, error) {
+	if err := ctx.Err(); err != nil {
+		return blockstore.Info{}, err
+	}
+	p, err := s.placements.Get(ctx, id)
+	if err != nil {
+		return blockstore.Info{}, fmt.Errorf("redundancy: stat %s: %w", id, err)
+	}
+	return blockstore.Info{ID: id, Size: p.Size}, nil
+}
+
+// Placement returns the placement record of id, for tools and tests.
+func (s *Store) Placement(ctx context.Context, id blockstore.BlockID) (Placement, error) {
+	return s.placements.Get(ctx, id)
+}
+
+// ListBlocks returns up to limit block ids greater than after, in ascending
+// order. Layer 3 uses it to reconcile after an import (ADR-0009).
+func (s *Store) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
+	return s.placements.List(ctx, after, limit)
+}
+
+// ---- Stats -----------------------------------------------------------------
+
+type counters struct {
+	puts, gets, deletes atomic.Uint64
+	degradedWrites      atomic.Uint64
+	reconstructedReads  atomic.Uint64
+	corruptShards       atomic.Uint64
+	shardsRebuilt       atomic.Uint64
+	shardsMoved         atomic.Uint64
+	repairsDropped      atomic.Uint64
+	unrecoverable       atomic.Uint64
+	orphanedShards      atomic.Uint64
+	sweptShards         atomic.Uint64
+}
+
+// Stats is a snapshot of the counters that reveal silent degradation. They
+// are what observability exports: a system that has quietly lost its
+// redundancy margin looks completely healthy from the outside.
+type Stats struct {
+	Puts, Gets, Deletes uint64
+
+	// DegradedWrites counts writes acknowledged with fewer than all shards.
+	DegradedWrites uint64
+
+	// ReconstructedReads counts whole-block reads that could not use the
+	// first shards they tried and fell back to other replicas or parity.
+	ReconstructedReads uint64
+
+	// CorruptShards counts shards that failed checksum verification.
+	CorruptShards uint64
+
+	// ShardsRebuilt counts shards repair wrote back.
+	ShardsRebuilt uint64
+
+	// ShardsMoved counts shards moved by drain and rebalance.
+	ShardsMoved uint64
+
+	// RepairQueueDepth is how many blocks are waiting for repair.
+	RepairQueueDepth int
+
+	// RepairsDropped counts repairs not queued because the queue was full.
+	RepairsDropped uint64
+
+	// Unrecoverable counts repair attempts that found too few intact shards
+	// left to rebuild a block.
+	Unrecoverable uint64
+
+	// OrphanedShards counts shards left on a backend after a failed delete.
+	// The sweeper reclaims them.
+	OrphanedShards uint64
+
+	// SweptShards counts unreferenced shards the sweeper deleted.
+	SweptShards uint64
+}
+
+// Stats returns a snapshot of the counters.
+func (s *Store) Stats() Stats {
+	s.repairMu.Lock()
+	depth := len(s.repairPending)
+	s.repairMu.Unlock()
+	return Stats{
+		Puts:               s.stats.puts.Load(),
+		Gets:               s.stats.gets.Load(),
+		Deletes:            s.stats.deletes.Load(),
+		DegradedWrites:     s.stats.degradedWrites.Load(),
+		ReconstructedReads: s.stats.reconstructedReads.Load(),
+		CorruptShards:      s.stats.corruptShards.Load(),
+		ShardsRebuilt:      s.stats.shardsRebuilt.Load(),
+		ShardsMoved:        s.stats.shardsMoved.Load(),
+		RepairQueueDepth:   depth,
+		RepairsDropped:     s.stats.repairsDropped.Load(),
+		Unrecoverable:      s.stats.unrecoverable.Load(),
+		OrphanedShards:     s.stats.orphanedShards.Load(),
+		SweptShards:        s.stats.sweptShards.Load(),
+	}
+}

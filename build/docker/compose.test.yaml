@@ -1,0 +1,32 @@
+# Runs the test suite in the Go container. Local runs and CI use the same
+# command, from the repository root:
+#
+#   docker compose -f build/docker/compose.test.yaml run --rm test
+#
+# The repository is bind-mounted, so edits are picked up without rebuilding,
+# and module and build caches live in named volumes so reruns are fast.
+# Override the command to run a subset:
+#
+#   docker compose -f build/docker/compose.test.yaml run --rm test \
+#     go test -race -count=1 -run Milestone -v ./src/internal/blockstore/...
+
+name: tritondrive-test
+
+services:
+  test:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: dev
+    working_dir: /src
+    environment:
+      GOFLAGS: -buildvcs=false
+    volumes:
+      - ../..:/src
+      - gomod:/go/pkg/mod
+      - gobuild:/root/.cache/go-build
+    command: ["make", "check"]
+
+volumes:
+  gomod:
+  gobuild:

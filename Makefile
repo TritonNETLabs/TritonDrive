@@ -1,0 +1,80 @@
+# TritonDrive -- development tasks.
+#
+# Go sources live under src/, so every target scopes itself to ./src/... .
+
+BINDIR   := bin
+PKGS     := ./src/...
+VERSION  ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS  := -X main.version=$(VERSION)
+
+.DEFAULT_GOAL := help
+
+.PHONY: help
+help: ## Show this help
+	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
+	  | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+
+.PHONY: tidy
+tidy: ## Sync go.mod/go.sum
+	go mod tidy
+
+.PHONY: build
+build: ## Build all commands into ./bin
+	@mkdir -p $(BINDIR)
+	go build -ldflags '$(LDFLAGS)' -o $(BINDIR)/ ./src/cmd/...
+
+.PHONY: test
+test: ## Run unit tests
+	go test -race -count=1 $(PKGS)
+
+.PHONY: test-l1
+test-l1: ## Run only the Layer 1 (block store) tests, verbosely
+	go test -race -count=1 -v ./src/internal/blockstore/...
+
+.PHONY: test-integration
+test-integration: ## Run integration tests (needs Docker)
+	go test -race -count=1 -tags=integration ./test/...
+
+.PHONY: cover
+cover: ## Unit tests with a coverage report
+	go test -race -count=1 -coverprofile=coverage.out $(PKGS)
+	go tool cover -func=coverage.out | tail -1
+
+.PHONY: vet
+vet: ## Run go vet
+	go vet $(PKGS)
+
+.PHONY: fmt
+fmt: ## Format sources
+	gofmt -s -w ./src ./test
+
+.PHONY: fmt-check
+fmt-check: ## Fail if sources are not formatted
+	@out=$$(gofmt -s -l ./src ./test); \
+	if [ -n "$$out" ]; then echo "not gofmt'd:"; echo "$$out"; exit 1; fi
+
+.PHONY: lint
+lint: ## Run golangci-lint if installed
+	@command -v golangci-lint >/dev/null 2>&1 \
+	  && golangci-lint run $(PKGS) \
+	  || echo "golangci-lint not installed; skipping"
+
+.PHONY: check
+check: fmt-check vet test ## Everything CI runs
+
+# ---- Docker: no local Go toolchain needed ---------------------------------
+
+COMPOSE_TEST := docker compose -f build/docker/compose.test.yaml
+
+.PHONY: docker-test
+docker-test: ## Run `make check` inside the Go container (what CI runs)
+	$(COMPOSE_TEST) run --rm test
+
+.PHONY: docker-image
+docker-image: ## Build the runtime image
+	docker build -f build/docker/Dockerfile --target runtime \
+	  --build-arg VERSION=$(VERSION) -t tritondrive:$(VERSION) .
+
+.PHONY: clean
+clean: ## Remove build output
+	rm -rf $(BINDIR) coverage.out

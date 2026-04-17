@@ -427,3 +427,99 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# ---------------------------------------------------------------
+# Go
+# ---------------------------------------------------------------
+/bin/
+coverage.out
+*.test
+
+# Local runtime state (block cache, sqlite metadata)
+/var/
+*.db
+*.db-wal
+*.db-shm
+
+# Local configuration -- configs/*.example.* stay tracked
+/configs/*.hcl
+!/configs/*.example.hcl
+
+# Personal AI-assistant notes (project guidance is in AGENTS.md / CLAUDE.md)
+CLAUDE.local.md
+.claude/settings.local.json
+
+# ---------------------------------------------------------------
+# TritonDrive: runtime state, tooling output, secrets
+# ---------------------------------------------------------------
+
+# Temporary files Layer 1 writes next to the placement database
+# (an import being restored, a snapshot being assembled)
+*.db.restoring
+.snapshot-*/
+
+# Coverage and profiling output
+coverage.html
+*.coverprofile
+*.pprof
+cpu.out
+mem.out
+
+# Per-developer Go workspaces
+go.work
+go.work.sum
+
+# Release and web build output
+/dist/
+/web/dist/
+
+# Local overrides of the compose files
+compose.override.yaml
+docker-compose.override.yml
+/build/docker/*.override.yaml
+
+# Secrets. Configuration refers to credentials as env:// values; the values,
+# keys and token files themselves never belong in the repository.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+ssh_host_*
+*credentials*.json
+*token*.json
+*service-account*.json
+/secrets/
+
+# Editors and OS files not covered above
+.idea/
+*.swp
+.DS_Store
+desktop.ini
+
+# ---------------------------------------------------------------
+# Go source: undo Visual Studio rules that hit ordinary package names
+# ---------------------------------------------------------------
+# The Visual Studio template above ignores folders such as log/, debug/,
+# out/ and bin/ anywhere in the tree. Go packages may use those names, so
+# re-include them under the source and test trees.
+!/src/**/[Ll]og/
+!/src/**/[Ll]ogs/
+!/src/**/[Oo]ut/
+!/src/**/[Dd]ebug/
+!/src/**/[Dd]ebugPublic/
+!/src/**/[Rr]elease/
+!/src/**/[Rr]eleases/
+!/src/**/[Pp]ackages/*
+!/src/**/[Bb]in/*
+!/src/**/[Oo]bj/
+!/src/**/artifacts/
+!/src/**/publish/
+!/src/**/bld/
+!/test/**/[Ll]og/
+!/test/**/[Ll]ogs/
+!/test/**/[Oo]ut/
+!/test/**/[Dd]ebug/
+!/test/**/[Bb]in/*
+!/test/**/artifacts/

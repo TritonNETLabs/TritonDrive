@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Format, vet and race-enabled tests (in Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: make check in the Go container
+        run: docker compose -f build/docker/compose.test.yaml run --rm test
+
+  image:
+    name: Runtime image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: docker build --target runtime
+        run: docker build -f build/docker/Dockerfile --target runtime -t tritondrive:ci .

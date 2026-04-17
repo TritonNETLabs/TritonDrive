@@ -1,0 +1,258 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 930" width="1000" height="930" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">TritonDrive layer architecture</title>
+  <desc id="d">Layers L4 web app and external clients, L3b protocol adapters, L3a VFS and metadata, L2 crypto, L1 block store made of cache, redundancy and backends, over cloud providers grouped into failure domains. Side panels show cross-cutting packages, commands, block and frame sizes, and build order.</desc>
+  <style>
+    .page   { fill: #ffffff; }
+    .ink    { fill: #1f2328; }
+    .muted  { fill: #59636e; }
+    .mono   { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 11px; fill: #59636e; }
+    .h      { font-size: 14px; font-weight: 700; fill: #1f2328; }
+    .tag    { font-size: 16px; font-weight: 800; }
+    .b      { font-size: 12px; fill: #1f2328; }
+    .s      { font-size: 11px; fill: #1f2328; }
+    .sb     { font-size: 11px; font-weight: 700; fill: #1f2328; }
+    .wire   { stroke: #59636e; stroke-width: 1.5; fill: none; }
+    .head   { fill: #59636e; }
+    .pill   { fill: #ffffff; stroke: #d0d7de; }
+    .pilltx { font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 11px; fill: #1f2328; }
+
+    .l4  { fill: #f3f0ff; stroke: #8250df; } .l4t  { fill: #8250df; }
+    .cl  { fill: #f6f8fa; stroke: #8c959f; stroke-dasharray: 4 3; }
+    .l3  { fill: #ddf4ff; stroke: #0969da; } .l3t  { fill: #0969da; }
+    .l2  { fill: #fff8c5; stroke: #bf8700; } .l2t  { fill: #9a6700; }
+    .l1  { fill: #dafbe1; stroke: #1a7f37; } .l1t  { fill: #1a7f37; }
+    .l1i { fill: #ffffff; stroke: #1a7f37; }
+    .pv  { fill: #f6f8fa; stroke: #8c959f; }
+    .pvi { fill: #ffffff; stroke: #8c959f; }
+    .side{ fill: #f6f8fa; stroke: #d0d7de; }
+
+    .trust   { stroke: #cf222e; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .trusttx { font-size: 11px; font-weight: 700; fill: #cf222e; }
+
+    .bdg-if  { fill: #fff1e5; stroke: #bc4c00; } .bdg-if-t  { fill: #bc4c00; }
+    .bdg-doc { fill: #f6f8fa; stroke: #8c959f; stroke-dasharray: 3 2; } .bdg-doc-t { fill: #59636e; }
+    .bdg-ok  { fill: #dafbe1; stroke: #1a7f37; } .bdg-ok-t  { fill: #1a7f37; }
+    .bdgtx   { font-size: 10.5px; font-weight: 600; }
+
+    @media (prefers-color-scheme: dark) {
+      .page  { fill: #0d1117; }
+      .ink, .h, .b, .s, .sb, .pilltx { fill: #e6edf3; }
+      .muted, .mono { fill: #9198a1; }
+      .wire  { stroke: #9198a1; } .head { fill: #9198a1; }
+      .pill  { fill: #0d1117; stroke: #3d444d; }
+      .l4  { fill: #231a3a; stroke: #a371f7; } .l4t { fill: #a371f7; }
+      .cl  { fill: #151b23; stroke: #656c76; }
+      .l3  { fill: #0c2d4a; stroke: #4493f8; } .l3t { fill: #4493f8; }
+      .l2  { fill: #2e2608; stroke: #d29922; } .l2t { fill: #d29922; }
+      .l1  { fill: #0f2a19; stroke: #3fb950; } .l1t { fill: #3fb950; }
+      .l1i { fill: #0d1117; stroke: #3fb950; }
+      .pv  { fill: #151b23; stroke: #656c76; }
+      .pvi { fill: #0d1117; stroke: #656c76; }
+      .side{ fill: #151b23; stroke: #3d444d; }
+      .trust { stroke: #f85149; } .trusttx { fill: #f85149; }
+      .bdg-if  { fill: #2b1a0e; stroke: #db6d28; } .bdg-if-t { fill: #db6d28; }
+      .bdg-doc { fill: #151b23; stroke: #656c76; } .bdg-doc-t { fill: #9198a1; }
+      .bdg-ok  { fill: #0f2a19; stroke: #3fb950; } .bdg-ok-t { fill: #3fb950; }
+    }
+  </style>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" class="head"/>
+    </marker>
+  </defs>
+
+  <rect class="page" x="0" y="0" width="1000" height="930"/>
+
+  <!-- Title -->
+  <text x="30" y="36" class="ink" font-size="20" font-weight="700">TritonDrive — layer architecture</text>
+  <text x="30" y="58" class="muted" font-size="12.5">Each layer talks only to the one directly below it. Arrows are calls; labels are the Go contract at that boundary.</text>
+
+  <!-- ===== Top row: L4 + external clients ===== -->
+  <rect class="l4" x="30" y="78" width="360" height="60" rx="8"/>
+  <text x="46" y="114" class="tag l4t">L4</text>
+  <text x="84" y="100" class="h">Web application</text>
+  <text x="200" y="100" class="mono">web/</text>
+  <rect class="bdg-doc" x="296" y="88" width="84" height="17" rx="8.5"/>
+  <text x="338" y="100" text-anchor="middle" class="bdgtx bdg-doc-t">placeholder</text>
+  <text x="84" y="117" class="b">React + TypeScript. Just another client of the</text>
+  <text x="84" y="132" class="b">HTTP API — no privileged access below.</text>
+
+  <rect class="cl" x="400" y="78" width="370" height="60" rx="8"/>
+  <text x="416" y="100" class="h">External clients</text>
+  <text x="416" y="117" class="b">aws-cli / rclone (S3), SSH clients (SFTP),</text>
+  <text x="416" y="132" class="b">OS mounts (WebDAV), scripts holding API keys</text>
+
+  <line class="wire" x1="210" y1="139" x2="210" y2="166" marker-end="url(#arr)"/>
+  <text x="218" y="157" class="pilltx">HTTP / JSON</text>
+  <line class="wire" x1="585" y1="139" x2="585" y2="166" marker-end="url(#arr)"/>
+  <text x="593" y="157" class="pilltx">S3 · SFTP · WebDAV · HTTP</text>
+
+  <!-- ===== L3b ===== -->
+  <rect class="l3" x="30" y="168" width="740" height="78" rx="8"/>
+  <text x="44" y="213" class="tag l3t">L3b</text>
+  <text x="116" y="192" class="h">Protocol adapters</text>
+  <text x="256" y="192" class="mono">internal/adapter/{s3,sftp,webdav,httpapi}</text>
+  <rect class="bdg-if" x="652" y="180" width="106" height="17" rx="8.5"/>
+  <text x="705" y="192" text-anchor="middle" class="bdgtx bdg-if-t">interface only</text>
+  <text x="116" y="213" class="b">Translate one wire protocol into vfs.FS calls — nothing else. No state, no consistency rules.</text>
+  <text x="116" y="232" class="b">s3 (SigV4 + XML by hand) · sftp (pkg/sftp) · webdav (x/net/webdav) · httpapi (ours) · FTP later</text>
+
+  <line class="wire" x1="400" y1="247" x2="400" y2="272" marker-end="url(#arr)"/>
+  <rect class="pill" x="410" y="251" width="56" height="17" rx="4"/>
+  <text x="438" y="263" text-anchor="middle" class="pilltx">vfs.FS</text>
+
+  <!-- ===== L3a ===== -->
+  <rect class="l3" x="30" y="274" width="740" height="78" rx="8"/>
+  <text x="44" y="319" class="tag l3t">L3a</text>
+  <text x="116" y="298" class="h">VFS core + metadata store</text>
+  <text x="310" y="298" class="mono">internal/vfs, vfs/meta</text>
+  <rect class="bdg-if" x="652" y="286" width="106" height="17" rx="8.5"/>
+  <text x="705" y="298" text-anchor="middle" class="bdgtx bdg-if-t">interface only</text>
+  <text x="116" y="319" class="b">Namespace, sizes, timestamps, ownership, locking, quotas. Overwrites are copy-on-write.</text>
+  <text x="116" y="338" class="b">meta: SQLite (WAL) holds namespace, block lists, placement, profiles. Metadata is written last.</text>
+
+  <line class="wire" x1="400" y1="353" x2="400" y2="378" marker-end="url(#arr)"/>
+  <rect class="pill" x="410" y="357" width="240" height="17" rx="4"/>
+  <text x="530" y="369" text-anchor="middle" class="pilltx">file content I/O (not defined yet)</text>
+
+  <!-- ===== L2 ===== -->
+  <rect class="l2" x="30" y="380" width="740" height="78" rx="8"/>
+  <text x="44" y="425" class="tag l2t">L2</text>
+  <text x="116" y="404" class="h">Crypto</text>
+  <text x="172" y="404" class="mono">internal/crypto, crypto/keys</text>
+  <rect class="bdg-doc" x="646" y="392" width="112" height="17" rx="8.5"/>
+  <text x="702" y="404" text-anchor="middle" class="bdgtx bdg-doc-t">constants only</text>
+  <text x="116" y="425" class="b">Envelope encryption: random 32-byte DEK per file, AES-256-GCM; DEK wrapped by a KEK in KMS/HSM.</text>
+  <text x="116" y="444" class="b">Framed AEAD: independently sealed 256 KiB frames bind file ID, index and count → seekable reads.</text>
+
+  <!-- trust boundary -->
+  <line class="trust" x1="30" y1="472" x2="770" y2="472"/>
+  <text x="34" y="467" class="trusttx">▲ plaintext</text>
+  <text x="34" y="486" class="trusttx">▼ ciphertext only — provider and local disk see nothing</text>
+
+  <line class="wire" x1="400" y1="459" x2="400" y2="496" marker-end="url(#arr)"/>
+  <rect class="pill" x="410" y="476" width="150" height="17" rx="4"/>
+  <text x="485" y="488" text-anchor="middle" class="pilltx">blockstore.BlockStore</text>
+
+  <!-- ===== L1 container ===== -->
+  <rect class="l1" x="30" y="498" width="740" height="276" rx="8"/>
+  <text x="44" y="524" class="tag l1t">L1</text>
+  <text x="116" y="521" class="h">Block store</text>
+  <text x="206" y="521" class="mono">internal/blockstore</text>
+  <rect class="bdg-ok" x="666" y="509" width="92" height="17" rx="8.5"/>
+  <text x="712" y="521" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="116" y="540" class="b">The storage pool. Superblock + metadata snapshots on every backend: importable from the cloud.</text>
+
+  <!-- L1c -->
+  <rect class="l1i" x="46" y="552" width="712" height="56" rx="6"/>
+  <text x="58" y="585" class="tag l1t">L1c</text>
+  <text x="116" y="573" class="h">Cache</text>
+  <text x="164" y="573" class="mono">blockstore/cache</text>
+  <rect class="bdg-ok" x="656" y="561" width="92" height="17" rx="8.5"/>
+  <text x="702" y="573" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="116" y="595" class="b">Ciphertext on local disk, verified on every hit. Scan-resistant LRU; write-through or write-back.</text>
+
+  <text x="400" y="619" text-anchor="middle" class="mono">▼ wraps</text>
+
+  <!-- L1b -->
+  <rect class="l1i" x="46" y="624" width="712" height="66" rx="6"/>
+  <text x="58" y="662" class="tag l1t">L1b</text>
+  <text x="116" y="645" class="h">Redundancy</text>
+  <text x="204" y="645" class="mono">blockstore/redundancy</text>
+  <rect class="bdg-ok" x="656" y="633" width="92" height="17" rx="8.5"/>
+  <text x="702" y="645" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="116" y="665" class="b">Replica or Reed-Solomon profiles; capacity-weighted placement across failure domains.</text>
+  <text x="116" y="682" class="b">Repair · light/deep scrub · sweep · drain · rebalance · migrate · status, in placements.db.</text>
+
+  <text x="400" y="701" text-anchor="middle" class="mono">▼ fans out to N × backend.Backend</text>
+
+  <!-- L1a -->
+  <rect class="l1i" x="46" y="706" width="712" height="60" rx="6"/>
+  <text x="58" y="741" class="tag l1t">L1a</text>
+  <text x="116" y="726" class="h">Backends</text>
+  <text x="188" y="726" class="mono">blockstore/backend/{memory,gdrive,s3}</text>
+  <rect class="bdg-ok" x="626" y="714" width="122" height="17" rx="8.5"/>
+  <text x="687" y="726" text-anchor="middle" class="bdgtx bdg-ok-t">registry + mock only</text>
+  <text x="116" y="744" class="b">Generic provider interface + plugin registry; retry with backoff; optional usage report.</text>
+  <text x="116" y="760" class="b">memory: mock provider with fault injection (done) · gdrive, s3 (AWS, R2, B2, MinIO): not yet</text>
+
+  <line class="wire" x1="400" y1="775" x2="400" y2="804" marker-end="url(#arr)"/>
+  <text x="408" y="794" class="pilltx">provider APIs (range GETs, resumable uploads)</text>
+
+  <!-- ===== Providers ===== -->
+  <rect class="pv" x="30" y="806" width="740" height="76" rx="8"/>
+  <text x="46" y="825" class="h">Cloud providers</text>
+  <text x="166" y="825" class="muted" font-size="12">— grouped into failure domains; placement puts at most one shard of a stripe in each</text>
+  <rect class="pvi" x="46" y="834" width="171" height="38" rx="5"/>
+  <text x="131" y="850" text-anchor="middle" class="sb">Google Drive accounts</text>
+  <text x="131" y="865" text-anchor="middle" class="mono">google/acct-*</text>
+  <rect class="pvi" x="227" y="834" width="171" height="38" rx="5"/>
+  <text x="312" y="850" text-anchor="middle" class="sb">Cloudflare R2</text>
+  <text x="312" y="865" text-anchor="middle" class="mono">cloudflare</text>
+  <rect class="pvi" x="408" y="834" width="171" height="38" rx="5"/>
+  <text x="493" y="850" text-anchor="middle" class="sb">Backblaze B2</text>
+  <text x="493" y="865" text-anchor="middle" class="mono">backblaze</text>
+  <rect class="pvi" x="589" y="834" width="169" height="38" rx="5"/>
+  <text x="673" y="850" text-anchor="middle" class="sb">AWS S3 / MinIO</text>
+  <text x="673" y="865" text-anchor="middle" class="mono">aws · self-hosted</text>
+
+  <!-- ===== Side column ===== -->
+  <rect class="side" x="790" y="78" width="180" height="274" rx="8"/>
+  <text x="804" y="99" class="h">Cross-cutting</text>
+  <text x="804" y="122" class="sb">auth</text>
+  <text x="836" y="122" class="mono">internal/auth</text>
+  <text x="804" y="138" class="s">OIDC SSO, local accounts,</text>
+  <text x="804" y="152" class="s">API keys, sessions, roles.</text>
+  <text x="804" y="166" class="s">Identity only; authz is L3.</text>
+  <text x="804" y="192" class="sb">config</text>
+  <text x="846" y="192" class="mono">internal/config</text>
+  <text x="804" y="208" class="s">HCL. Rejects a profile the</text>
+  <text x="804" y="222" class="s">backends' failure domains</text>
+  <text x="804" y="236" class="s">can't satisfy — at load time.</text>
+  <text x="804" y="262" class="sb">observability</text>
+  <text x="804" y="278" class="s">slog + Prometheus: missing</text>
+  <text x="804" y="292" class="s">shards, repair queue depth,</text>
+  <text x="804" y="306" class="s">cache hits, dirty set, backend</text>
+  <text x="804" y="320" class="s">errors and throttling.</text>
+  <rect class="bdg-doc" x="804" y="328" width="80" height="17" rx="8.5"/>
+  <text x="844" y="340" text-anchor="middle" class="bdgtx bdg-doc-t">docs only</text>
+
+  <rect class="side" x="790" y="380" width="180" height="78" rx="8"/>
+  <text x="804" y="401" class="h">Commands</text>
+  <text x="804" y="418" class="sb">tritond</text>
+  <text x="850" y="418" class="s">builds the stack</text>
+  <text x="804" y="432" class="s">from config, starts adapters</text>
+  <text x="804" y="449" class="sb">tritonctl</text>
+  <text x="862" y="449" class="s">admin CLI</text>
+
+  <rect class="side" x="790" y="498" width="180" height="276" rx="8"/>
+  <text x="804" y="521" class="h">Two granularities</text>
+  <text x="804" y="546" class="sb">Frame · 256 KiB</text>
+  <text x="804" y="562" class="s">L2 AEAD unit. Tiles Google's</text>
+  <text x="804" y="576" class="s">256 KiB resumable chunks.</text>
+  <text x="804" y="604" class="sb">Block · 4–8 MiB</text>
+  <text x="804" y="620" class="s">L1 storage + erasure unit;</text>
+  <text x="804" y="634" class="s">a whole number of frames.</text>
+  <text x="804" y="662" class="sb">1 GB file ≈ 128–256 blocks</text>
+  <text x="804" y="678" class="s">At 64 KiB it would be</text>
+  <text x="804" y="692" class="s">16,384 objects — beyond</text>
+  <text x="804" y="706" class="s">Drive's per-user request quota.</text>
+  <text x="804" y="734" class="muted" font-size="11">ADR-0003, ADR-0004</text>
+
+  <rect class="side" x="790" y="806" width="180" height="76" rx="8"/>
+  <text x="804" y="825" class="h">Build order · L1 done</text>
+  <text x="804" y="843" class="s">backend → redundancy →</text>
+  <text x="804" y="858" class="s">cache → crypto → vfs + meta</text>
+  <text x="804" y="873" class="s">→ adapters → web</text>
+
+  <!-- ===== Legend ===== -->
+  <rect class="bdg-ok" x="30" y="900" width="92" height="17" rx="8.5"/>
+  <text x="76" y="912" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="128" y="912" class="muted" font-size="11.5">built and tested</text>
+  <rect class="bdg-if" x="250" y="900" width="106" height="17" rx="8.5"/>
+  <text x="303" y="912" text-anchor="middle" class="bdgtx bdg-if-t">interface only</text>
+  <text x="362" y="912" class="muted" font-size="11.5">Go contract or types only</text>
+  <rect class="bdg-doc" x="530" y="900" width="80" height="17" rx="8.5"/>
+  <text x="570" y="912" text-anchor="middle" class="bdgtx bdg-doc-t">docs only</text>
+  <text x="616" y="912" class="muted" font-size="11.5">package doc / README only</text>
+</svg>

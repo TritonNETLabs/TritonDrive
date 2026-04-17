@@ -1,0 +1,193 @@
+# Layer 1 — the storage pool: requirements and design
+
+Layer 1 is TritonDrive's equivalent of a NAS storage pool. Cloud accounts play
+the part of disks; redundancy profiles play the part of RAID levels; the local
+cache plays the part of an SSD cache. Everything above — encryption (L2),
+volumes, directories and files (L3), protocols and UI (L3b, L4) — stores its
+data as blocks in this pool.
+
+This document is the specification Layer 1 is built and tested against.
+Decisions with lasting consequences are also recorded as ADRs (0003–0009).
+
+## Requirements
+
+| # | Requirement | NAS equivalent |
+| --- | --- | --- |
+| R1 | Store and return immutable, content-addressed blocks through one `BlockStore` interface; reject malformed input; whole-block reads are verified. | Block device |
+| R2 | Named durability profiles: N-way replication or Reed-Solomon k+m, with a write quorum. | RAID level |
+| R3 | Spread each block's shards over distinct failure domains, at account or provider granularity. | Disks in separate enclosures |
+| R4 | Heal: rebuild lost or corrupt shards on read, by a repair queue, and by scrubbing; reclaim orphaned shards. | Resilver, scrub |
+| R5 | Local cache of ciphertext: verified hits, scan-resistant eviction, write-through or journalled write-back. | SSD cache |
+| R6 | A pool has an identity. Its objects live under its own prefix; nothing outside that prefix is ever touched, so pools can share a bucket or account. | Pool GUID |
+| R7 | A pool can be imported on new hardware from the cloud alone, with nothing but backend credentials. | `zpool import` |
+| R8 | Capacity: report per-account and per-profile free space; honour provider limits and operator quotas; place data by free space; fail a write with "no space" rather than degrade when the pool is full. | `df`, pool usage |
+| R9 | Ride out transient provider errors and throttling by retrying with backoff before treating a shard as failed. | Disk timeouts and retries |
+| R10 | Pool management: drain an account before removing it without losing redundancy; rebalance after adding one; move a block to another profile. | Remove/replace disk, expand, change RAID level |
+| R11 | Instant pool status from the placement database: per-account usage, health, degraded block count — no scrub needed. | `zpool status` |
+| R12 | Scrubs that respect cloud costs: a light mode that checks existence without downloading, a deep mode that verifies content, both rate-limited, parallel and resumable. | Scheduled scrub |
+| R13 | One maintenance runner that schedules repair, scrubs, snapshots, sweeping, usage refresh and draining. | NAS background tasks |
+| R14 | Documented contracts Layer 3 must honour: block lifetime and reference counting, metadata snapshots alongside Layer 1's. | Filesystem on top of the pool |
+
+All requirements R1–R14 are implemented. Out of scope for Layer 1: real
+provider drivers (Google Drive, S3 — each is one package passing
+`backendtest`), reading the HCL config file (`internal/config`), exporting
+metrics (`internal/observability`).
+
+## Object namespace (pool format 1)
+
+Every object Layer 1 writes lives under `td/<pool-id>/`:
+
+```
+td/<pool>/sb                                              superblock, on every backend
+td/<pool>/b/<block>_<gen>_<scheme>_<k>_<m>_<size>_<idx>   one shard
+td/<pool>/m/<snapshot-gen>/<part>/<chunk>                 metadata snapshot chunk
+```
+
+- `<pool>` is a random 16-hex-digit id, fixed when the pool is created.
+- Shard names are **self-describing**: block id, encoding generation, scheme,
+  data and parity counts, block size and shard index. From a listing alone the
+  placement of every block can be rebuilt (R7).
+- `<gen>` increases when a block is re-encoded (profile migration). Old and new
+  shards never share a name, so a crash mid-migration cannot overwrite a shard
+  the current placement still depends on.
+- The sweeper only ever lists `td/<pool>/b/` and only deletes names it can
+  parse (R6).
+
+## Placement database
+
+`placements.db` (SQLite, WAL, full fsync) holds, per block: size, profile,
+scheme, k, m, shard size, generation; per shard: backend, object name,
+SHA-256, missing flag; and a `meta` table (pool id, pool name, scrub cursors,
+last scrub results). It is Layer 1's own database (ADR-0005).
+
+## Superblock and metadata snapshots (R7)
+
+The superblock is a small JSON document written to **every** backend: format
+version, pool id and name, a generation counter, the backend list (name,
+provider, domain — never credentials), the profiles, and a reference to the
+latest metadata snapshot. It carries its own SHA-256. A write must reach a
+majority of backends; a reader takes the highest valid generation it can find.
+
+A metadata snapshot is a consistent copy of `placements.db` (SQLite
+`VACUUM INTO`) plus any attachments Layer 3 hands over (its own database). Each
+part is split into 8 MiB chunks, gzip-compressed, checksummed, and replicated
+to every backend. Snapshots are taken on a schedule and on demand; the last two
+are kept. Attachments are captured **before** the placement database, so a
+Layer 3 snapshot never refers to a block the placement snapshot lacks.
+
+The placement data contains block ids, sizes and backend names — what the
+providers can already see from object names and sizes — and nothing from the
+namespace. Layer 3 attachments must be encrypted by Layer 2 before hand-over.
+
+**Import** on new hardware: discover pools by listing `td/`, read the newest
+superblock, restore the snapshot, then **scan** every backend's shard listing
+for blocks written after the snapshot and rebuild their placements from the
+self-describing names. Backends that cannot be listed are reported and
+skipped; shards on them are recorded missing and repaired elsewhere. A block found only by the scan is verified by
+reconstructing it and checking its id; the expected shards are re-encoded from
+the verified block, so every stored shard is classified good or bad exactly.
+The scan can also run alone (no snapshot), which downloads the whole pool.
+
+## Capacity (R8)
+
+Per backend, Layer 1 tracks the bytes of its own shards (from the placement
+database at start-up, then live). Available space is the smaller of:
+
+- the provider's free space, when the driver can report it (optional
+  `backend.UsageReporter`), corrected for what Layer 1 wrote since the last
+  refresh;
+- the operator's `quota` for that backend, minus Layer 1's own usage.
+
+Unknown on both counts means unlimited. A draining backend has none.
+
+**Placement** ranks failure-domain groups by weighted rendezvous hashing,
+weight = available bytes (unlimited groups weigh as much as the largest known
+one). Healthy groups come first; full and draining ones are skipped. When too
+few domains can take a shard, the write fails with `blockstore.ErrNoSpace`.
+
+**Free space for a profile** with n shards of which k carry data: with domain
+capacities c₁…c_d, every stripe puts at most one shard in each domain, so the
+largest T with Σ min(cᵢ, T) ≥ n·T bounds the shard bytes per domain, and the
+profile can still store k·T bytes of new data. This is what a volume's `df`
+should show.
+
+## Retries (R9)
+
+`backend.WithRetry` wraps every backend: transient errors (`ErrUnavailable`,
+`ErrThrottled`) are retried with exponential backoff and jitter, honouring a
+provider's retry-after hint, and stopping at the context deadline. A `List`
+is retried only if it failed before delivering any object. Only after retries
+are exhausted does the redundancy layer see a failure.
+
+## Pool management (R10)
+
+All three move shards with the same primitive: get the shard (from its current
+home, or rebuilt from the others), write it to the new home, switch the
+placement record, then delete the old copy. Redundancy never drops during a
+move.
+
+- **Drain** a backend (config `drain = true` or at run time): it takes no new
+  shards, and every shard it holds is moved to a backend in a domain the block
+  does not use. When it holds nothing it can be removed from configuration.
+- **Rebalance** evens the fill ratio (used ÷ capacity) across backends with a
+  known capacity, moving shards from the fullest to the emptiest within a
+  tolerance and an optional byte budget.
+- **Migrate** re-encodes one block under another profile at generation + 1,
+  switches the record, then deletes the old generation. Layer 3 calls it for
+  every block of a volume whose profile changes.
+
+## Status (R11)
+
+`Status` answers from the placement database and in-memory state: pool id,
+blocks and logical bytes, degraded blocks, per-backend shards, bytes, available
+space, health and draining state, per-profile usage and free space, repair
+queue depth, last scrub results, and the event counters.
+
+## Scrub (R12)
+
+| | Light | Deep |
+| --- | --- | --- |
+| Checks | every shard exists with the right size (`Stat`) | every shard's content against its checksum |
+| Downloads | only shards needed to rebuild damage | everything |
+| Rate limit | requests per second | bytes per second |
+
+Both run blocks in parallel, save a cursor after each page so an interrupted
+scrub resumes, and record their last result in the placement database.
+
+## Maintenance (R13)
+
+`stack.RunMaintenance` runs until cancelled:
+
+| Task | Default interval |
+| --- | --- |
+| Repair queue | continuous |
+| Usage refresh | 5 min |
+| Metadata snapshot | 15 min |
+| Drain (when a backend is draining) | 1 min |
+| Light scrub | 24 h |
+| Sweep (grace 1 h) | 24 h |
+| Deep scrub | 30 days |
+
+On start-up every degraded block is queued for repair.
+
+## Contracts with Layer 3 (R14)
+
+Recorded in ADR-0009:
+
+1. **Block lifetime belongs to Layer 3.** `Delete` is unconditional and `Put`
+   of an existing block succeeds silently. Layer 3 pins a block id before
+   `Put`, publishes the file metadata after it, and never garbage-collects a
+   pinned block or one gaining a new reference.
+2. **Small files are packed by Layer 3** into shared blocks; Layer 1 reads
+   ranges of blocks already.
+3. **Range reads are verified by Layer 2** (ADR-0007).
+4. **Layer 3 snapshots its metadata through `Stack.Snapshot`**, so the namespace
+   and the placements are captured together.
+5. **After an import, Layer 3 reconciles**: blocks Layer 1 knows but Layer 3
+   does not reference are deleted (`Stack.ListBlocks`).
+
+## Test plan
+
+Every requirement has tests in the package that implements it, plus the
+end-to-end tests in `stack`. See [test/README.md](../../test/README.md) for the
+map and how to run them.

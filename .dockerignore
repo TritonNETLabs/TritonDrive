@@ -1,0 +1,12 @@
+.git
+.vs
+.vscode
+.idea
+bin
+coverage.out
+*.test
+var
+*.db
+*.db-wal
+*.db-shm
+web/node_modules

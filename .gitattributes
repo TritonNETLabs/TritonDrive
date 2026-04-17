@@ -1,0 +1,6 @@
+# Sources are built and checked inside Linux containers, where gofmt rejects
+# CRLF. Keep LF in the working tree on every platform, Windows included.
+* text=auto eol=lf
+
+*.png binary
+*.db  binary

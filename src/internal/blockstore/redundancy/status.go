@@ -1,0 +1,109 @@
+package redundancy
+
+import (
+	"context"
+	"sort"
+)
+
+// Status is the pool's state at a glance (R11), answered from the placement
+// database and in-memory state without touching any provider.
+type Status struct {
+	PoolID         string
+	Blocks         int64
+	LogicalBytes   int64
+	DegradedBlocks int64 // blocks with at least one missing shard
+
+	Backends []BackendStatus
+	Profiles []ProfileStatus
+
+	RepairQueueDepth int
+	LastLightScrub   *ScrubRecord
+	LastDeepScrub    *ScrubRecord
+	Counters         Stats
+}
+
+// BackendStatus is one provider account in the pool.
+type BackendStatus struct {
+	Name, Domain string
+
+	// Healthy is false for a backend that failed with a transient error
+	// within the health cool-down.
+	Healthy  bool
+	Draining bool
+	// Full means the provider refused a write for lack of space since the
+	// last usage refresh.
+	Full bool
+
+	// Shards and Bytes are what the pool stores there.
+	Shards int64
+	Bytes  int64
+
+	// Available is the room left for new shards; -1 when no limit is known.
+	Available int64
+	// ProviderTotal and ProviderUsed are the provider's own report (0 when
+	// it does not report); Quota is the operator's limit (0 when none).
+	ProviderTotal, ProviderUsed, Quota int64
+}
+
+// ProfileStatus is one durability profile.
+type ProfileStatus struct {
+	Name         string
+	Scheme       Scheme
+	Data, Parity int
+	Blocks       int64
+	Bytes        int64
+	// FreeData is how many more bytes of data the profile can store; -1
+	// when no limit is known.
+	FreeData int64
+}
+
+// Status reports the pool's state.
+func (s *Store) Status(ctx context.Context) (Status, error) {
+	sum, err := s.placements.Summary(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st := Status{
+		PoolID: s.poolID, Blocks: sum.Blocks, LogicalBytes: sum.LogicalBytes,
+		DegradedBlocks: sum.DegradedBlocks, Counters: s.Stats(),
+	}
+	st.RepairQueueDepth = st.Counters.RepairQueueDepth
+	if st.LastLightScrub, err = s.LastScrub(ctx, ScrubLight); err != nil {
+		return Status{}, err
+	}
+	if st.LastDeepScrub, err = s.LastScrub(ctx, ScrubDeep); err != nil {
+		return Status{}, err
+	}
+
+	for _, b := range s.backends {
+		name := b.Name()
+		s.capMu.Lock()
+		bs := BackendStatus{
+			Name: name, Domain: b.Domain(),
+			Draining:      s.cap.draining[name],
+			Full:          s.cap.full[name],
+			Available:     s.availableLocked(name),
+			ProviderTotal: s.cap.usage[name].Total,
+			ProviderUsed:  s.cap.usage[name].Used,
+			Quota:         s.cap.quota[name],
+		}
+		s.capMu.Unlock()
+		if bs.Available == unlimited {
+			bs.Available = -1
+		}
+		bs.Healthy = s.health.healthy(name)
+		bs.Shards, bs.Bytes = sum.Backends[name].Shards, sum.Backends[name].Bytes
+		st.Backends = append(st.Backends, bs)
+	}
+
+	for _, p := range s.profiles {
+		st.Profiles = append(st.Profiles, ProfileStatus{
+			Name: p.Name, Scheme: p.Scheme,
+			Data: p.RequiredShards(), Parity: p.TotalShards() - p.RequiredShards(),
+			Blocks: sum.Profiles[p.Name].Blocks, Bytes: sum.Profiles[p.Name].Bytes,
+			FreeData: s.freeSpace(p),
+		})
+	}
+	sort.Slice(st.Profiles, func(i, j int) bool { return st.Profiles[i].Name < st.Profiles[j].Name })
+	return st, nil
+}

@@ -1,0 +1,130 @@
+package stack
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
+)
+
+// MaintenanceOptions schedules the pool's background work (R13). A zero
+// interval takes the default; a negative one disables the task.
+type MaintenanceOptions struct {
+	UsageRefresh time.Duration // default 5m
+	Snapshot     time.Duration // default 15m
+	Drain        time.Duration // default 1m; only acts on draining backends
+	LightScrub   time.Duration // default 24h
+	DeepScrub    time.Duration // default 30 days
+	Sweep        time.Duration // default 24h
+	SweepGrace   time.Duration // default 1h
+
+	// Scrub carries the rate limits and parallelism for scheduled scrubs;
+	// its Mode is set per task, and scrubs always resume where an earlier
+	// interrupted one stopped.
+	Scrub redundancy.ScrubOptions
+
+	// Attachments, if set, is called before each scheduled snapshot to
+	// capture Layer 3's metadata. It returns files to include and a cleanup
+	// to run afterwards.
+	Attachments func(ctx context.Context) (files map[string]string, cleanup func(), err error)
+
+	// OnError, if set, is told about every failed task run.
+	OnError func(task string, err error)
+}
+
+func pick(d, def time.Duration) time.Duration {
+	if d == 0 {
+		return def
+	}
+	return d
+}
+
+// RunMaintenance runs the repair worker and every scheduled task until ctx
+// is done, then returns ctx.Err(). Each task runs at most once at a time.
+func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) error {
+	report := func(task string, err error) {
+		if err != nil && ctx.Err() == nil && opts.OnError != nil {
+			opts.OnError(task, err)
+		}
+	}
+	tasks := []struct {
+		name  string
+		every time.Duration
+		run   func(context.Context) error
+	}{
+		{"usage-refresh", pick(opts.UsageRefresh, 5*time.Minute), s.Redundancy.RefreshUsage},
+		{"snapshot", pick(opts.Snapshot, 15*time.Minute), func(ctx context.Context) error {
+			var files map[string]string
+			if opts.Attachments != nil {
+				var cleanup func()
+				var err error
+				if files, cleanup, err = opts.Attachments(ctx); err != nil {
+					return err
+				}
+				if cleanup != nil {
+					defer cleanup()
+				}
+			}
+			_, err := s.Snapshot(ctx, files)
+			return err
+		}},
+		{"drain", pick(opts.Drain, time.Minute), s.drainAll},
+		{"light-scrub", pick(opts.LightScrub, 24*time.Hour), func(ctx context.Context) error {
+			o := opts.Scrub
+			o.Mode, o.Resume = redundancy.ScrubLight, true
+			_, err := s.Redundancy.Scrub(ctx, o)
+			return err
+		}},
+		{"deep-scrub", pick(opts.DeepScrub, 30*24*time.Hour), func(ctx context.Context) error {
+			o := opts.Scrub
+			o.Mode, o.Resume = redundancy.ScrubDeep, true
+			_, err := s.Redundancy.Scrub(ctx, o)
+			return err
+		}},
+		{"sweep", pick(opts.Sweep, 24*time.Hour), func(ctx context.Context) error {
+			_, err := s.Redundancy.Sweep(ctx, pick(opts.SweepGrace, time.Hour))
+			return err
+		}},
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		s.Redundancy.RunRepairWorker(ctx)
+	}()
+	for _, t := range tasks {
+		if t.every < 0 {
+			continue
+		}
+		wg.Add(1)
+		go func(name string, every time.Duration, run func(context.Context) error) {
+			defer wg.Done()
+			ticker := time.NewTicker(every)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					report(name, run(ctx))
+				}
+			}
+		}(t.name, t.every, t.run)
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+// drainAll drains every backend marked draining.
+func (s *Stack) drainAll(ctx context.Context) error {
+	for _, b := range s.Backends {
+		if s.Redundancy.Draining(b.Name()) {
+			if _, err := s.Redundancy.Drain(ctx, b.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

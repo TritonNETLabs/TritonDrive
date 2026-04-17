@@ -1,0 +1,54 @@
+// Package keylock provides one mutex per key, created on demand and freed
+// when no goroutine holds or waits for it.
+//
+// Layer 1 uses it to serialise operations on the same block id -- a Put racing
+// a Delete, two cache misses for one block -- without serialising unrelated
+// blocks behind one lock.
+package keylock
+
+import "sync"
+
+// Map is a set of per-key mutexes. The zero value is ready to use.
+type Map[K comparable] struct {
+	mu    sync.Mutex
+	locks map[K]*entry
+}
+
+type entry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// Lock acquires the mutex for key and returns the function that releases it.
+func (m *Map[K]) Lock(key K) (unlock func()) {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[K]*entry)
+	}
+	e, ok := m.locks[key]
+	if !ok {
+		e = &entry{}
+		m.locks[key] = e
+	}
+	e.refs++
+	m.mu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		m.mu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(m.locks, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// Len reports how many keys currently have a holder or waiter. Tests use it to
+// check that locks are released.
+func (m *Map[K]) Len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.locks)
+}
