@@ -134,8 +134,16 @@ maintenance {
 
 # --- Layer 2: encryption ----------------------------------------------------
 
+# The KEK wraps every file's data key. Keep a copy of a local key file (or
+# access to the KMS key) somewhere other than this machine: importing the pool
+# on new hardware needs it. Built-in schemes: local:///path, env://VAR; cloud
+# KMS schemes (gcpkms://, awskms://, vault://) are drivers still to be written.
 crypto {
-  kek = "gcpkms://projects/p/locations/l/keyRings/r/cryptoKeys/tritondrive"
+  kek           = "local:///etc/tritondrive/kek.key"
+  previous_keks = []          # older KEKs, still able to unwrap during rotation
+  block_frames  = 16          # 16 x 256 KiB frames = 4 MiB blocks
+  dek_cache     = 1024        # unwrapped data keys kept in memory
+  dek_cache_ttl = "10m"
 }
 
 # --- Layer 3a: metadata -----------------------------------------------------

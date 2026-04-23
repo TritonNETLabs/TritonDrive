@@ -22,6 +22,21 @@ detail.
 - **Watch**: `Status`: degraded blocks, per-account usage and health, free
   space per profile, last scrub results, repair queue depth, `LostDirty`.
 
+## Layer 2 procedures
+
+- **Keep the KEK off the machine.** Recovery after losing the machine needs
+  the backend credentials *and* the KEK (a key file, or access to the KMS
+  key). Without the KEK the pool's data is unreadable by design.
+- **Rotate the KEK**: add the new KEK as current and keep the old one in
+  `previous_keks`; Layer 3 re-wraps every file key (`Engine.Rewrap`, a
+  metadata-only change); then remove the old KEK. No stored block is
+  rewritten.
+- **Revoke cached keys**: `Engine.ForgetKeys` empties the in-memory data-key
+  cache, for example after removing a KEK.
+- **Watch**: `Engine.Stats` -- `RangeFallbacks` (range reads that failed
+  authentication and were re-read verified: a provider returning bad data)
+  and `AuthFailures` (should always be zero: an incident).
+
 ## Planned contents
 
 - Deployment topology and sizing

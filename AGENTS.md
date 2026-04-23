@@ -25,10 +25,14 @@ ordinary NAS protocols.
 
 ## Status
 
-- **Layer 1 (the pool) is complete**: see `docs/architecture/layer1.md` for
-  its requirements R1–R14 and design. Only the mock provider exists; real
-  provider drivers (Google Drive, S3) are not written.
-- Layers 2–4 are not started. Build order is bottom-up: L2 crypto next.
+- **Layer 1 (the pool) is complete**: `docs/architecture/layer1.md`,
+  requirements R1–R14. Only the mock provider exists; real provider drivers
+  (Google Drive, S3) are not written.
+- **Layer 2 (encryption) is complete**: `docs/architecture/layer2.md`,
+  requirements L2-R1–R11, with a scenario-to-test matrix. Only local and
+  mock KEKs exist; cloud KMS drivers are not written.
+- Layers 3–4 are not started. Build order is bottom-up: L3 (VFS) next, after
+  designing volumes, the SMB/NFS route and a fuller `vfs.FS`.
 - Known design work above Layer 1 (from the NAS gap analysis, Nov 2026):
   - **Volumes** are not yet designed: intended as top-level L3 namespaces, each
     with a durability profile, quota and snapshot schedule.
@@ -66,13 +70,19 @@ Tooling notes:
   mangles nested quotes in `sh -c '...'` arguments.
 - Before declaring a change done: run the full suite, and for concurrency
   changes stress it (`-race -count=10 -cpu=1,2,8`). A flaky test is a bug.
+- Tests that span layers live in `src/internal/e2e`. Every new scenario in a
+  layer spec gets a named test, listed in that spec's matrix.
+- Experiments that modify code (mutation testing, scratch builds) must run on
+  a copy against a **read-only** mount of the repository
+  (`docker run -v <repo>:/src:ro ...`), never in the bind-mounted checkout.
+  A script that edits files must stop on the first error (`set -eu`).
 
 ## Rules that are not negotiable
 
 1. **Each layer talks only to the one directly below it.** Adapters never
    reach past the VFS; nothing above Layer 1 touches a backend.
 2. **Nothing below Layer 2 ever holds plaintext.** The cache holds ciphertext
-   (ADR-0004).
+   (ADR-0004). `e2e.TestNoPlaintextBelowLayer2` checks it.
 3. **Blocks are immutable and content-addressed.** Never add an operation that
    changes a block's bytes in place.
 4. **Metadata is written last.** Data first, then the record that points at
@@ -84,6 +94,9 @@ Tooling notes:
    `backendtest.Run`.** New implementations do not merge without them.
 8. Significant decisions get an ADR in `docs/architecture/adr/` (immutable;
    supersede rather than edit).
+9. **Never seal two different plaintexts under the same key and nonce.**
+   Every block write draws a fresh salt (ADR-0010); never derive a block key
+   without one. The known-answer test freezes the construction.
 
 ## Where knowledge lives
 
@@ -91,6 +104,7 @@ Tooling notes:
 | --- | --- |
 | How the layers fit | `docs/architecture/README.md` and `layers.svg` |
 | What Layer 1 must do and how | `docs/architecture/layer1.md` |
+| What Layer 2 must do, its threat model, which test covers each scenario | `docs/architecture/layer2.md` |
 | Why a decision was made | `docs/architecture/adr/` |
 | What happened in past working sessions | `docs/history/` |
 | How to run things | `README.md`, `test/README.md`, `build/docker/README.md` |

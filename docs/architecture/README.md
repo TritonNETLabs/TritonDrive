@@ -115,7 +115,7 @@ Bottom up, and resist adding adapters early:
 1. `backend` — memory ✅, then S3, then Google Drive
 2. `redundancy` — replication ✅, Reed-Solomon ✅, repair ✅
 3. `cache` ✅
-4. `crypto`
+4. `crypto` ✅ — see [layer2.md](layer2.md)
 5. `vfs` + `meta`
 6. Adapters, then the web application
 

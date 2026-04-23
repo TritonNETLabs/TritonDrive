@@ -12,14 +12,18 @@ Two properties drive the design:
 - **Losing a provider is not losing data.** Blocks are erasure-coded across
   independent failure domains, and a repair worker rebuilds missing shards.
 
-> **Status: Layer 1, the storage pool, is complete** against its
-> requirements ([layer1.md](docs/architecture/layer1.md)): replication and
-> Reed-Solomon profiles, capacity-aware placement across failure domains,
-> repair, light and deep scrubs, drain, rebalance, profile migration, a
-> self-describing pool format that can be imported on new hardware from the
-> cloud alone, and a local cache with write-back. It is tested against a mock
-> cloud provider. Real provider drivers (Google Drive, S3) and Layers 2–4 are
-> not written yet; `tritond` starts, prints its version and exits non-zero.
+> **Status: Layers 1 and 2 are complete** against their specifications.
+> Layer 1, the storage pool ([layer1.md](docs/architecture/layer1.md)):
+> replication and Reed-Solomon profiles, capacity-aware placement across
+> failure domains, repair, scrubs, drain, rebalance, migration, a pool format
+> importable on new hardware from the cloud alone, and a local cache with
+> write-back. Layer 2, encryption ([layer2.md](docs/architecture/layer2.md)):
+> per-file keys wrapped by rotatable KEKs, authenticated 256 KiB frames with
+> random-access reads, copy-on-write updates, sparse files and sealed
+> metadata blobs. Both are tested against a mock cloud provider and a mock
+> KMS, separately and together. Real provider and KMS drivers and Layers 3–4
+> are not written yet; `tritond` starts, prints its version and exits
+> non-zero.
 
 ## Layout
 
@@ -48,13 +52,15 @@ blockstore/          L1   durable, immutable, content-addressed blocks
   cache/             L1c  local disk cache
   pool/                   superblock and metadata snapshots in the cloud
   stack/                  pool lifecycle: create, open, import, maintenance
-crypto/              L2   framed AEAD, per-file data keys
-  keys/                   KEK handling via KMS
+crypto/              L2   framed AEAD, per-file data keys, copy-on-write,
+                          sealed blobs
+  keys/                   KEKs: key ring, local key, mock KMS, registry
 vfs/                 L3a  namespace, metadata, copy-on-write, locking
   meta/                   transactional metadata store
 adapter/             L3b  protocol front ends
   s3/ sftp/ webdav/ httpapi/
 auth/ config/ observability/   cross-cutting
+e2e/                      tests spanning layers (no production code)
 ```
 
 ## Getting started
@@ -84,9 +90,12 @@ make build    # build into ./bin
 - [Architecture](docs/architecture/README.md) — layers, contracts, build order
 - [Layer 1 specification](docs/architecture/layer1.md) — the storage pool's
   requirements and design
+- [Layer 2 specification](docs/architecture/layer2.md) — encryption: design,
+  threat model and the scenario-to-test matrix
 - [Decision records](docs/architecture/adr/) — why Go, why two granularities,
   why the cache holds ciphertext, where placement lives, how providers plug
-  in, who verifies range reads, the pool format, who owns block lifetime
+  in, who verifies range reads, the pool format, who owns block lifetime,
+  per-block keys
 - [Session history](docs/history/) — what was decided in each working session
 - [Operations](docs/operations/README.md) — to be written
 

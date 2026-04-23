@@ -48,6 +48,19 @@ Windows, `-race` needs cgo and a C compiler, so drop it there or use Docker.
 | `cache` | Hits, misses, verification and refetch of damaged copies, segmented-LRU eviction and scan resistance, write-through, write-back with backpressure and retries, delete racing an upload, crash recovery from the index and files. |
 | `stack` | The whole pool through the provider registry, including the project milestone (**write, destroy a backend, read back byte-identical**, then restore full redundancy) and **import on new hardware from the cloud alone**: with and without a snapshot, with a provider lost, with two pools on the same accounts. Plus create/open rules, snapshot retention, the maintenance runner doing every task, a full pool, drain-then-remove, write-back through an outage and restart, and a randomised soak with injected faults. |
 
+## Layer 2 and cross-layer test map
+
+| Package | What it proves |
+| --- | --- |
+| `crypto` | Every scenario in `docs/architecture/layer2.md`: round trips at every size boundary, every byte range, range reads fetching only needed frames, holes, tampering of every kind (frames, salts, swapped or foreign blocks, rollback, wrapped keys), the fallback to a verified whole-block read, copy-on-write against a model (and a fuzz target), fresh salts on every rewrite, truncation, pin hooks, profiles, failures, the data-key cache, KEK rotation, sealed blobs (and a fuzz target), metadata encoding (and a fuzz target), and a known-answer test freezing the format. |
+| `crypto/keys` | Local KEK wrap/unwrap and tampering, the key ring, mock KMS faults, KEK URIs and the registry. |
+| `e2e` | Layer 2 over the real Layer 1 stack: no plaintext anywhere below Layer 2, provider loss, a corrupt shard caught by Layer 2 and healed by Layer 1, a provider replaying old blocks, disaster recovery with sealed metadata and a key file, KEK rotation without touching data, copy-on-write with block lifetime, write-back during an outage, profiles, a full pool, sparse files, concurrency, production geometry, and a soak with faults. |
+
+Mutation check (Layer 2, November 2026): six deliberate bugs -- no fallback
+to verified reads, nonce ignoring the frame index, salt reuse, unreported
+removed blocks, no holes, frame index missing from the additional data --
+were each caught by several tests.
+
 ## Integration tests
 
 Tests needing real infrastructure -- MinIO via testcontainers-go, a real SFTP
