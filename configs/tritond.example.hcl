@@ -1,13 +1,11 @@
-# TritonDrive daemon -- example configuration.
+# TritonDrive daemon -- a sketch of a file-based configuration.
 #
-# Copy to configs/tritond.hcl and edit. Real configs are gitignored.
-# Nothing here is implemented yet; this file documents the intended shape and
-# is the reference the config package is built against.
-
-# Layer 1 is implemented (src/internal/blockstore); the config loader that
-# reads this file is not yet. The `provider` names below must match a
-# registered driver: today only "memory" (the mock provider) exists; "gdrive"
-# and "s3" are still to be written.
+# NOT READ BY THE DAEMON. tritond is configured with TD_* environment
+# variables (see tritond.env.example), and accounts, the pool, volumes and
+# shares are set up in the web application. This file records the shape a
+# declarative configuration (for unattended deployments) would take, and the
+# Layer 1 settings it would map onto. Provider names must match a registered
+# driver: "memory" (mock), "folder", "s3" and "gdrive" exist.
 
 # --- Layer 1: the pool ------------------------------------------------------
 

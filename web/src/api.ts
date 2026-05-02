@@ -1,0 +1,273 @@
+// The daemon's JSON API (src/internal/adapter/httpapi). Every call carries
+// the X-TritonDrive header the server requires on changes (CSRF defence) and
+// the session cookie.
+
+export interface User {
+  name: string;
+  admin: boolean;
+  created: string;
+}
+
+export interface State {
+  setup_needed: boolean;
+  user: User | null;
+  pool: boolean;
+  version: string;
+  sftp_port: number;
+}
+
+export interface Field {
+  key: string;
+  label: string;
+  kind: "text" | "secret" | "bool";
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+}
+
+export interface Provider {
+  id: string;
+  label: string;
+  description: string;
+  oauth: boolean;
+  fields: Field[] | null;
+}
+
+export interface Account {
+  name: string;
+  provider: string;
+  domain: string;
+  quota: number;
+  in_pool: boolean;
+  draining: boolean;
+  total: number;
+  used: number;
+  free: number;
+  checked?: string;
+  error?: string;
+  created: string;
+  details?: Record<string, string>;
+  stored: number;
+  shards: number;
+  healthy: boolean;
+}
+
+export interface Probe {
+  total: number;
+  used: number;
+  free: number;
+  pools: string[] | null;
+}
+
+export interface Job {
+  name: string;
+  running: boolean;
+  started: string;
+  finished?: string;
+  error?: string;
+}
+
+export interface PoolStatus {
+  exists: boolean;
+  name?: string;
+  id?: string;
+  created?: string;
+  health?: "healthy" | "degraded" | "attention";
+  accounts?: Account[];
+  blocks: number;
+  logical_bytes: number;
+  stored_bytes: number;
+  degraded_blocks: number;
+  repair_queue: number;
+  last_light_scrub?: string;
+  last_deep_scrub?: string;
+  last_snapshot?: string;
+  jobs?: Job[];
+}
+
+export interface Profile {
+  name: string;
+  label: string;
+  description: string;
+  needs: number;
+  survives: number;
+  overhead: number;
+  available: boolean;
+  free_data: number;
+  blocks: number;
+  bytes: number;
+}
+
+export interface FoundPool {
+  id: string;
+  name: string;
+  created: string;
+  updated: string;
+  last_snapshot?: string;
+  accounts: string[] | null;
+}
+
+export interface ImportReport {
+  name: string;
+  id: string;
+  volumes: number;
+  shares: number;
+  users: number;
+  orphans_deleted: number;
+  snapshot?: string;
+}
+
+export interface Volume {
+  name: string;
+  profile: string;
+  quota: number;
+  used: number;
+  free: number;
+  created: string;
+}
+
+export interface Entry {
+  name: string;
+  size: number;
+  dir: boolean;
+  mode: string;
+  modified: string;
+}
+
+export interface Access {
+  user: string;
+  writable: boolean;
+}
+
+export interface Share {
+  name: string;
+  volume: string;
+  path: string;
+  access: Access[];
+  created: string;
+  webdav: string;
+  sftp?: string;
+}
+
+export interface GoogleSettings {
+  client_id: string;
+  configured: boolean;
+  redirect_url: string;
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown, raw?: BodyInit): Promise<T> {
+  const headers: Record<string, string> = { "X-TritonDrive": "1" };
+  let payload: BodyInit | undefined = raw;
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
+  const resp = await fetch(path, { method, headers, body: payload, credentials: "same-origin" });
+  if (resp.status === 204) {
+    return undefined as T;
+  }
+  const text = await resp.text();
+  let data: unknown = undefined;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = undefined;
+    }
+  }
+  if (!resp.ok) {
+    const p = (data ?? {}) as { error?: string; code?: string };
+    throw new ApiError(resp.status, p.code ?? "error", p.error ?? `${resp.status} ${resp.statusText}`);
+  }
+  return data as T;
+}
+
+const enc = encodeURIComponent;
+
+export const api = {
+  state: () => request<State>("GET", "/api/state"),
+  setup: (username: string, password: string) => request<User>("POST", "/api/setup", { username, password }),
+  login: (username: string, password: string) => request<User>("POST", "/api/login", { username, password }),
+  logout: () => request<void>("POST", "/api/logout"),
+
+  providers: () => request<Provider[]>("GET", "/api/providers"),
+  accounts: () => request<Account[]>("GET", "/api/accounts"),
+  addAccount: (name: string, provider: string, settings: Record<string, string>, quota: number) =>
+    request<Account>("POST", "/api/accounts", { name, provider, settings, quota }),
+  testAccount: (provider: string, settings: Record<string, string>) =>
+    request<Probe>("POST", "/api/accounts/test", { provider, settings }),
+  refreshAccount: (name: string) => request<Account>("POST", `/api/accounts/${enc(name)}/refresh`),
+  setAccountQuota: (name: string, quota: number) => request<void>("PATCH", `/api/accounts/${enc(name)}`, { quota }),
+  deleteAccount: (name: string) => request<void>("DELETE", `/api/accounts/${enc(name)}`),
+  startGoogle: (name: string, quota: number) => request<{ url: string }>("POST", "/api/accounts/google", { name, quota }),
+  google: () => request<GoogleSettings>("GET", "/api/settings/google"),
+  setGoogle: (client_id: string, client_secret: string) =>
+    request<void>("PUT", "/api/settings/google", { client_id, client_secret }),
+
+  pool: () => request<PoolStatus>("GET", "/api/pool"),
+  createPool: (name: string, accounts: string[]) => request<PoolStatus>("POST", "/api/pool", { name, accounts }),
+  addToPool: (account: string) => request<void>("POST", "/api/pool/accounts", { account }),
+  drain: (name: string, draining: boolean) => request<void>("POST", `/api/pool/accounts/${enc(name)}/drain`, { draining }),
+  removeFromPool: (name: string) => request<void>("DELETE", `/api/pool/accounts/${enc(name)}`),
+  scanPools: (accounts: string[]) => request<FoundPool[]>("POST", "/api/pool/scan", { accounts }),
+  importPool: (pool_id: string, accounts: string[]) => request<ImportReport>("POST", "/api/pool/import", { pool_id, accounts }),
+  scrub: (deep: boolean) => request<void>("POST", "/api/pool/scrub", { deep }),
+  snapshot: () => request<void>("POST", "/api/pool/snapshot"),
+  profiles: () => request<Profile[]>("GET", "/api/profiles"),
+
+  volumes: () => request<Volume[]>("GET", "/api/volumes"),
+  createVolume: (name: string, profile: string, quota: number) => request<Volume>("POST", "/api/volumes", { name, profile, quota }),
+  setVolumeQuota: (name: string, quota: number) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { quota }),
+  deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),
+
+  users: () => request<User[]>("GET", "/api/users"),
+  createUser: (name: string, password: string, admin: boolean) => request<User>("POST", "/api/users", { name, password, admin }),
+  updateUser: (name: string, update: { password?: string; admin?: boolean }) =>
+    request<void>("PATCH", `/api/users/${enc(name)}`, update),
+  deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
+
+  shares: () => request<Share[]>("GET", "/api/shares"),
+  createShare: (s: { name: string; volume: string; path: string; access: Access[] }) => request<Share>("POST", "/api/shares", s),
+  updateShare: (name: string, s: { volume: string; path: string; access: Access[] }) =>
+    request<Share>("PUT", `/api/shares/${enc(name)}`, s),
+  deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
+
+  list: (volume: string, path: string) => request<Entry[]>("GET", `/api/files/${enc(volume)}?path=${enc(path)}`),
+  mkdir: (volume: string, path: string) => request<void>("POST", `/api/files/${enc(volume)}/mkdir`, { path }),
+  move: (volume: string, from: string, to: string) => request<void>("POST", `/api/files/${enc(volume)}/move`, { from, to }),
+  remove: (volume: string, path: string) => request<void>("DELETE", `/api/files/${enc(volume)}?path=${enc(path)}`),
+  downloadURL: (volume: string, path: string) => `/api/files/${enc(volume)}/content?path=${enc(path)}`,
+  upload: (volume: string, path: string, file: Blob, onProgress?: (fraction: number) => void) =>
+    new Promise<Entry>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", `/api/files/${enc(volume)}/content?path=${enc(path)}`);
+      xhr.setRequestHeader("X-TritonDrive", "1");
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+      };
+      xhr.onload = () => {
+        let data: { error?: string; code?: string } = {};
+        try {
+          data = JSON.parse(xhr.responseText);
+        } catch {
+          /* empty */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as Entry);
+        else reject(new ApiError(xhr.status, data.code ?? "error", data.error ?? `upload failed (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new ApiError(0, "network", "the upload was interrupted"));
+      xhr.send(file);
+    }),
+
+  recoveryKey: (password: string) => request<{ key: string }>("POST", "/api/recovery-key", { password }),
+};

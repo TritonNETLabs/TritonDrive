@@ -499,6 +499,9 @@ func (s *Stack) Status(ctx context.Context) (Status, error) {
 	return st, nil
 }
 
+// Config returns the configuration the stack was assembled from.
+func (s *Stack) Config() Config { return s.cfg }
+
 // ListBlocks pages through every block id in the pool. Layer 3 reconciles
 // with it after an import (ADR-0009).
 func (s *Stack) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {

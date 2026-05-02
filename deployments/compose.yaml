@@ -1,0 +1,32 @@
+# Runs a TritonDrive node. From the repository root:
+#
+#   docker compose -f deployments/compose.yaml up -d --build
+#
+# then open http://localhost:8080 and create the administrator. See
+# docs/operations/README.md for HTTPS, Google sign-in and backups of the key.
+
+name: tritondrive
+
+services:
+  tritondrive:
+    build:
+      context: ..
+      dockerfile: build/docker/Dockerfile
+      target: runtime
+    image: tritondrive:local
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # web application, API and WebDAV shares
+      - "2222:2222" # SFTP shares
+    environment:
+      # How people reach the web application. Google sign-in returns here and
+      # share addresses are shown with it. Use https:// behind a TLS proxy.
+      TD_PUBLIC_URL: ${TD_PUBLIC_URL:-http://localhost:8080}
+      TD_CACHE_SIZE: ${TD_CACHE_SIZE:-2GiB}
+    volumes:
+      - data:/var/lib/tritondrive
+      # Local disks to register as "folder" accounts, for example:
+      # - /mnt/disk2:/storage/disk2
+
+volumes:
+  data:

@@ -2,8 +2,8 @@
 // when no goroutine holds or waits for it.
 //
 // Layer 1 uses it to serialise operations on the same block id -- a Put racing
-// a Delete, two cache misses for one block -- without serialising unrelated
-// blocks behind one lock.
+// a Delete, two cache misses for one block -- and Layer 3 to serialise commits
+// to the same file, without serialising unrelated keys behind one lock.
 package keylock
 
 import "sync"

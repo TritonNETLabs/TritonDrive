@@ -1,0 +1,416 @@
+package vfs
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+)
+
+// Entry describes one directory entry.
+type Entry struct {
+	Name    string
+	Size    int64
+	Mode    fs.FileMode // permission bits, plus fs.ModeDir for directories
+	ModTime time.Time
+	IsDir   bool
+}
+
+// FileInfo returns the entry as an fs.FileInfo.
+func (e Entry) FileInfo() fs.FileInfo { return fileInfo{e} }
+
+type fileInfo struct{ e Entry }
+
+func (i fileInfo) Name() string       { return i.e.Name }
+func (i fileInfo) Size() int64        { return i.e.Size }
+func (i fileInfo) Mode() fs.FileMode  { return i.e.Mode }
+func (i fileInfo) ModTime() time.Time { return i.e.ModTime }
+func (i fileInfo) IsDir() bool        { return i.e.IsDir }
+func (i fileInfo) Sys() any           { return nil }
+
+func entryOf(n meta.Inode, name string) Entry {
+	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir}
+	if e.IsDir {
+		e.Mode |= fs.ModeDir
+		e.Size = 0
+	}
+	return e
+}
+
+// Volume is one volume's namespace. Paths are slash-separated and relative
+// to the volume's root; "", "/" and "." all name the root, and ".." cannot
+// climb above it.
+type Volume struct {
+	fs  *FS
+	rec meta.Volume
+}
+
+// Name returns the volume's name.
+func (v *Volume) Name() string { return v.rec.Name }
+
+// Profile returns the volume's durability profile.
+func (v *Volume) Profile() string { return v.rec.Profile }
+
+// Info returns the volume's current usage and free space.
+func (v *Volume) Info(ctx context.Context) (VolumeInfo, error) {
+	rec, err := v.fs.meta.VolumeByID(ctx, v.rec.ID)
+	if err != nil {
+		return VolumeInfo{}, mapErr(err)
+	}
+	return v.fs.info(ctx, rec), nil
+}
+
+func pathErr(op, p string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return err
+	}
+	return &fs.PathError{Op: op, Path: p, Err: mapErr(err)}
+}
+
+// clean returns the canonical form of a path: absolute, without "." or ".."
+// elements or trailing slashes.
+func clean(p string) (string, error) {
+	if strings.IndexByte(p, 0) >= 0 {
+		return "", fs.ErrInvalid
+	}
+	return path.Clean("/" + p), nil
+}
+
+func validName(name string) bool {
+	return name != "" && name != "." && name != ".." && len(name) <= 255 && !strings.ContainsAny(name, "/\x00")
+}
+
+// lookup resolves a cleaned path.
+func (v *Volume) lookup(ctx context.Context, p string) (meta.Inode, error) {
+	n, err := v.fs.meta.Get(ctx, v.rec.Root)
+	if err != nil {
+		return meta.Inode{}, err
+	}
+	if p == "/" {
+		return n, nil
+	}
+	for _, name := range strings.Split(p[1:], "/") {
+		if n.Kind != meta.Dir {
+			return meta.Inode{}, ErrNotDir
+		}
+		if n, err = v.fs.meta.Lookup(ctx, n.ID, name); err != nil {
+			return meta.Inode{}, err
+		}
+	}
+	return n, nil
+}
+
+// parent resolves the directory holding a cleaned, non-root path.
+func (v *Volume) parent(ctx context.Context, p string) (meta.Inode, string, error) {
+	if p == "/" {
+		return meta.Inode{}, "", fs.ErrInvalid
+	}
+	dir, name := path.Split(p)
+	if !validName(name) {
+		return meta.Inode{}, "", fs.ErrInvalid
+	}
+	n, err := v.lookup(ctx, path.Clean(dir))
+	if err != nil {
+		return meta.Inode{}, "", err
+	}
+	if n.Kind != meta.Dir {
+		return meta.Inode{}, "", ErrNotDir
+	}
+	return n, name, nil
+}
+
+// Stat describes the entry at p. The root's name is "/".
+func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
+	c, err := clean(p)
+	if err != nil {
+		return Entry{}, pathErr("stat", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	if err != nil {
+		return Entry{}, pathErr("stat", c, err)
+	}
+	return entryOf(n, path.Base(c)), nil
+}
+
+// List returns a directory's entries sorted by name.
+func (v *Volume) List(ctx context.Context, p string) ([]Entry, error) {
+	c, err := clean(p)
+	if err != nil {
+		return nil, pathErr("readdir", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	if err != nil {
+		return nil, pathErr("readdir", c, err)
+	}
+	if n.Kind != meta.Dir {
+		return nil, pathErr("readdir", c, ErrNotDir)
+	}
+	kids, err := v.fs.meta.Children(ctx, n.ID)
+	if err != nil {
+		return nil, pathErr("readdir", c, err)
+	}
+	out := make([]Entry, len(kids))
+	for i, k := range kids {
+		out[i] = entryOf(k, k.Name)
+	}
+	return out, nil
+}
+
+// Mkdir creates a directory; its parent must exist.
+func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("mkdir", p, err)
+	}
+	dir, name, err := v.parent(ctx, c)
+	if err == nil {
+		_, err = v.fs.meta.Create(ctx, v.rec.ID, dir.ID, name, meta.Dir, uint32(perm&fs.ModePerm))
+	}
+	return pathErr("mkdir", c, err)
+}
+
+// MkdirAll creates a directory and any missing parents. It succeeds if the
+// directory exists.
+func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("mkdir", p, err)
+	}
+	n, err := v.fs.meta.Get(ctx, v.rec.Root)
+	if err != nil || c == "/" {
+		return pathErr("mkdir", c, err)
+	}
+	for _, name := range strings.Split(c[1:], "/") {
+		if !validName(name) {
+			return pathErr("mkdir", c, fs.ErrInvalid)
+		}
+		next, err := v.fs.meta.Lookup(ctx, n.ID, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			next, err = v.fs.meta.Create(ctx, v.rec.ID, n.ID, name, meta.Dir, uint32(perm&fs.ModePerm))
+			if errors.Is(err, fs.ErrExist) { // created concurrently
+				next, err = v.fs.meta.Lookup(ctx, n.ID, name)
+			}
+		}
+		if err != nil {
+			return pathErr("mkdir", c, err)
+		}
+		if next.Kind != meta.Dir {
+			return pathErr("mkdir", c, ErrNotDir)
+		}
+		n = next
+	}
+	return nil
+}
+
+// Remove deletes a file or an empty directory.
+func (v *Volume) Remove(ctx context.Context, p string) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("remove", p, err)
+	}
+	if c == "/" {
+		return pathErr("remove", c, fs.ErrInvalid)
+	}
+	n, err := v.lookup(ctx, c)
+	if err == nil {
+		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Delete: []int64{n.ID}, RequireEmpty: true})
+	}
+	return pathErr("remove", c, err)
+}
+
+// RemoveAll deletes p and everything below it. It succeeds if p does not
+// exist. On the root it empties the volume.
+func (v *Volume) RemoveAll(ctx context.Context, p string) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("removeall", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return pathErr("removeall", c, err)
+	}
+	ids := []int64{n.ID}
+	if c == "/" {
+		kids, err := v.fs.meta.Children(ctx, n.ID)
+		if err != nil {
+			return pathErr("removeall", c, err)
+		}
+		ids = ids[:0]
+		for _, k := range kids {
+			ids = append(ids, k.ID)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+	}
+	return pathErr("removeall", c, v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Delete: ids}))
+}
+
+// Rename moves oldPath to newPath atomically. An existing file at newPath is
+// replaced by a file, an empty directory by a directory; a directory cannot
+// move below itself.
+func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
+	oc, err := clean(oldPath)
+	if err != nil {
+		return pathErr("rename", oldPath, err)
+	}
+	nc, err := clean(newPath)
+	if err != nil {
+		return pathErr("rename", newPath, err)
+	}
+	if oc == "/" || nc == "/" {
+		return pathErr("rename", oc, fs.ErrInvalid)
+	}
+	src, err := v.lookup(ctx, oc)
+	if err != nil {
+		return pathErr("rename", oc, err)
+	}
+	if oc == nc {
+		return nil
+	}
+	dir, name, err := v.parent(ctx, nc)
+	if err != nil {
+		return pathErr("rename", nc, err)
+	}
+	ch := meta.Change{Volume: v.rec.ID, Rename: &meta.RenameUpdate{Inode: src.ID, NewParent: dir.ID, NewName: name}}
+	dst, err := v.fs.meta.Lookup(ctx, dir.ID, name)
+	switch {
+	case err == nil && dst.ID == src.ID:
+		return nil
+	case err == nil && src.Kind == meta.Dir && dst.Kind != meta.Dir:
+		return pathErr("rename", nc, ErrNotDir)
+	case err == nil && src.Kind != meta.Dir && dst.Kind == meta.Dir:
+		return pathErr("rename", nc, ErrIsDir)
+	case err == nil:
+		ch.Delete, ch.RequireEmpty = []int64{dst.ID}, true
+	case !errors.Is(err, fs.ErrNotExist):
+		return pathErr("rename", nc, err)
+	}
+	return pathErr("rename", nc, v.fs.meta.Apply(ctx, ch))
+}
+
+// Chmod changes the permission bits of p.
+func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("chmod", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	if err == nil {
+		err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime)
+	}
+	return pathErr("chmod", c, err)
+}
+
+// Chtimes changes the modification time of p.
+func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
+	c, err := clean(p)
+	if err != nil {
+		return pathErr("chtimes", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	if err == nil {
+		err = v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime)
+	}
+	return pathErr("chtimes", c, err)
+}
+
+// Truncate changes the size of the file at p.
+func (v *Volume) Truncate(ctx context.Context, p string, size int64) error {
+	f, err := v.OpenFile(ctx, p, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	if err := f.Truncate(size); err != nil {
+		f.Abort()
+		return err
+	}
+	return f.Close()
+}
+
+// Open opens a file for reading.
+func (v *Volume) Open(ctx context.Context, p string) (*File, error) {
+	return v.OpenFile(ctx, p, os.O_RDONLY, 0)
+}
+
+// Create creates or truncates a file for reading and writing.
+func (v *Volume) Create(ctx context.Context, p string) (*File, error) {
+	return v.OpenFile(ctx, p, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+}
+
+// OpenFile opens a file with os.OpenFile flags: O_RDONLY, O_WRONLY or
+// O_RDWR, with O_CREATE, O_EXCL, O_TRUNC and O_APPEND. Directories cannot be
+// opened; use List. The handle keeps ctx's values but not its cancellation:
+// it outlives the request that opened it.
+func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileMode) (*File, error) {
+	c, err := clean(p)
+	if err != nil {
+		return nil, pathErr("open", p, err)
+	}
+	n, err := v.lookup(ctx, c)
+	switch {
+	case err == nil && flag&os.O_CREATE != 0 && flag&os.O_EXCL != 0:
+		return nil, pathErr("open", c, fs.ErrExist)
+	case errors.Is(err, fs.ErrNotExist) && flag&os.O_CREATE != 0:
+		var dir meta.Inode
+		var name string
+		if dir, name, err = v.parent(ctx, c); err != nil {
+			return nil, pathErr("open", c, err)
+		}
+		n, err = v.fs.meta.Create(ctx, v.rec.ID, dir.ID, name, meta.File, uint32(perm&fs.ModePerm))
+		if errors.Is(err, fs.ErrExist) && flag&os.O_EXCL == 0 { // created concurrently
+			n, err = v.fs.meta.Lookup(ctx, dir.ID, name)
+		}
+	}
+	if err != nil {
+		return nil, pathErr("open", c, err)
+	}
+	if n.Kind == meta.Dir {
+		return nil, pathErr("open", c, ErrIsDir)
+	}
+	f, err := v.newFile(ctx, n, c, flag)
+	if err != nil {
+		return nil, pathErr("open", c, err)
+	}
+	return f, nil
+}
+
+// ReadFile returns the whole content of the file at p.
+func (v *Volume) ReadFile(ctx context.Context, p string) ([]byte, error) {
+	f, err := v.Open(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, f.Size())
+	if _, err := f.ReadAtContext(ctx, buf, 0); err != nil && err != io.EOF {
+		return nil, err
+	}
+	return buf, nil
+}
+
+// WriteFile creates or replaces the file at p with data.
+func (v *Volume) WriteFile(ctx context.Context, p string, data []byte, perm fs.FileMode) error {
+	f, err := v.OpenFile(ctx, p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteAtContext(ctx, data, 0); err != nil {
+		f.Abort()
+		return err
+	}
+	return f.CloseContext(ctx)
+}

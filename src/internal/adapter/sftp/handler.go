@@ -1,0 +1,336 @@
+package sftp
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+	"time"
+
+	"github.com/pkg/sftp"
+
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// handler serves one signed-in user's SFTP session. Grants are looked up on
+// every request, so access changes apply to open sessions at once.
+type handler struct {
+	ctx  context.Context
+	dir  adapter.Directory
+	user string
+}
+
+func (h *handler) handlers() sftp.Handlers {
+	return sftp.Handlers{FileGet: h, FilePut: h, FileCmd: h, FileList: h}
+}
+
+// target is a resolved request path: the virtual top directory that lists
+// the shares, or a path inside one share.
+type target struct {
+	top   bool
+	g     adapter.Grant
+	inner string
+}
+
+func (t target) path() string     { return t.g.Path(t.inner) }
+func (t target) shareRoot() bool  { return !t.top && t.g.IsRoot(t.inner) }
+func (t target) vol() *vfs.Volume { return t.g.Volume }
+
+func (h *handler) resolve(p string) (target, error) {
+	c := path.Clean("/" + p)
+	if c == "/" {
+		return target{top: true}, nil
+	}
+	share, rest, _ := strings.Cut(c[1:], "/")
+	grants, err := h.dir.Grants(h.ctx, h.user)
+	if err != nil {
+		return target{}, err
+	}
+	g, ok := adapter.Find(grants, share)
+	if !ok {
+		return target{}, &fs.PathError{Op: "open", Path: c, Err: fs.ErrNotExist}
+	}
+	return target{g: g, inner: "/" + rest}, nil
+}
+
+// resolveNew resolves a path where something is to be created. Directly
+// below the top directory only shares exist, so creating anything else
+// there is refused rather than reported missing.
+func (h *handler) resolveNew(p string) (target, error) {
+	t, err := h.resolve(p)
+	if errors.Is(err, fs.ErrNotExist) && !strings.Contains(path.Clean("/" + p)[1:], "/") {
+		return target{}, sftp.ErrSSHFxPermissionDenied
+	}
+	return t, err
+}
+
+// status turns errors into what the SFTP client should see.
+func status(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrPermission):
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	return err
+}
+
+// changeable fails unless t is inside a writable share. With entry set, the
+// share's root folder itself is protected too.
+func changeable(t target, entry bool) error {
+	if t.top || !t.g.Writable || (entry && t.shareRoot()) {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	return nil
+}
+
+func openFlags(pf sftp.FileOpenFlags) int {
+	flag := 0
+	if pf.Creat {
+		flag |= os.O_CREATE
+	}
+	if pf.Trunc {
+		flag |= os.O_TRUNC
+	}
+	if pf.Excl {
+		flag |= os.O_EXCL
+	}
+	if pf.Append {
+		flag |= os.O_APPEND
+	}
+	return flag
+}
+
+// Fileread implements sftp.FileReader.
+func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	t, err := h.resolve(r.Filepath)
+	if err != nil {
+		return nil, status(err)
+	}
+	if t.top {
+		return nil, &fs.PathError{Op: "open", Path: "/", Err: vfs.ErrIsDir}
+	}
+	f, err := t.vol().OpenFile(h.ctx, t.path(), os.O_RDONLY, 0)
+	return f, status(err)
+}
+
+// Filewrite implements sftp.FileWriter.
+func (h *handler) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	return h.open(r, os.O_WRONLY)
+}
+
+// OpenFile implements sftp.OpenFileWriter, for handles opened to read and
+// write.
+func (h *handler) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
+	return h.open(r, os.O_RDWR)
+}
+
+func (h *handler) open(r *sftp.Request, access int) (*appendFile, error) {
+	t, err := h.resolveNew(r.Filepath)
+	if err != nil {
+		return nil, status(err)
+	}
+	if err := changeable(t, false); err != nil {
+		return nil, err
+	}
+	pf := r.Pflags()
+	f, err := t.vol().OpenFile(h.ctx, t.path(), access|openFlags(pf), 0o644)
+	if err != nil {
+		return nil, status(err)
+	}
+	return &appendFile{File: f, append: pf.Append}, nil
+}
+
+// appendFile sends every write of an append-mode handle to the end of the
+// file, whatever offset the client gave, as OpenSSH does.
+type appendFile struct {
+	*vfs.File
+	append bool
+}
+
+func (f *appendFile) WriteAt(p []byte, off int64) (int, error) {
+	if f.append {
+		return f.File.Write(p)
+	}
+	return f.File.WriteAt(p, off)
+}
+
+// Filecmd implements sftp.FileCmder.
+func (h *handler) Filecmd(r *sftp.Request) error {
+	if r.Method == "Rename" {
+		return h.rename(r, false)
+	}
+	if r.Method == "Link" || r.Method == "Symlink" {
+		return sftp.ErrSSHFxOpUnsupported
+	}
+	resolve := h.resolve
+	if r.Method == "Mkdir" {
+		resolve = h.resolveNew
+	}
+	t, err := resolve(r.Filepath)
+	if err != nil {
+		return status(err)
+	}
+	vol, p := t.vol(), t.path()
+	switch r.Method {
+	case "Setstat":
+		if err := changeable(t, false); err != nil {
+			return err
+		}
+		attrs, set := r.Attributes(), r.AttrFlags()
+		if set.Size {
+			if err := vol.Truncate(h.ctx, p, int64(attrs.Size)); err != nil {
+				return status(err)
+			}
+		}
+		if set.Permissions {
+			if err := vol.Chmod(h.ctx, p, fs.FileMode(attrs.Mode)); err != nil {
+				return status(err)
+			}
+		}
+		if set.Acmodtime {
+			if err := vol.Chtimes(h.ctx, p, time.Unix(int64(attrs.Mtime), 0)); err != nil {
+				return status(err)
+			}
+		}
+		return nil
+	case "Mkdir":
+		if err := changeable(t, true); err != nil {
+			return err
+		}
+		return status(vol.Mkdir(h.ctx, p, 0o755))
+	case "Rmdir", "Remove":
+		if err := changeable(t, true); err != nil {
+			return err
+		}
+		e, err := vol.Stat(h.ctx, p)
+		if err != nil {
+			return status(err)
+		}
+		if r.Method == "Rmdir" && !e.IsDir {
+			return &fs.PathError{Op: "rmdir", Path: r.Filepath, Err: vfs.ErrNotDir}
+		}
+		if r.Method == "Remove" && e.IsDir {
+			return &fs.PathError{Op: "remove", Path: r.Filepath, Err: vfs.ErrIsDir}
+		}
+		return status(vol.Remove(h.ctx, p))
+	}
+	return sftp.ErrSSHFxOpUnsupported
+}
+
+// PosixRename implements sftp.PosixRenameFileCmder: rename, replacing the
+// target.
+func (h *handler) PosixRename(r *sftp.Request) error { return h.rename(r, true) }
+
+// rename moves a file or folder within one share. Plain SFTP rename refuses
+// to replace an existing target; the posix-rename extension replaces it.
+func (h *handler) rename(r *sftp.Request, replace bool) error {
+	src, err := h.resolve(r.Filepath)
+	if err != nil {
+		return status(err)
+	}
+	dst, err := h.resolve(r.Target)
+	if err != nil {
+		return status(err)
+	}
+	if err := changeable(src, true); err != nil {
+		return err
+	}
+	if err := changeable(dst, true); err != nil {
+		return err
+	}
+	if src.g.Share != dst.g.Share {
+		return sftp.ErrSSHFxOpUnsupported
+	}
+	if !replace {
+		if _, err := src.vol().Stat(h.ctx, dst.path()); err == nil {
+			return &fs.PathError{Op: "rename", Path: r.Target, Err: fs.ErrExist}
+		}
+	}
+	return status(src.vol().Rename(h.ctx, src.path(), dst.path()))
+}
+
+// Filelist implements sftp.FileLister.
+func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	t, err := h.resolve(r.Filepath)
+	if err != nil {
+		return nil, status(err)
+	}
+	switch r.Method {
+	case "List":
+		if t.top {
+			return h.shares()
+		}
+		entries, err := t.vol().List(h.ctx, t.path())
+		if err != nil {
+			return nil, status(err)
+		}
+		out := make(listerat, len(entries))
+		for i, e := range entries {
+			out[i] = e.FileInfo()
+		}
+		return out, nil
+	case "Stat":
+		if t.top {
+			return listerat{topInfo()}, nil
+		}
+		e, err := t.vol().Stat(h.ctx, t.path())
+		if err != nil {
+			return nil, status(err)
+		}
+		if t.shareRoot() {
+			e = shareEntry(t.g, e)
+		}
+		return listerat{e.FileInfo()}, nil
+	}
+	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+func topInfo() fs.FileInfo {
+	return vfs.Entry{Name: "/", Mode: fs.ModeDir | 0o555, IsDir: true, ModTime: time.Now()}.FileInfo()
+}
+
+// shareEntry presents a share's root folder under the share's name, without
+// write permission bits when the share is read-only.
+func shareEntry(g adapter.Grant, e vfs.Entry) vfs.Entry {
+	e.Name = g.Share
+	if !g.Writable {
+		e.Mode &^= 0o222
+	}
+	return e
+}
+
+// shares lists the virtual top directory: one folder per share.
+func (h *handler) shares() (sftp.ListerAt, error) {
+	grants, err := h.dir.Grants(h.ctx, h.user)
+	if err != nil {
+		return nil, err
+	}
+	var out listerat
+	for _, g := range grants {
+		e, err := g.Volume.Stat(h.ctx, g.Path("/"))
+		if err != nil {
+			continue // a share whose folder is gone is not listed
+		}
+		out = append(out, shareEntry(g, e).FileInfo())
+	}
+	return out, nil
+}
+
+// listerat serves a fixed list in pages.
+type listerat []fs.FileInfo
+
+func (l listerat) ListAt(dst []fs.FileInfo, off int64) (int, error) {
+	if off >= int64(len(l)) {
+		return 0, io.EOF
+	}
+	n := copy(dst, l[off:])
+	if n < len(dst) {
+		return n, io.EOF
+	}
+	return n, nil
+}

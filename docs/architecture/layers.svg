@@ -72,44 +72,44 @@
   <text x="46" y="114" class="tag l4t">L4</text>
   <text x="84" y="100" class="h">Web application</text>
   <text x="200" y="100" class="mono">web/</text>
-  <rect class="bdg-doc" x="296" y="88" width="84" height="17" rx="8.5"/>
-  <text x="338" y="100" text-anchor="middle" class="bdgtx bdg-doc-t">placeholder</text>
-  <text x="84" y="117" class="b">React + TypeScript. Just another client of the</text>
-  <text x="84" y="132" class="b">HTTP API — no privileged access below.</text>
+  <rect class="bdg-ok" x="292" y="88" width="92" height="17" rx="8.5"/>
+  <text x="338" y="100" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="84" y="117" class="b">React + TypeScript over the JSON API; control</text>
+  <text x="84" y="132" class="b">plane internal/server: accounts, pool, shares.</text>
 
   <rect class="cl" x="400" y="78" width="370" height="60" rx="8"/>
   <text x="416" y="100" class="h">External clients</text>
-  <text x="416" y="117" class="b">aws-cli / rclone (S3), SSH clients (SFTP),</text>
-  <text x="416" y="132" class="b">OS mounts (WebDAV), scripts holding API keys</text>
+  <text x="416" y="117" class="b">Mapped network drives (WebDAV), SFTP clients,</text>
+  <text x="416" y="132" class="b">browsers; later SMB/NFS via FUSE, S3 tools</text>
 
   <line class="wire" x1="210" y1="139" x2="210" y2="166" marker-end="url(#arr)"/>
   <text x="218" y="157" class="pilltx">HTTP / JSON</text>
   <line class="wire" x1="585" y1="139" x2="585" y2="166" marker-end="url(#arr)"/>
-  <text x="593" y="157" class="pilltx">S3 · SFTP · WebDAV · HTTP</text>
+  <text x="593" y="157" class="pilltx">WebDAV · SFTP · HTTP</text>
 
   <!-- ===== L3b ===== -->
   <rect class="l3" x="30" y="168" width="740" height="78" rx="8"/>
   <text x="44" y="213" class="tag l3t">L3b</text>
   <text x="116" y="192" class="h">Protocol adapters</text>
-  <text x="256" y="192" class="mono">internal/adapter/{s3,sftp,webdav,httpapi}</text>
-  <rect class="bdg-if" x="652" y="180" width="106" height="17" rx="8.5"/>
-  <text x="705" y="192" text-anchor="middle" class="bdgtx bdg-if-t">interface only</text>
-  <text x="116" y="213" class="b">Translate one wire protocol into vfs.FS calls — nothing else. No state, no consistency rules.</text>
-  <text x="116" y="232" class="b">s3 (SigV4 + XML by hand) · sftp (pkg/sftp) · webdav (x/net/webdav) · httpapi (ours) · FTP later</text>
+  <text x="256" y="192" class="mono">internal/adapter/{webdav,sftp,httpapi}</text>
+  <rect class="bdg-ok" x="652" y="180" width="106" height="17" rx="8.5"/>
+  <text x="705" y="192" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="116" y="213" class="b">Translate one wire protocol into volume calls; ask the control plane who may see each share.</text>
+  <text x="116" y="232" class="b">webdav (x/net/webdav) · sftp (pkg/sftp) · httpapi (ours) · SMB/NFS via FUSE and S3 later</text>
 
   <line class="wire" x1="400" y1="247" x2="400" y2="272" marker-end="url(#arr)"/>
-  <rect class="pill" x="410" y="251" width="56" height="17" rx="4"/>
-  <text x="438" y="263" text-anchor="middle" class="pilltx">vfs.FS</text>
+  <rect class="pill" x="410" y="251" width="80" height="17" rx="4"/>
+  <text x="450" y="263" text-anchor="middle" class="pilltx">vfs.Volume</text>
 
   <!-- ===== L3a ===== -->
   <rect class="l3" x="30" y="274" width="740" height="78" rx="8"/>
   <text x="44" y="319" class="tag l3t">L3a</text>
   <text x="116" y="298" class="h">VFS core + metadata store</text>
   <text x="310" y="298" class="mono">internal/vfs, vfs/meta</text>
-  <rect class="bdg-if" x="652" y="286" width="106" height="17" rx="8.5"/>
-  <text x="705" y="298" text-anchor="middle" class="bdgtx bdg-if-t">interface only</text>
-  <text x="116" y="319" class="b">Namespace, sizes, timestamps, ownership, locking, quotas. Overwrites are copy-on-write.</text>
-  <text x="116" y="338" class="b">meta: SQLite (WAL) holds namespace, block lists, placement, profiles. Metadata is written last.</text>
+  <rect class="bdg-ok" x="652" y="286" width="106" height="17" rx="8.5"/>
+  <text x="705" y="298" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
+  <text x="116" y="319" class="b">Volumes, directories, files, quotas. Writes buffered per block, committed copy-on-write.</text>
+  <text x="116" y="338" class="b">meta: SQLite (WAL) namespace, block refs, pins, released blocks; sealed into pool snapshots.</text>
 
   <line class="wire" x1="400" y1="353" x2="400" y2="378" marker-end="url(#arr)"/>
   <rect class="pill" x="410" y="357" width="220" height="17" rx="4"/>
@@ -170,11 +170,11 @@
   <rect class="l1i" x="46" y="706" width="712" height="60" rx="6"/>
   <text x="58" y="741" class="tag l1t">L1a</text>
   <text x="116" y="726" class="h">Backends</text>
-  <text x="188" y="726" class="mono">blockstore/backend/{memory,gdrive,s3}</text>
+  <text x="188" y="726" class="mono">blockstore/backend/{memory,folder,s3,gdrive}</text>
   <rect class="bdg-ok" x="626" y="714" width="122" height="17" rx="8.5"/>
-  <text x="687" y="726" text-anchor="middle" class="bdgtx bdg-ok-t">registry + mock only</text>
+  <text x="687" y="726" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
   <text x="116" y="744" class="b">Generic provider interface + plugin registry; retry with backoff; optional usage report.</text>
-  <text x="116" y="760" class="b">memory: mock provider with fault injection (done) · gdrive, s3 (AWS, R2, B2, MinIO): not yet</text>
+  <text x="116" y="760" class="b">memory (mock, fault injection) · folder · s3 (AWS, R2, B2, Wasabi, MinIO) · gdrive (app folder)</text>
 
   <line class="wire" x1="400" y1="775" x2="400" y2="804" marker-end="url(#arr)"/>
   <text x="408" y="794" class="pilltx">provider APIs (range GETs, resumable uploads)</text>
@@ -206,9 +206,9 @@
   <text x="804" y="166" class="s">Identity only; authz is L3.</text>
   <text x="804" y="192" class="sb">config</text>
   <text x="846" y="192" class="mono">internal/config</text>
-  <text x="804" y="208" class="s">HCL. Rejects a profile the</text>
-  <text x="804" y="222" class="s">backends' failure domains</text>
-  <text x="804" y="236" class="s">can't satisfy — at load time.</text>
+  <text x="804" y="208" class="s">Unused: tritond reads TD_*</text>
+  <text x="804" y="222" class="s">variables; setup is in the</text>
+  <text x="804" y="236" class="s">web app (internal/server).</text>
   <text x="804" y="262" class="sb">observability</text>
   <text x="804" y="278" class="s">slog + Prometheus: missing</text>
   <text x="804" y="292" class="s">shards, repair queue depth,</text>
@@ -220,8 +220,8 @@
   <rect class="side" x="790" y="380" width="180" height="78" rx="8"/>
   <text x="804" y="401" class="h">Commands</text>
   <text x="804" y="418" class="sb">tritond</text>
-  <text x="850" y="418" class="s">builds the stack</text>
-  <text x="804" y="432" class="s">from config, starts adapters</text>
+  <text x="850" y="418" class="s">web app, API, shares</text>
+  <text x="804" y="432" class="s">and the pool, one process</text>
   <text x="804" y="449" class="sb">tritonctl</text>
   <text x="862" y="449" class="s">admin CLI</text>
 
@@ -240,7 +240,7 @@
   <text x="804" y="734" class="muted" font-size="11">ADR-0003, ADR-0004</text>
 
   <rect class="side" x="790" y="806" width="180" height="76" rx="8"/>
-  <text x="804" y="825" class="h">Build order · L1, L2 done</text>
+  <text x="804" y="825" class="h">Build order · all done</text>
   <text x="804" y="843" class="s">backend → redundancy →</text>
   <text x="804" y="858" class="s">cache → crypto → vfs + meta</text>
   <text x="804" y="873" class="s">→ adapters → web</text>

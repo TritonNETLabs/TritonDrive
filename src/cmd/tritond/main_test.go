@@ -1,0 +1,341 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	pkgsftp "github.com/pkg/sftp"
+	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+)
+
+func TestOptions(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	o, err := loadOptions(env(nil))
+	if err != nil || o.dataDir != "/var/lib/tritondrive" || o.listen != ":8080" || o.sftpListen != ":2222" || o.cacheBytes != 2<<30 || o.logLevel != slog.LevelInfo {
+		t.Fatalf("defaults = %+v, %v", o, err)
+	}
+	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222"}))
+	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 {
+		t.Fatalf("options = %+v, %v", o, err)
+	}
+	for name, m := range map[string]map[string]string{
+		"bad size":   {"TD_CACHE_SIZE": "lots"},
+		"bad level":  {"TD_LOG_LEVEL": "loud"},
+		"bad url":    {"TD_PUBLIC_URL": "nas.example.com"},
+		"half tls":   {"TD_TLS_CERT": "/c.pem"},
+		"ftp scheme": {"TD_PUBLIC_URL": "ftp://x"},
+		"bad port":   {"TD_SFTP_PUBLIC_PORT": "70000"},
+	} {
+		if _, err := loadOptions(env(m)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	for in, want := range map[string]int64{"1024": 1024, "4GiB": 4 << 30, "500 MB": 500 << 20, "1tb": 1 << 40, "7B": 7, "2KiB": 2048} {
+		if got, err := parseSize(in); err != nil || got != want {
+			t.Errorf("parseSize(%q) = %d, %v", in, got, err)
+		}
+	}
+	if _, err := parseSize("-1GB"); err == nil {
+		t.Error("negative size accepted")
+	}
+	if err := run(context.Background(), env(map[string]string{"TD_LOG_LEVEL": "nope"}), io.Discard, nil); err == nil {
+		t.Error("run with bad options")
+	}
+}
+
+func TestKeys(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	ring, recovery, err := loadKeys(context.Background(), options{dataDir: dir}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := recovery()
+	if err != nil || len(strings.TrimSpace(string(key))) != 64 {
+		t.Fatalf("recovery key = %q, %v", key, err)
+	}
+	again, _, err := loadKeys(context.Background(), options{dataDir: dir}, log)
+	if err != nil || again.Current() != ring.Current() {
+		t.Fatal("key not reused on restart")
+	}
+	// A raw 32-byte key file is offered as hex.
+	raw := filepath.Join(dir, "raw.key")
+	os.WriteFile(raw, keys.GenerateKey(), 0o600)
+	_, recovery, err = loadKeys(context.Background(), options{dataDir: dir, kek: "local://" + raw}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, _ := recovery(); len(strings.TrimSpace(string(k))) != 64 {
+		t.Fatalf("raw key offered as %q", k)
+	}
+	os.Remove(raw)
+	if _, err := recovery(); err == nil {
+		t.Fatal("recovery of a deleted key file")
+	}
+	// A key from the environment has no file to offer.
+	t.Setenv("TD_TEST_KEK", hex.EncodeToString(keys.GenerateKey()))
+	_, recovery, err = loadKeys(context.Background(), options{dataDir: dir, kek: "env://TD_TEST_KEK"}, log)
+	if err != nil || recovery != nil {
+		t.Fatalf("env key: %v, recovery %v", err, recovery != nil)
+	}
+	if _, _, err := loadKeys(context.Background(), options{dataDir: dir, kek: "vault://x"}, log); err == nil {
+		t.Fatal("unknown key scheme accepted")
+	}
+	if _, _, err := loadKeys(context.Background(), options{dataDir: filepath.Join(dir, "missing")}, log); err == nil {
+		t.Fatal("created a key in a missing directory")
+	}
+}
+
+// daemon runs tritond on loopback ports in a temporary data directory.
+type daemon struct {
+	t          *testing.T
+	o          options
+	http, sftp string
+	cancel     context.CancelFunc
+	done       chan error
+}
+
+func startDaemon(t *testing.T, dir string) *daemon {
+	t.Helper()
+	o := options{
+		dataDir: dir, listen: "127.0.0.1:0", sftpListen: "127.0.0.1:0", publicURL: "http://nas.test",
+		crypto: crypto.Options{FrameSize: 1024, BlockFrames: 4}, passwordCost: bcrypt.MinCost, logLevel: slog.LevelWarn,
+		cacheBytes: 1 << 20, sftpPublicPort: 2022,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	d := &daemon{t: t, o: o, cancel: cancel, done: make(chan error, 1)}
+	addrs := make(chan [2]string, 1)
+	go func() { d.done <- serve(ctx, o, io.Discard, func(h, s string) { addrs <- [2]string{h, s} }) }()
+	select {
+	case a := <-addrs:
+		d.http, d.sftp = "http://"+a[0], a[1]
+	case err := <-d.done:
+		t.Fatalf("daemon did not start: %v", err)
+	case <-time.After(30 * time.Second):
+		t.Fatal("daemon start timed out")
+	}
+	t.Cleanup(d.stop)
+	return d
+}
+
+func (d *daemon) stop() {
+	if d.cancel == nil {
+		return
+	}
+	d.cancel()
+	d.cancel = nil
+	if err := <-d.done; err != nil {
+		d.t.Errorf("daemon stopped with %v", err)
+	}
+}
+
+type client struct {
+	t    *testing.T
+	base string
+	hc   *http.Client
+}
+
+func newClient(t *testing.T, base string) *client {
+	jar, _ := cookiejar.New(nil)
+	return &client{t: t, base: base, hc: &http.Client{Jar: jar, Timeout: 60 * time.Second}}
+}
+
+func (c *client) do(method, path string, body any, want int, out any, auth ...string) []byte {
+	c.t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case []byte:
+		rd = bytes.NewReader(b)
+	default:
+		raw, _ := json.Marshal(b)
+		rd = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, c.base+path, rd)
+	req.Header.Set("X-TritonDrive", "1")
+	if len(auth) == 2 {
+		req.SetBasicAuth(auth[0], auth[1])
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != want {
+		c.t.Fatalf("%s %s: %d, want %d: %s", method, path, resp.StatusCode, want, raw)
+	}
+	if out != nil {
+		json.Unmarshal(raw, out)
+	}
+	return raw
+}
+
+// TestNASEndToEnd drives the whole system the way a person would: through
+// the HTTP API, then WebDAV and SFTP clients, across a restart.
+func TestNASEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	d := startDaemon(t, dir)
+	c := newClient(t, d.http)
+
+	if body := c.do("GET", "/healthz", nil, 200, nil); string(body) != "ok\n" {
+		t.Fatalf("healthz = %q", body)
+	}
+	if body := c.do("GET", "/", nil, 200, nil); !bytes.Contains(body, []byte("TritonDrive")) {
+		t.Fatal("web application not served")
+	}
+	var state map[string]any
+	c.do("GET", "/api/state", nil, 200, &state)
+	if state["setup_needed"] != true {
+		t.Fatalf("state = %v", state)
+	}
+	c.do("POST", "/api/setup", map[string]string{"username": "admin", "password": "correct horse"}, 201, nil)
+
+	// Three "cloud accounts" (folders standing in for providers), one pool.
+	for i := 1; i <= 3; i++ {
+		c.do("POST", "/api/accounts", map[string]any{"name": fmt.Sprintf("disk%d", i), "provider": "folder",
+			"settings": map[string]string{"path": filepath.Join(dir, fmt.Sprintf("cloud%d", i))}}, 201, nil)
+	}
+	c.do("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1", "disk2", "disk3"}}, 200, nil)
+	c.do("POST", "/api/volumes", map[string]any{"name": "family", "profile": "parity"}, 201, nil)
+	c.do("POST", "/api/users", map[string]any{"name": "alice", "password": "alice-password"}, 201, nil)
+	c.do("POST", "/api/users", map[string]any{"name": "bob", "password": "bob-password"}, 201, nil)
+	var share map[string]any
+	c.do("POST", "/api/shares", map[string]any{"name": "photos", "volume": "family", "path": "/photos",
+		"access": []map[string]any{{"user": "alice", "writable": true}, {"user": "bob", "writable": false}}}, 201, &share)
+	if share["webdav"] != "http://nas.test/dav/photos/" || share["sftp"] != "sftp://nas.test:2022/photos" {
+		t.Fatalf("share = %v", share)
+	}
+
+	// WebDAV: alice uploads, bob reads but cannot write.
+	photo := bytes.Repeat([]byte("JPEG"), 20000)
+	c.do("PUT", "/dav/photos/beach.jpg", photo, 201, nil, "alice", "alice-password")
+	c.do("MKCOL", "/dav/photos/2026", nil, 201, nil, "alice", "alice-password")
+	if got := c.do("GET", "/dav/photos/beach.jpg", nil, 200, nil, "bob", "bob-password"); !bytes.Equal(got, photo) {
+		t.Fatal("WebDAV read differs")
+	}
+	c.do("PUT", "/dav/photos/bob.txt", []byte("x"), 403, nil, "bob", "bob-password")
+	c.do("GET", "/dav/photos/beach.jpg", nil, 401, nil, "bob", "wrong")
+	c.do("PROPFIND", "/dav/photos/", nil, 207, nil, "alice", "alice-password")
+
+	// SFTP: alice sees her shares, reads alice's upload, writes a file.
+	conn, err := ssh.Dial("tcp", d.sftp, &ssh.ClientConfig{User: "alice", Auth: []ssh.AuthMethod{ssh.Password("alice-password")},
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := pkgsftp.NewClient(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, err := sc.ReadDir("/")
+	if err != nil || len(top) != 1 || top[0].Name() != "photos" {
+		t.Fatalf("SFTP top = %v, %v", top, err)
+	}
+	f, err := sc.Open("/photos/beach.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(f)
+	f.Close()
+	if !bytes.Equal(got, photo) {
+		t.Fatal("SFTP read differs")
+	}
+	w, err := sc.Create("/photos/2026/notes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write([]byte("written over SFTP"))
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	sc.Close()
+	conn.Close()
+
+	// The web API sees both, and the pool accounts for them.
+	var list []map[string]any
+	c.do("GET", "/api/files/family?path=/photos/2026", nil, 200, &list)
+	if len(list) != 1 || list[0]["name"] != "notes.txt" {
+		t.Fatalf("API list = %v", list)
+	}
+	var vols []map[string]any
+	c.do("GET", "/api/volumes", nil, 200, &vols)
+	if vols[0]["used"].(float64) != float64(len(photo)+len("written over SFTP")) {
+		t.Fatalf("volume usage = %v", vols[0])
+	}
+	var key map[string]string
+	c.do("POST", "/api/recovery-key", map[string]string{"password": "correct horse"}, 200, &key)
+	if len(strings.TrimSpace(key["key"])) != 64 {
+		t.Fatalf("recovery key = %q", key["key"])
+	}
+
+	// Restart: everything is still there.
+	d.stop()
+	d = startDaemon(t, dir)
+	c = newClient(t, d.http)
+	if got := c.do("GET", "/dav/photos/2026/notes.txt", nil, 200, nil, "alice", "alice-password"); string(got) != "written over SFTP" {
+		t.Fatalf("after restart: %q", got)
+	}
+	c.do("POST", "/api/login", map[string]string{"username": "admin", "password": "correct horse"}, 200, nil)
+	var pool map[string]any
+	c.do("GET", "/api/pool", nil, 200, &pool)
+	if pool["name"] != "home" || pool["health"] != "healthy" || pool["last_snapshot"] == nil {
+		t.Fatalf("pool after restart = %v", pool)
+	}
+}
+
+func TestPortsInUse(t *testing.T) {
+	d := startDaemon(t, t.TempDir())
+	o := d.o
+	o.dataDir = t.TempDir()
+	o.listen = strings.TrimPrefix(d.http, "http://")
+	if err := serve(context.Background(), o, io.Discard, nil); err == nil {
+		t.Fatal("served on a port in use")
+	}
+	o.listen, o.sftpListen = "127.0.0.1:0", d.sftp
+	if err := serve(context.Background(), o, io.Discard, nil); err == nil {
+		t.Fatal("served SFTP on a port in use")
+	}
+}
+
+func TestHealthcheck(t *testing.T) {
+	d := startDaemon(t, t.TempDir())
+	env := func(k string) string {
+		if k == "TD_LISTEN" {
+			return strings.TrimPrefix(d.http, "http://")
+		}
+		return ""
+	}
+	if err := healthcheck(env); err != nil {
+		t.Fatal(err)
+	}
+	d.stop()
+	if err := healthcheck(env); err == nil {
+		t.Fatal("healthy after stopping")
+	}
+	bad := func(k string) string {
+		return map[string]string{"TD_LISTEN": "no-port", "TD_LOG_LEVEL": ""}[k]
+	}
+	if err := healthcheck(bad); err == nil {
+		t.Fatal("healthy with a bad listen address")
+	}
+	if err := healthcheck(func(k string) string { return map[string]string{"TD_LOG_LEVEL": "x"}[k] }); err == nil {
+		t.Fatal("healthy with bad options")
+	}
+}

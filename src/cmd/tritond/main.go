@@ -1,19 +1,304 @@
-// Command tritond is the TritonDrive storage daemon.
+// Command tritond is the TritonDrive daemon: the web application and its
+// API, WebDAV and SFTP shares, and the storage pool beneath them, in one
+// process. Configuration is environment variables (see docs/operations):
 //
-// It assembles the layer stack from configuration -- backends, redundancy,
-// cache, crypto, VFS -- and starts the configured protocol adapters.
+//	TD_DATA_DIR      state directory                 /var/lib/tritondrive
+//	TD_LISTEN        web, API and WebDAV address     :8080
+//	TD_SFTP_LISTEN   SFTP address, or "off"          :2222
+//	TD_SFTP_PUBLIC_PORT  SFTP port shown to people   the listening port
+//	TD_PUBLIC_URL    how people reach the web app    (none)
+//	TD_KEK           key URI (local:///..., env://)  local key file in TD_DATA_DIR, created on first start
+//	TD_CACHE_SIZE    local block cache, e.g. 4GiB    2GiB; 0 disables
+//	TD_TLS_CERT,
+//	TD_TLS_KEY       serve HTTPS directly            (plain HTTP)
+//	TD_LOG_LEVEL     debug, info, warn, error        info
 package main
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/sftp"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/webdav"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNET/TritonDrive/src/internal/webui"
 )
 
 // version is set at build time via -ldflags.
 var version = "dev"
 
 func main() {
-	fmt.Printf("tritond %s\n", version)
-	fmt.Fprintln(os.Stderr, "not implemented: no layers are wired up yet")
-	os.Exit(1)
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-version", "--version", "version":
+			fmt.Printf("tritond %s\n", version)
+			return
+		case "healthcheck": // for the container image, which has no shell or curl
+			if err := healthcheck(os.Getenv); err != nil {
+				fmt.Fprintln(os.Stderr, "unhealthy:", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Getenv, os.Stderr, nil); err != nil {
+		fmt.Fprintln(os.Stderr, "tritond:", err)
+		os.Exit(1)
+	}
+}
+
+// options is the daemon's configuration.
+type options struct {
+	dataDir, listen, sftpListen, publicURL, kek string
+	cacheBytes                                  int64
+	sftpPublicPort                              int
+	tlsCert, tlsKey                             string
+	logLevel                                    slog.Level
+	// test tuning
+	crypto       crypto.Options
+	passwordCost int
+}
+
+func loadOptions(env func(string) string) (options, error) {
+	get := func(k, def string) string {
+		if v := strings.TrimSpace(env(k)); v != "" {
+			return v
+		}
+		return def
+	}
+	o := options{
+		dataDir:    get("TD_DATA_DIR", "/var/lib/tritondrive"),
+		listen:     get("TD_LISTEN", ":8080"),
+		sftpListen: get("TD_SFTP_LISTEN", ":2222"),
+		publicURL:  strings.TrimRight(get("TD_PUBLIC_URL", ""), "/"),
+		kek:        get("TD_KEK", ""),
+		tlsCert:    get("TD_TLS_CERT", ""),
+		tlsKey:     get("TD_TLS_KEY", ""),
+	}
+	var err error
+	if p := get("TD_SFTP_PUBLIC_PORT", ""); p != "" {
+		if o.sftpPublicPort, err = strconv.Atoi(p); err != nil || o.sftpPublicPort <= 0 || o.sftpPublicPort > 65535 {
+			return o, fmt.Errorf("TD_SFTP_PUBLIC_PORT %q: want a port number", p)
+		}
+	}
+	if o.cacheBytes, err = parseSize(get("TD_CACHE_SIZE", "2GiB")); err != nil {
+		return o, fmt.Errorf("TD_CACHE_SIZE: %w", err)
+	}
+	if err := o.logLevel.UnmarshalText([]byte(get("TD_LOG_LEVEL", "info"))); err != nil {
+		return o, fmt.Errorf("TD_LOG_LEVEL: %w", err)
+	}
+	if o.publicURL != "" {
+		u, err := url.Parse(o.publicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return o, fmt.Errorf("TD_PUBLIC_URL %q: want an http or https URL", o.publicURL)
+		}
+	}
+	if (o.tlsCert == "") != (o.tlsKey == "") {
+		return o, errors.New("set both TD_TLS_CERT and TD_TLS_KEY, or neither")
+	}
+	return o, nil
+}
+
+// parseSize reads "2GiB", "500MB", "1024" (bytes) or "0".
+func parseSize(s string) (int64, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	mult := int64(1)
+	for _, u := range []struct {
+		suffix string
+		m      int64
+	}{{"TIB", 1 << 40}, {"GIB", 1 << 30}, {"MIB", 1 << 20}, {"KIB", 1 << 10}, {"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}, {"B", 1}} {
+		if strings.HasSuffix(s, u.suffix) {
+			s, mult = strings.TrimSpace(strings.TrimSuffix(s, u.suffix)), u.m
+			break
+		}
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("want a size such as 2GiB")
+	}
+	return n * mult, nil
+}
+
+// loadKeys opens the KEK. Without TD_KEK, a local key file in the data
+// directory is used, created on first start; the web application offers it
+// for download as the recovery key.
+func loadKeys(ctx context.Context, o options, log *slog.Logger) (*keys.Ring, func() ([]byte, error), error) {
+	uri, path := o.kek, ""
+	if uri == "" {
+		path = filepath.Join(o.dataDir, "kek.key")
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err := os.WriteFile(path, []byte(hex.EncodeToString(keys.GenerateKey())+"\n"), 0o600); err != nil {
+				return nil, nil, fmt.Errorf("create key file: %w", err)
+			}
+			log.Warn("created a new encryption key; download the recovery key from Settings and keep it safe", "path", path)
+		}
+		uri = "local://" + filepath.ToSlash(path)
+	} else if u, err := url.Parse(uri); err == nil && u.Scheme == "local" {
+		path = u.Path
+	}
+	w, err := keys.Open(ctx, uri)
+	if err != nil {
+		return nil, nil, err
+	}
+	ring, err := keys.NewRing(w)
+	if err != nil {
+		return nil, nil, err
+	}
+	var recovery func() ([]byte, error)
+	if path != "" {
+		recovery = func() ([]byte, error) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			if len(raw) == keys.KeySize {
+				raw = []byte(hex.EncodeToString(raw) + "\n")
+			}
+			return raw, nil
+		}
+	}
+	return ring, recovery, nil
+}
+
+// healthcheck asks the local daemon's /healthz.
+func healthcheck(env func(string) string) error {
+	o, err := loadOptions(env)
+	if err != nil {
+		return err
+	}
+	_, port, err := net.SplitHostPort(o.listen)
+	if err != nil {
+		return err
+	}
+	scheme := "http"
+	if o.tlsCert != "" {
+		scheme = "https"
+	}
+	hc := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	resp, err := hc.Get(scheme + "://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+// run serves until ctx ends. ready, if set, is told the listening addresses.
+func run(ctx context.Context, env func(string) string, logOut io.Writer, ready func(httpAddr, sftpAddr string)) error {
+	o, err := loadOptions(env)
+	if err != nil {
+		return err
+	}
+	return serve(ctx, o, logOut, ready)
+}
+
+func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr, sftpAddr string)) error {
+	log := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: o.logLevel}))
+	if err := os.MkdirAll(o.dataDir, 0o700); err != nil {
+		return err
+	}
+	ring, recovery, err := loadKeys(ctx, o, log)
+	if err != nil {
+		return err
+	}
+	sftpPort := 0
+	var sftpLn net.Listener
+	if o.sftpListen != "off" {
+		if sftpLn, err = net.Listen("tcp", o.sftpListen); err != nil {
+			return fmt.Errorf("SFTP: %w", err)
+		}
+		defer sftpLn.Close()
+		sftpPort = sftpLn.Addr().(*net.TCPAddr).Port
+		if o.sftpPublicPort > 0 {
+			sftpPort = o.sftpPublicPort
+		}
+	}
+	srv, err := server.Open(ctx, server.Config{
+		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort,
+		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost,
+	})
+	if err != nil {
+		return err
+	}
+	defer srv.Close()
+
+	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
+		Version: version, SFTPPort: sftpPort, Log: log}
+	mux := http.NewServeMux()
+	mux.Handle("/api/", api.Handler())
+	mux.Handle("/dav/", &webdav.Handler{Dir: srv, Prefix: "/dav", Log: func(r *http.Request, err error) {
+		log.Debug("webdav", "method", r.Method, "path", r.URL.Path, "err", err)
+	}})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	mux.Handle("/", webui.Handler())
+	httpLn, err := net.Listen("tcp", o.listen)
+	if err != nil {
+		return fmt.Errorf("HTTP: %w", err)
+	}
+	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+
+	errs := make(chan error, 2)
+	go func() {
+		if o.tlsCert != "" {
+			errs <- hs.ServeTLS(httpLn, o.tlsCert, o.tlsKey)
+		} else {
+			errs <- hs.Serve(httpLn)
+		}
+	}()
+	var ss *sftp.Server
+	sftpAddr := ""
+	if sftpLn != nil {
+		key, err := sftp.LoadOrCreateHostKey(filepath.Join(o.dataDir, "ssh_host_ed25519_key"))
+		if err != nil {
+			hs.Close()
+			return err
+		}
+		ss = &sftp.Server{Dir: srv, HostKey: key, Logf: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) }}
+		go func() { errs <- ss.Serve(ctx, sftpLn) }()
+		sftpAddr = sftpLn.Addr().String()
+	}
+	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir)
+	if ready != nil {
+		ready(httpLn.Addr().String(), sftpAddr)
+	}
+
+	var runErr error
+	select {
+	case <-ctx.Done():
+	case runErr = <-errs:
+	}
+	log.Info("tritond stopping")
+	shutdown, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	hs.Shutdown(shutdown)
+	if ss != nil {
+		ss.Shutdown(shutdown)
+	}
+	if errors.Is(runErr, http.ErrServerClosed) || errors.Is(runErr, sftp.ErrClosed) {
+		runErr = nil
+	}
+	return runErr
 }

@@ -19,7 +19,6 @@ func TestEngineOptions(t *testing.T) {
 	ring, _ := keys.NewRing(keys.NewMock("k"))
 	store := newMemStore()
 	for name, o := range map[string]Options{
-		"no store":   {Keys: ring},
 		"no keys":    {Store: store},
 		"tiny frame": {Store: store, Keys: ring, FrameSize: 10},
 		"huge block": {Store: store, Keys: ring, BlockFrames: 300},

@@ -10,3 +10,5 @@ var
 *.db-wal
 *.db-shm
 web/node_modules
+src/internal/webui/dist/assets
+src/internal/webui/dist/index.html

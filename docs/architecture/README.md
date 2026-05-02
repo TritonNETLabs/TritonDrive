@@ -17,10 +17,11 @@ Compact form:
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ L4   Web application (React)          just another client    │
+│ L4   Web application (React) over the JSON API; the control  │
+│      plane (server): users, accounts, pool lifecycle, shares │
 ├──────────────────────────────────────────────────────────────┤
-│ L3b  Protocol adapters    S3 │ SFTP │ WebDAV │ FTP │ HTTP    │
-│ L3a  VFS core             namespace, metadata, CoW, locking  │
+│ L3b  Shares and API       WebDAV │ SFTP │ HTTP (SMB/NFS: FUSE)│
+│ L3a  VFS core             volumes, files, CoW, quotas, refs  │
 ├──────────────────────────────────────────────────────────────┤
 │ L2   Crypto               framed AEAD, per-file DEK, KEK     │
 ├──────────────────────────────────────────────────────────────┤
@@ -108,16 +109,34 @@ encrypts content. Filenames, sizes, directory structure and timestamps live in
 the Layer 3 metadata store in plaintext. "Google Drive exposed leaks nothing"
 holds; the database now holds the secrets, and must be protected accordingly.
 
+## Layers 3 and 4
+
+Layer 3 ([layer3.md](layer3.md)) turns the pool into volumes of files:
+`vfs/meta` is the namespace database and owns block lifetime (pins,
+reference counts, released blocks with a grace period — ADR-0009,
+ADR-0013); `vfs` buffers writes per block and commits them copy-on-write
+through Layer 2; `adapter/webdav` and `adapter/sftp` serve folders of
+volumes as shares, asking the control plane who may see what on every
+request.
+
+Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
+users, accounts (credentials sealed by Layer 2), shares and the pool's
+lifecycle, swapping Layer 1 underneath a long-lived filesystem when accounts
+join or leave (ADR-0012); `adapter/httpapi` is its JSON API; `web/` is the
+React application, embedded by `webui`; `cmd/tritond` runs it all in one
+process.
+
 ## Build order
 
 Bottom up, and resist adding adapters early:
 
-1. `backend` — memory ✅, then S3, then Google Drive
+1. `backend` — memory ✅, folder ✅, S3 ✅, Google Drive ✅
 2. `redundancy` — replication ✅, Reed-Solomon ✅, repair ✅
 3. `cache` ✅
 4. `crypto` ✅ — see [layer2.md](layer2.md)
-5. `vfs` + `meta`
-6. Adapters, then the web application
+5. `vfs` + `meta` ✅ — see [layer3.md](layer3.md)
+6. Adapters ✅ (WebDAV, SFTP), then the web application ✅ — see
+   [layer4.md](layer4.md). Next: SMB/NFS through FUSE, volume snapshots.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —
@@ -126,4 +145,6 @@ succeeds or fails.
 
 At the block level this milestone passes:
 `stack.TestMilestoneDestroyABackend` and `TestMilestoneEveryProviderInTurn`.
-The file-level version needs Layers 2 and 3.
+At the system level `tritond.TestNASEndToEnd` drives a whole node through its
+API, WebDAV and SFTP across a restart, and `server.TestImportPool` brings a
+pool's volumes, files and shares back on a new machine.

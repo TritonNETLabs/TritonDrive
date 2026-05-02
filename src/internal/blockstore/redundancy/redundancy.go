@@ -12,7 +12,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/internal/keylock"
+	"github.com/TritonNET/TritonDrive/src/internal/keylock"
 )
 
 // Options configures a Store.

@@ -82,4 +82,8 @@ var (
 	// ErrBlob means a sealed blob is malformed: bad header, truncated, or
 	// followed by extra bytes.
 	ErrBlob = errors.New("crypto: invalid sealed blob")
+
+	// ErrNoStore means a file operation was asked of an engine built without
+	// a block store.
+	ErrNoStore = errors.New("crypto: no block store")
 )

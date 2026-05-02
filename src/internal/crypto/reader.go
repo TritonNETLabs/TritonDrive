@@ -130,6 +130,9 @@ func (f *File) readBlock(ctx context.Context, i int64, ref BlockRef, bPlain, lo,
 	ctOff := f0 * g.frame
 	ctLen := (f1-f0)*g.frame + g.framePlain(bPlain, f1) + TagOverhead
 
+	if f.e.store == nil {
+		return nil, ErrNoStore
+	}
 	f.e.stats.blocksRead.Add(1)
 	ct, err := f.e.store.Get(ctx, ref.ID, ctOff, ctLen)
 	if err == nil {

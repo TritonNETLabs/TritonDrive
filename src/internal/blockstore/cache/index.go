@@ -5,7 +5,7 @@ import (
 	"database/sql"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/internal/sqlitedb"
+	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
 )
 
 // indexMigrations is the schema history of the cache index. Append only.

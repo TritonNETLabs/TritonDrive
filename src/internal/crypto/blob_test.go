@@ -226,3 +226,36 @@ func FuzzOpenBlob(f *testing.F) {
 		}
 	})
 }
+
+func TestSealBytesAndStorelessEngine(t *testing.T) {
+	ring, _ := keys.NewRing(keys.NewMock("k"))
+	e, err := New(Options{Keys: ring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("s3 secret key: abc123")
+	sealed, err := e.SealBytes(ctx, secret)
+	if err != nil || bytes.Contains(sealed, secret) {
+		t.Fatalf("SealBytes: %v", err)
+	}
+	got, err := e.OpenBytes(ctx, sealed)
+	if err != nil || !bytes.Equal(got, secret) {
+		t.Fatalf("OpenBytes: %v", err)
+	}
+	if _, err := e.OpenBytes(ctx, flip(sealed, len(sealed)-1)); err == nil {
+		t.Fatal("tampered secret opened")
+	}
+	// File operations need a store.
+	if _, _, err := e.Write(ctx, []byte("x")); !errors.Is(err, ErrNoStore) {
+		t.Fatalf("Write without a store: %v", err)
+	}
+	m := FileMeta{Format: FormatVersion, FrameSize: FrameSize, BlockFrames: 1, Size: 1,
+		Key: FileKey{ID: [KeyIDSize]byte{1}, KEK: "k", Wrapped: []byte{1}}, Blocks: []BlockRef{{ID: [32]byte{1}, Salt: [32]byte{1}}}}
+	e.cache.put(m.Key.ID, make([]byte, DEKSize))
+	if _, err := e.Read(ctx, m, 0, 1); !errors.Is(err, ErrNoStore) {
+		t.Fatalf("Read without a store: %v", err)
+	}
+	if e.BlockPlainSize() != m.BlockPlainSize()*DefaultBlockFrames {
+		t.Fatalf("BlockPlainSize %d vs %d", e.BlockPlainSize(), m.BlockPlainSize())
+	}
+}

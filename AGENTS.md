@@ -25,35 +25,45 @@ ordinary NAS protocols.
 
 ## Status
 
-- **Layer 1 (the pool) is complete**: `docs/architecture/layer1.md`,
-  requirements R1–R14. Only the mock provider exists; real provider drivers
-  (Google Drive, S3) are not written.
-- **Layer 2 (encryption) is complete**: `docs/architecture/layer2.md`,
-  requirements L2-R1–R11, with a scenario-to-test matrix. Only local and
-  mock KEKs exist; cloud KMS drivers are not written.
-- Layers 3–4 are not started. Build order is bottom-up: L3 (VFS) next, after
-  designing volumes, the SMB/NFS route and a fuller `vfs.FS`.
-- Known design work above Layer 1 (from the NAS gap analysis, Nov 2026):
-  - **Volumes** are not yet designed: intended as top-level L3 namespaces, each
-    with a durability profile, quota and snapshot schedule.
-  - **SMB and NFS** are needed for a NAS. Intended route: a FUSE adapter with
-    Samba / an NFS server on top (no mature SMB server library in Go).
-  - **`vfs.FS` is too thin** for NAS protocols: needs chmod/chown/chtimes,
-    truncate, fsync, statfs, symlinks, xattrs, byte-range locks.
-  - **Small files** must be packed into shared blocks by L3 (ADR-0009).
+All four layers work end to end (November 2026); `tritond` is a usable NAS.
+
+- **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R14. Providers:
+  `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
+- **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
+  and mock KEKs; cloud KMS drivers are not written.
+- **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
+  L3-R1–R7: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`.
+- **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
+  L4-R1–R8: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`.
+- Not done yet, in rough priority order:
+  - **SMB and NFS** shares, via a FUSE mount with Samba / an NFS server on
+    top (ADR-0011).
+  - **Volume snapshots**, **small-file packing** (ADR-0009), symlinks,
+    ownership/ACLs, byte-range locks.
+  - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
+  - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
+    metrics (`observability`), OIDC sign-in (`auth`). `config` is unused:
+    the daemon reads `TD_*` environment variables.
 
 ## Building and testing
 
 Everything runs in Docker; no local Go is needed. From the repository root:
 
 ```bash
-docker compose -f build/docker/compose.test.yaml run --rm test           # what CI runs
+docker compose -f build/docker/compose.test.yaml run --rm test           # Go: what CI runs
+docker compose -f build/docker/compose.test.yaml run --rm web            # web app: tsc, vitest, build
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
+docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same command plus a runtime image
-build. `test/README.md` maps every test package to what it proves.
+CI (`.github/workflows/ci.yml`) runs both test services, then builds the
+runtime image for linux/amd64 and linux/arm64, smoke-tests it, and publishes
+it to Docker Hub from `main` (`edge`) and `v*.*.*` tags (semver + `latest`)
+when the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist
+(`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
+workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
+`test/README.md` maps every test package to what it proves.
 
 Tooling notes:
 
@@ -76,6 +86,13 @@ Tooling notes:
   a copy against a **read-only** mount of the repository
   (`docker run -v <repo>:/src:ro ...`), never in the bind-mounted checkout.
   A script that edits files must stop on the first error (`set -eu`).
+- Web app: Node 24 in Docker (`node:24-bookworm-slim`), dependencies in a
+  named volume. `npm run build` writes into `src/internal/webui/dist`
+  (gitignored except `.keep`, which the Vite config restores); Go builds
+  without it serve a placeholder page. Commit `web/package-lock.json`.
+- Tests above Layer 2 use `vfs/vfstest` (in-memory pool and filesystem) and
+  `adapter/adaptertest` (a fixed user directory); server tests use `folder`
+  accounts in temporary directories and bcrypt's minimum cost.
 
 ## Rules that are not negotiable
 
@@ -97,6 +114,15 @@ Tooling notes:
 9. **Never seal two different plaintexts under the same key and nonce.**
    Every block write draws a fresh salt (ADR-0010); never derive a block key
    without one. The known-answer test freezes the construction.
+10. **Block references change only inside a metadata transaction** that also
+    decides them (ADR-0013). Never delete a released block before its grace
+    period; never compute a delete's block list outside the transaction.
+11. **Adapters ask the control plane on every request** (`adapter.Directory`)
+    and map paths with `Grant.Path`; never cache grants, never join paths by
+    hand.
+12. **Secrets are sealed before they are stored** (ADR-0012). Never log or
+    return provider credentials; account details show only non-secret
+    fields. Mutating API requests require the `X-TritonDrive: 1` header.
 
 ## Where knowledge lives
 
@@ -105,10 +131,12 @@ Tooling notes:
 | How the layers fit | `docs/architecture/README.md` and `layers.svg` |
 | What Layer 1 must do and how | `docs/architecture/layer1.md` |
 | What Layer 2 must do, its threat model, which test covers each scenario | `docs/architecture/layer2.md` |
+| Volumes, files, block lifetime, shares | `docs/architecture/layer3.md` |
+| Control plane, API, web app, redundancy profiles | `docs/architecture/layer4.md` |
 | Why a decision was made | `docs/architecture/adr/` |
 | What happened in past working sessions | `docs/history/` |
-| How to run things | `README.md`, `test/README.md`, `build/docker/README.md` |
-| Config shape | `configs/tritond.example.hcl` |
+| How to run things | `README.md`, `test/README.md`, `build/docker/README.md`, `docs/operations/README.md` |
+| Daemon configuration | `configs/tritond.env.example` (the HCL file is a sketch of a future config file) |
 
 ## Working agreements with the maintainer
 

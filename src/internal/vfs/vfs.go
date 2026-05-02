@@ -1,74 +1,363 @@
-// Package vfs defines Layer 3a: the namespace and metadata core.
+// Package vfs is Layer 3a: volumes, directories and files on top of Layer 2.
+// Specification: docs/architecture/layer3.md.
 //
-// This is the layer every protocol adapter codes against, and the reason the
-// adapters stay thin. It owns paths, directories, sizes, timestamps,
-// ownership, copy-on-write, locking and quotas. It talks to Layer 2 for
-// content and never touches a backend directly.
+// Every protocol adapter and the web application code against this package,
+// which is what keeps the adapters thin: paths, directories, sizes, times,
+// quotas, copy-on-write and block lifetime all live here, and the adapters
+// only translate. Nothing here touches a backend: content goes through the
+// Layer 2 engine, and block bookkeeping through the metadata store.
 //
-// Adapters must not reach past this interface to the crypto or block layers.
-// If each one invents its own consistency rules, overlapping access through
-// SFTP and S3 will corrupt data in ways that are extremely hard to diagnose.
+// # Writes
 //
-// # Mutation
+// Blocks below are immutable, so a write is copy-on-write. A File handle
+// buffers the blocks it touches -- loading a block's committed content first
+// when a write covers only part of it -- and commits them on Sync, Close, or
+// when too many are buffered: under the file's lock it re-reads the latest
+// committed version, applies its blocks with Layer 2 (whole blocks, so
+// nothing is re-read), and publishes the new version, its block references
+// and the volume's usage in one metadata transaction. A 32 KiB client write
+// therefore costs a memory copy, not a 4 MiB re-encryption.
 //
-// Blocks below are immutable, so an in-place overwrite is copy-on-write:
-// rewrite the affected blocks, then atomically swap the metadata pointer. This
-// has to be designed in from the start. S3 replaces objects wholesale, but
-// SFTP has seek-then-write and WebDAV has partial writes, and retrofitting
-// copy-on-write to satisfy them later means rebuilding this layer.
+// Concurrent handles on one file commit whole blocks; the last commit of a
+// block wins, as with any network filesystem without byte-range locks.
 //
-// Relationship to io/fs and afero
+// # Block lifetime (ADR-0009)
 //
-// The interface below is deliberately close in shape to afero.Fs, because
-// ftpserverlib, x/net/webdav and pkg/sftp can all be driven from something of
-// that shape -- which is what makes three of the four adapters nearly free.
-// It is not identical: every call takes a context.Context, so cancellation and
-// deadlines propagate all the way down to a provider HTTP request. A thin
-// afero shim for the libraries that need one belongs in the adapter packages,
-// not here.
+// Layer 2 calls back before storing each block, and the block is pinned
+// then; the commit replaces pins with references. A block whose last
+// reference goes away is released and deleted only after DeleteGrace, so the
+// last metadata snapshot -- which may still reference it -- stays restorable.
+// Reconcile deletes pool blocks that are neither referenced, pinned nor
+// released: the leftovers of a crash, or of an import from an older snapshot.
 package vfs
 
 import (
 	"context"
-	"io"
+	"errors"
+	"fmt"
 	"io/fs"
+	"regexp"
+	"slices"
 	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/keylock"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 )
 
-// Entry describes one namespace entry.
-type Entry struct {
+// Errors. Path operations return *fs.PathError wrapping these or the io/fs
+// sentinels (fs.ErrNotExist, fs.ErrExist, fs.ErrInvalid, fs.ErrPermission,
+// fs.ErrClosed), so os.IsNotExist and errors.Is both work.
+var (
+	ErrNotDir   = errors.New("not a directory")
+	ErrIsDir    = errors.New("is a directory")
+	ErrNotEmpty = errors.New("directory not empty")
+	// ErrNoSpace means the volume's quota or the pool is full.
+	ErrNoSpace = errors.New("no space left")
+)
+
+// Options configures a filesystem.
+type Options struct {
+	// MetaPath is the namespace database. Required.
+	MetaPath string
+
+	// Blocks is Layer 1. Required.
+	Blocks blockstore.BlockStore
+
+	// Keys holds the KEKs. Required.
+	Keys *keys.Ring
+
+	// Crypto tunes Layer 2 (frame and block size, key cache). Its Store,
+	// Keys and BeforePut are set by Open.
+	Crypto crypto.Options
+
+	// Profiles, if set, are the durability profiles volumes may use.
+	Profiles []string
+
+	// FreeSpace, if set, reports how many more bytes the pool can take
+	// under a profile, -1 for no limit. Volume free space is the smaller of
+	// it and the quota's remainder.
+	FreeSpace func(ctx context.Context, profile string) (int64, error)
+
+	// PinTTL is how long a block stored for a commit stays protected before
+	// the commit publishes it. It must exceed the longest commit. Default 1h.
+	PinTTL time.Duration
+
+	// DeleteGrace is how long a released block is kept before deletion. It
+	// must exceed the metadata snapshot interval. Default 1h.
+	DeleteGrace time.Duration
+
+	// MaxDirtyBlocks is how many blocks a handle buffers before it commits.
+	// Default 8 (32 MiB with 4 MiB blocks).
+	MaxDirtyBlocks int
+
+	// Now replaces time.Now, for tests.
+	Now func() time.Time
+}
+
+// FS is the filesystem: the set of volumes on one pool. It is safe for
+// concurrent use.
+type FS struct {
+	opts   Options
+	meta   *meta.Store
+	blocks blockstore.BlockStore
+	engine *crypto.Engine
+	locks  keylock.Map[int64] // per-inode commit locks
+}
+
+// blocksOf decodes a file's stored content into its blocks.
+func blocksOf(content []byte) ([]blockstore.BlockID, error) {
+	var m crypto.FileMeta
+	if err := m.UnmarshalBinary(content); err != nil {
+		return nil, err
+	}
+	return m.BlockIDs(), nil
+}
+
+// Open opens the filesystem, creating its database if needed.
+func Open(ctx context.Context, opts Options) (*FS, error) {
+	if opts.MetaPath == "" || opts.Blocks == nil || opts.Keys == nil {
+		return nil, errors.New("vfs: MetaPath, Blocks and Keys are required")
+	}
+	if opts.PinTTL <= 0 {
+		opts.PinTTL = time.Hour
+	}
+	if opts.DeleteGrace <= 0 {
+		opts.DeleteGrace = time.Hour
+	}
+	if opts.MaxDirtyBlocks <= 0 {
+		opts.MaxDirtyBlocks = 8
+	}
+	if opts.Now == nil {
+		opts.Now = time.Now
+	}
+	f := &FS{opts: opts, blocks: opts.Blocks}
+	tuning := opts.Crypto
+	tuning.Store, tuning.Keys, tuning.BeforePut = opts.Blocks, opts.Keys, f.pin
+	if tuning.Now == nil {
+		tuning.Now = opts.Now
+	}
+	engine, err := crypto.New(tuning)
+	if err != nil {
+		return nil, fmt.Errorf("vfs: %w", err)
+	}
+	m, err := meta.Open(ctx, opts.MetaPath, blocksOf)
+	if err != nil {
+		return nil, fmt.Errorf("vfs: %w", err)
+	}
+	m.SetClock(opts.Now)
+	f.engine, f.meta = engine, m
+	return f, nil
+}
+
+// Close closes the database. Open handles must be closed first.
+func (f *FS) Close() error { return f.meta.Close() }
+
+func (f *FS) pin(ctx context.Context, id blockstore.BlockID) error {
+	return f.meta.Pin(ctx, id, f.opts.Now().Add(f.opts.PinTTL))
+}
+
+// mapErr turns metadata and storage errors into the package's errors.
+func mapErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrNotExist):
+		return fs.ErrNotExist
+	case errors.Is(err, fs.ErrExist):
+		return fs.ErrExist
+	case errors.Is(err, meta.ErrNotDir):
+		return ErrNotDir
+	case errors.Is(err, meta.ErrNotEmpty):
+		return ErrNotEmpty
+	case errors.Is(err, meta.ErrCycle):
+		return fs.ErrInvalid
+	case errors.Is(err, meta.ErrQuota), errors.Is(err, blockstore.ErrNoSpace):
+		return fmt.Errorf("%w: %v", ErrNoSpace, err)
+	}
+	return err
+}
+
+// ---- Volumes -------------------------------------------------------------------
+
+var volumeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidVolumeName reports whether name is acceptable for a volume: 1-64
+// letters, digits, dots, hyphens and underscores, starting with a letter or
+// digit.
+func ValidVolumeName(name string) bool { return volumeName.MatchString(name) }
+
+// VolumeInfo describes a volume.
+type VolumeInfo struct {
 	Name    string
-	Size    int64
-	Mode    fs.FileMode
-	ModTime time.Time
-	IsDir   bool
+	Profile string
+	Quota   int64 // bytes; 0 = none
+	Used    int64 // bytes of file content
+	// Free is how many more bytes can be written: the smaller of the
+	// quota's remainder and the pool's free space for the profile. -1 means
+	// no limit is known.
+	Free    int64
+	Created time.Time
 }
 
-// FS is the contract Layer 3a presents to protocol adapters and to the web
-// application alike. Implementations must be safe for concurrent use.
-type FS interface {
-	Open(ctx context.Context, name string) (File, error)
-	Create(ctx context.Context, name string) (File, error)
-	Stat(ctx context.Context, name string) (Entry, error)
-	List(ctx context.Context, name string) ([]Entry, error)
-	Mkdir(ctx context.Context, name string) error
-	Remove(ctx context.Context, name string) error
-	Rename(ctx context.Context, oldPath, newPath string) error
+func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
+	free := int64(-1)
+	if v.Quota > 0 {
+		free = max(0, v.Quota-v.Used)
+	}
+	if f.opts.FreeSpace != nil {
+		if pool, err := f.opts.FreeSpace(ctx, v.Profile); err == nil && pool >= 0 && (free < 0 || pool < free) {
+			free = pool
+		}
+	}
+	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created}
 }
 
-// File is an open handle.
-//
-// ReaderAt and WriterAt are present because they are what random access
-// actually needs: they map onto frame-aligned reads and copy-on-write
-// rewrites, and they are safe to call concurrently on one handle, which Seek
-// is not.
-type File interface {
-	io.Reader
-	io.ReaderAt
-	io.Writer
-	io.WriterAt
-	io.Seeker
-	io.Closer
-
-	Stat() (Entry, error)
+// CreateVolume creates a volume. A quota of 0 means none.
+func (f *FS) CreateVolume(ctx context.Context, name, profile string, quota int64) (VolumeInfo, error) {
+	if !ValidVolumeName(name) {
+		return VolumeInfo{}, fmt.Errorf("vfs: invalid volume name %q: %w", name, fs.ErrInvalid)
+	}
+	if quota < 0 {
+		return VolumeInfo{}, fmt.Errorf("vfs: negative quota: %w", fs.ErrInvalid)
+	}
+	if profile == "" || (f.opts.Profiles != nil && !slices.Contains(f.opts.Profiles, profile)) {
+		return VolumeInfo{}, fmt.Errorf("vfs: unknown durability profile %q: %w", profile, fs.ErrInvalid)
+	}
+	v, err := f.meta.CreateVolume(ctx, name, profile, quota)
+	if err != nil {
+		return VolumeInfo{}, fmt.Errorf("vfs: create volume %s: %w", name, mapErr(err))
+	}
+	return f.info(ctx, v), nil
 }
+
+// Volumes lists every volume by name.
+func (f *FS) Volumes(ctx context.Context) ([]VolumeInfo, error) {
+	vs, err := f.meta.Volumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]VolumeInfo, len(vs))
+	for i, v := range vs {
+		out[i] = f.info(ctx, v)
+	}
+	return out, nil
+}
+
+// Volume returns a volume to work in.
+func (f *FS) Volume(ctx context.Context, name string) (*Volume, error) {
+	v, err := f.meta.Volume(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
+	}
+	return &Volume{fs: f, rec: v}, nil
+}
+
+// SetQuota changes a volume's quota; 0 removes it. A quota below current
+// usage is allowed and stops further growth.
+func (f *FS) SetQuota(ctx context.Context, name string, quota int64) error {
+	if quota < 0 {
+		return fmt.Errorf("vfs: negative quota: %w", fs.ErrInvalid)
+	}
+	v, err := f.meta.Volume(ctx, name)
+	if err != nil {
+		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
+	}
+	return f.meta.SetQuota(ctx, v.ID, quota)
+}
+
+// DeleteVolume removes a volume and everything in it. Its blocks are
+// released, and deleted after the grace period.
+func (f *FS) DeleteVolume(ctx context.Context, name string) error {
+	v, err := f.meta.Volume(ctx, name)
+	if err != nil {
+		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
+	}
+	return f.meta.Apply(ctx, meta.Change{Volume: v.ID, DropVolume: true})
+}
+
+// ---- Maintenance -----------------------------------------------------------------
+
+// Purge deletes released blocks whose grace period has passed, and returns
+// how many it deleted. A block that fails to delete stays listed for the
+// next run.
+func (f *FS) Purge(ctx context.Context) (int, error) {
+	cutoff := f.opts.Now().Add(-f.opts.DeleteGrace)
+	n := 0
+	for {
+		ids, err := f.meta.Released(ctx, cutoff, 256)
+		if err != nil || len(ids) == 0 {
+			return n, err
+		}
+		for _, id := range ids {
+			if err := f.blocks.Delete(ctx, id); err != nil {
+				return n, fmt.Errorf("vfs: purge %s: %w", id, err)
+			}
+			if err := f.meta.Forget(ctx, id); err != nil {
+				return n, err
+			}
+			n++
+		}
+	}
+}
+
+// ReconcileReport is what Reconcile did.
+type ReconcileReport struct {
+	Checked     int   // pool blocks examined
+	Deleted     int   // unknown blocks deleted
+	PinsExpired int64 // pins dropped because they ran out
+}
+
+// BlockLister pages through every block id in the pool, such as
+// stack.Stack.ListBlocks.
+type BlockLister func(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error)
+
+// Reconcile deletes pool blocks the namespace does not know: not referenced,
+// not pinned by a commit in progress, and not released. Run it after an
+// import, when the restored namespace may be older than the pool's blocks,
+// and occasionally to collect blocks a crash left behind.
+func (f *FS) Reconcile(ctx context.Context, list BlockLister) (ReconcileReport, error) {
+	var r ReconcileReport
+	var err error
+	if r.PinsExpired, err = f.meta.ExpirePins(ctx, f.opts.Now()); err != nil {
+		return r, err
+	}
+	var after blockstore.BlockID
+	for {
+		ids, err := list(ctx, after, 1000)
+		if err != nil {
+			return r, fmt.Errorf("vfs: reconcile: %w", err)
+		}
+		if len(ids) == 0 {
+			return r, nil
+		}
+		for _, id := range ids {
+			r.Checked++
+			known, err := f.meta.Known(ctx, id)
+			if err != nil {
+				return r, err
+			}
+			if !known {
+				if err := f.blocks.Delete(ctx, id); err != nil {
+					return r, fmt.Errorf("vfs: reconcile %s: %w", id, err)
+				}
+				r.Deleted++
+			}
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+// SnapshotTo writes a consistent copy of the namespace database to path,
+// which must not exist, for a pool metadata snapshot.
+func (f *FS) SnapshotTo(ctx context.Context, path string) error {
+	return f.meta.SnapshotTo(ctx, path)
+}
+
+// BlockCounts reports block bookkeeping: referenced, pinned and released.
+func (f *FS) BlockCounts(ctx context.Context) (meta.Counts, error) { return f.meta.Counts(ctx) }
+
+// Stats reports Layer 2's counters.
+func (f *FS) Stats() crypto.Stats { return f.engine.Stats() }

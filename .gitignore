@@ -523,3 +523,7 @@ desktop.ini
 !/test/**/[Dd]ebug/
 !/test/**/[Bb]in/*
 !/test/**/artifacts/
+
+# TritonDrive: the web application's build, embedded by src/internal/webui
+src/internal/webui/dist/*
+!src/internal/webui/dist/.keep

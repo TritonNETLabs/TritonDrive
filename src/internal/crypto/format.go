@@ -65,6 +65,16 @@ func (m FileMeta) BlockIDs() []blockstore.BlockID {
 
 func (m FileMeta) geometry() (geometry, error) { return newGeometry(m.FrameSize, m.BlockFrames) }
 
+// BlockPlainSize is how many plaintext bytes each block of the file holds
+// (every block but the last is full). Layer 3 buffers writes per block of
+// this size.
+func (m FileMeta) BlockPlainSize() int64 {
+	return int64(m.FrameSize-TagOverhead) * int64(m.BlockFrames)
+}
+
+// BlockPlainSize is the block size of files this engine creates.
+func (e *Engine) BlockPlainSize() int64 { return e.geom.block }
+
 // Validate checks the metadata is well-formed and self-consistent.
 func (m FileMeta) Validate() error {
 	if m.Format != FormatVersion {

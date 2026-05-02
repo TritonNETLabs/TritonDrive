@@ -9,6 +9,13 @@ Everything runs in Docker, the same way locally and in CI
 # Everything CI runs: gofmt check, go vet, all unit tests with -race
 docker compose -f build/docker/compose.test.yaml run --rm test
 
+# The web application: type-check, vitest, production build
+docker compose -f build/docker/compose.test.yaml run --rm web
+
+# The whole NAS end to end (HTTP API, WebDAV, SFTP, restart)
+docker compose -f build/docker/compose.test.yaml run --rm test \
+  go test -race -count=1 -v -run NASEndToEnd ./src/cmd/tritond/
+
 # Layer 1 only, verbose
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...
@@ -60,6 +67,33 @@ Mutation check (Layer 2, November 2026): six deliberate bugs -- no fallback
 to verified reads, nonce ignoring the frame index, salt reuse, unreported
 removed blocks, no holes, frame index missing from the additional data --
 were each caught by several tests.
+
+## Providers
+
+| Package | What it proves |
+| --- | --- |
+| `backend/folder` | The contract suite on a real directory; atomic writes; usage from the filesystem; listings walk only the prefix asked for. |
+| `backend/s3` | The contract suite against an in-process S3 server (gofakes3); settings validation; error mapping. |
+| `backend/gdrive` | The contract suite against a fake Drive API (simple and resumable uploads); the name cache healing; duplicate names; throttling with `Retry-After`; quota errors; usage; paging; revoked credentials; the OAuth sign-in exchange. |
+
+## Layer 3 and Layer 4 test maps
+
+Each scenario is listed against its test in
+[layer3.md](../docs/architecture/layer3.md) and
+[layer4.md](../docs/architecture/layer4.md).
+
+| Package | What it proves |
+| --- | --- |
+| `vfs/meta` | The namespace database: volumes, inodes, content commits with conflict detection and quotas, subtree deletes releasing blocks inside the transaction, renames with replacement and cycle checks, pins, discards, released blocks, snapshots. |
+| `vfs` | Volumes, every namespace operation and error, file handles against a byte model, one-block rewrites, sparse files, open flags, concurrency, quotas, pool-full and store failures with retry, deleted-while-open, purge and reconcile — and after every test, that block bookkeeping matches what is stored. |
+| `adapter` | Share paths cannot escape their folder. |
+| `adapter/webdav` | Real HTTP requests: Basic auth, read-write and read-only shares, PUT/GET/range/MKCOL/MOVE/COPY/LOCK/DELETE, confinement. |
+| `adapter/sftp` | A real SSH + SFTP client: sign-in, the share list, every file operation, read-only shares, confinement, revocation mid-session, quota errors, shutdown, host keys. |
+| `server` | The control plane: setup, sessions, users, accounts (folder, S3, Google sign-in against a fake Google), the pool lifecycle including growing with an open file and draining, shares, import on a new machine, recovery key, maintenance. |
+| `adapter/httpapi` | Every endpoint over HTTP, CSRF, error statuses, the Google redirect. |
+| `webui` | The embedded application, the placeholder, security headers. |
+| `cmd/tritond` | Options, keys, health check — and **the whole NAS end to end**: setup, accounts, pool, volume, users, share, WebDAV and SFTP, restart. |
+| `web/` (vitest) | Formatting and parsing, routing, the API client, setup and sign-in, and the main flow of every page against a fake API. |
 
 ## Integration tests
 

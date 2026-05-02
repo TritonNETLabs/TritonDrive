@@ -16,7 +16,8 @@ import (
 
 // Options configures an Engine.
 type Options struct {
-	// Store is Layer 1. Required.
+	// Store is Layer 1. It may be nil for an engine that only seals blobs and
+	// secrets, such as one used before a pool exists.
 	Store blockstore.BlockStore
 
 	// Keys holds the KEKs. Required.
@@ -61,9 +62,6 @@ type Engine struct {
 
 // New validates the options and returns an Engine.
 func New(opts Options) (*Engine, error) {
-	if opts.Store == nil {
-		return nil, fmt.Errorf("crypto: no block store")
-	}
 	if opts.Keys == nil {
 		return nil, fmt.Errorf("crypto: no key ring")
 	}
@@ -187,6 +185,9 @@ func (e *Engine) ForgetKeys() {
 func (e *Engine) storeBlock(ctx context.Context, g geometry, fk FileKey, dek []byte, i int64, plain []byte) (BlockRef, error) {
 	if err := ctx.Err(); err != nil {
 		return BlockRef{}, err
+	}
+	if e.store == nil {
+		return BlockRef{}, ErrNoStore
 	}
 	if allZero(plain) {
 		e.stats.holes.Add(1)

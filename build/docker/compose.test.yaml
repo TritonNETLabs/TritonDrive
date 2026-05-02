@@ -1,10 +1,11 @@
-# Runs the test suite in the Go container. Local runs and CI use the same
-# command, from the repository root:
+# Runs the test suites in containers. Local runs and CI use the same
+# commands, from the repository root:
 #
-#   docker compose -f build/docker/compose.test.yaml run --rm test
+#   docker compose -f build/docker/compose.test.yaml run --rm test   # Go
+#   docker compose -f build/docker/compose.test.yaml run --rm web    # web app
 #
 # The repository is bind-mounted, so edits are picked up without rebuilding,
-# and module and build caches live in named volumes so reruns are fast.
+# and module, build and npm caches live in named volumes so reruns are fast.
 # Override the command to run a subset:
 #
 #   docker compose -f build/docker/compose.test.yaml run --rm test \
@@ -27,6 +28,19 @@ services:
       - gobuild:/root/.cache/go-build
     command: ["make", "check"]
 
+  # Type-checks, tests and builds the web application. The build lands in
+  # src/internal/webui/dist, where a Go build then embeds it.
+  web:
+    image: node:24-bookworm-slim
+    working_dir: /src/web
+    environment:
+      CI: "true"
+    volumes:
+      - ../..:/src
+      - webmodules:/src/web/node_modules
+    command: ["sh", "-c", "npm ci --no-audit --no-fund && npm test && npm run build"]
+
 volumes:
   gomod:
   gobuild:
+  webmodules:

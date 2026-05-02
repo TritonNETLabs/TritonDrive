@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/internal/keylock"
+	"github.com/TritonNET/TritonDrive/src/internal/keylock"
 )
 
 // WritePolicy selects when a Put is acknowledged.

@@ -199,6 +199,24 @@ func (e *Engine) OpenBlob(ctx context.Context, dst io.Writer, src io.Reader) (in
 	return size, nil
 }
 
+// SealBytes seals a small secret, such as stored credentials, as a blob.
+func (e *Engine) SealBytes(ctx context.Context, plaintext []byte) ([]byte, error) {
+	var out bytes.Buffer
+	if err := e.Seal(ctx, &out, bytes.NewReader(plaintext), int64(len(plaintext))); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// OpenBytes opens a blob made by SealBytes.
+func (e *Engine) OpenBytes(ctx context.Context, sealed []byte) ([]byte, error) {
+	var out bytes.Buffer
+	if _, err := e.OpenBlob(ctx, &out, bytes.NewReader(sealed)); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
 // SealFile seals the file at src into dst, atomically: dst appears only when
 // complete.
 func (e *Engine) SealFile(ctx context.Context, src, dst string) error {

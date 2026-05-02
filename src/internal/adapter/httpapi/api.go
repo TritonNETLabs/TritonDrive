@@ -1,0 +1,701 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"strconv"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// CookieName is the session cookie.
+const CookieName = "td_session"
+
+// API serves /api/.
+type API struct {
+	S *server.Server
+	// SecureCookies marks the session cookie Secure (HTTPS only).
+	SecureCookies bool
+	// Version is reported by /api/state.
+	Version string
+	// SFTPPort is reported by /api/state; 0 when SFTP is off.
+	SFTPPort int
+	Log      *slog.Logger
+}
+
+type ctxKey struct{}
+
+func userOf(r *http.Request) server.User {
+	u, _ := r.Context().Value(ctxKey{}).(server.User)
+	return u
+}
+
+// Handler returns the API's routes.
+func (a *API) Handler() http.Handler {
+	if a.Log == nil {
+		a.Log = slog.Default()
+	}
+	m := http.NewServeMux()
+	open := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, false)) }
+	auth := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, true)) }
+
+	open("GET /api/state", a.state)
+	open("POST /api/setup", a.setup)
+	open("POST /api/login", a.login)
+	open("POST /api/logout", a.logout)
+	auth("GET /api/me", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, userOf(r)) })
+
+	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
+	auth("GET /api/accounts", a.accounts)
+	auth("POST /api/accounts", a.addAccount)
+	auth("POST /api/accounts/test", a.testAccount)
+	auth("POST /api/accounts/google", a.startGoogle)
+	auth("POST /api/accounts/{name}/refresh", a.refreshAccount)
+	auth("PATCH /api/accounts/{name}", a.patchAccount)
+	auth("DELETE /api/accounts/{name}", a.deleteAccount)
+	auth("GET /api/oauth/google/callback", a.googleCallback)
+	auth("GET /api/settings/google", a.google)
+	auth("PUT /api/settings/google", a.setGoogle)
+
+	auth("GET /api/pool", a.pool)
+	auth("POST /api/pool", a.createPool)
+	auth("POST /api/pool/accounts", a.addToPool)
+	auth("POST /api/pool/accounts/{name}/drain", a.drain)
+	auth("DELETE /api/pool/accounts/{name}", a.removeFromPool)
+	auth("POST /api/pool/scan", a.scanPools)
+	auth("POST /api/pool/import", a.importPool)
+	auth("POST /api/pool/scrub", a.scrub)
+	auth("POST /api/pool/snapshot", a.snapshot)
+	auth("GET /api/profiles", a.profiles)
+
+	auth("GET /api/volumes", a.volumes)
+	auth("POST /api/volumes", a.createVolume)
+	auth("PATCH /api/volumes/{name}", a.patchVolume)
+	auth("DELETE /api/volumes/{name}", a.deleteVolume)
+
+	auth("GET /api/users", a.users)
+	auth("POST /api/users", a.createUser)
+	auth("PATCH /api/users/{name}", a.patchUser)
+	auth("DELETE /api/users/{name}", a.deleteUser)
+
+	auth("GET /api/shares", a.shares)
+	auth("POST /api/shares", a.createShare)
+	auth("PUT /api/shares/{name}", a.updateShare)
+	auth("DELETE /api/shares/{name}", a.deleteShare)
+
+	auth("GET /api/files/{volume}", a.list)
+	auth("DELETE /api/files/{volume}", a.remove)
+	auth("GET /api/files/{volume}/content", a.download)
+	auth("PUT /api/files/{volume}/content", a.upload)
+	auth("POST /api/files/{volume}/mkdir", a.mkdir)
+	auth("POST /api/files/{volume}/move", a.move)
+
+	auth("POST /api/recovery-key", a.recoveryKey)
+	m.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fail(w, http.StatusNotFound, "not_found", "no such endpoint")
+	}))
+	return m
+}
+
+// guard applies the CSRF header check and, when signedIn is set, requires
+// an administrator's session.
+func (a *API) guard(h http.HandlerFunc, signedIn bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-TritonDrive") != "1" {
+			fail(w, http.StatusForbidden, "csrf", "missing the X-TritonDrive request header")
+			return
+		}
+		if signedIn {
+			c, err := r.Cookie(CookieName)
+			if err != nil {
+				fail(w, http.StatusUnauthorized, "signed_out", "sign in first")
+				return
+			}
+			u, err := a.S.Session(r.Context(), c.Value)
+			if err != nil {
+				fail(w, http.StatusUnauthorized, "signed_out", "your session has ended; sign in again")
+				return
+			}
+			r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, u))
+		}
+		h(w, r)
+	})
+}
+
+// ---- Plumbing ---------------------------------------------------------------------
+
+type problem struct {
+	Error string `json:"error"`
+	Code  string `json:"code"`
+}
+
+func reply(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if v != nil {
+		json.NewEncoder(w).Encode(v)
+	}
+}
+
+func fail(w http.ResponseWriter, status int, code, msg string) {
+	reply(w, status, problem{Error: msg, Code: code})
+}
+
+// status maps an error to an HTTP status and a code for the client.
+func status(err error) (int, string) {
+	switch {
+	case errors.Is(err, server.ErrNoPool):
+		return http.StatusConflict, "no_pool"
+	case errors.Is(err, vfs.ErrNoSpace):
+		return http.StatusInsufficientStorage, "no_space"
+	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir):
+		return http.StatusBadRequest, "invalid"
+	case errors.Is(err, server.ErrDenied), errors.Is(err, fs.ErrPermission):
+		return http.StatusForbidden, "denied"
+	case errors.Is(err, server.ErrNotFound), errors.Is(err, fs.ErrNotExist):
+		return http.StatusNotFound, "not_found"
+	case errors.Is(err, server.ErrConflict), errors.Is(err, fs.ErrExist), errors.Is(err, vfs.ErrNotEmpty):
+		return http.StatusConflict, "conflict"
+	case errors.Is(err, server.ErrUnavailable):
+		return http.StatusBadGateway, "unavailable"
+	}
+	return http.StatusInternalServerError, "internal"
+}
+
+func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
+	st, code := status(err)
+	if st == http.StatusInternalServerError {
+		a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+	}
+	fail(w, st, code, err.Error())
+}
+
+// decode reads a JSON body into v, refusing unknown fields.
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "invalid", "bad request body: "+err.Error())
+		return false
+	}
+	return true
+}
+
+// respond replies with v, or with the error.
+func (a *API) respond(w http.ResponseWriter, r *http.Request, okStatus int, v any, err error) {
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if v == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	reply(w, okStatus, v)
+}
+
+// ---- Session ------------------------------------------------------------------------
+
+type credentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func (a *API) setCookie(w http.ResponseWriter, token string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: CookieName, Value: token, Path: "/", HttpOnly: true, Secure: a.SecureCookies,
+		SameSite: http.SameSiteLaxMode, MaxAge: maxAge,
+	})
+}
+
+type stateReply struct {
+	SetupNeeded bool         `json:"setup_needed"`
+	User        *server.User `json:"user"`
+	Pool        bool         `json:"pool"`
+	Version     string       `json:"version"`
+	SFTPPort    int          `json:"sftp_port"`
+}
+
+func (a *API) state(w http.ResponseWriter, r *http.Request) {
+	need, err := a.S.SetupNeeded(r.Context())
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort}
+	if c, err := r.Cookie(CookieName); err == nil {
+		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
+			st.User = &u
+		}
+	}
+	_, err = a.S.FS()
+	st.Pool = err == nil
+	reply(w, http.StatusOK, st)
+}
+
+func (a *API) setup(w http.ResponseWriter, r *http.Request) {
+	var c credentials
+	if !decode(w, r, &c) {
+		return
+	}
+	tok, u, err := a.S.Setup(r.Context(), c.Username, c.Password)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.setCookie(w, tok, 0)
+	reply(w, http.StatusCreated, u)
+}
+
+func (a *API) login(w http.ResponseWriter, r *http.Request) {
+	var c credentials
+	if !decode(w, r, &c) {
+		return
+	}
+	tok, u, err := a.S.Login(r.Context(), c.Username, c.Password)
+	if errors.Is(err, server.ErrDenied) {
+		time.Sleep(200 * time.Millisecond) // slow down guessing a little more
+		fail(w, http.StatusUnauthorized, "denied", "wrong user name or password")
+		return
+	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.setCookie(w, tok, 0)
+	reply(w, http.StatusOK, u)
+}
+
+func (a *API) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(CookieName); err == nil {
+		a.S.Logout(r.Context(), c.Value)
+	}
+	a.setCookie(w, "", -1)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) recoveryKey(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	key, err := a.S.RecoveryKey(r.Context(), userOf(r).Name, body.Password)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	reply(w, http.StatusOK, map[string]string{"key": string(key)})
+}
+
+// ---- Accounts ---------------------------------------------------------------------
+
+func (a *API) accounts(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Accounts(r.Context())
+	a.respond(w, r, http.StatusOK, nonNil(v), err)
+}
+
+func (a *API) addAccount(w http.ResponseWriter, r *http.Request) {
+	var req server.AccountRequest
+	if decode(w, r, &req) {
+		v, err := a.S.AddAccount(r.Context(), req)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+func (a *API) testAccount(w http.ResponseWriter, r *http.Request) {
+	var req server.AccountRequest
+	if decode(w, r, &req) {
+		v, err := a.S.TestAccount(r.Context(), req)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) refreshAccount(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.RefreshAccount(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) patchAccount(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Quota int64 `json:"quota"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.SetAccountQuota(r.Context(), r.PathValue("name"), body.Quota))
+	}
+}
+
+func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteAccount(r.Context(), r.PathValue("name")))
+}
+
+func (a *API) startGoogle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  string `json:"name"`
+		Quota int64  `json:"quota"`
+	}
+	if decode(w, r, &body) {
+		u, err := a.S.StartGoogle(r.Context(), userOf(r).Name, body.Name, body.Quota)
+		a.respond(w, r, http.StatusOK, map[string]string{"url": u}, err)
+	}
+}
+
+// googleCallback is where Google sends the browser back. It always
+// redirects to the web application, with the outcome in the fragment.
+func (a *API) googleCallback(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	dest := "/#/accounts?"
+	if e := q.Get("error"); e != "" {
+		dest += "error=" + url.QueryEscape("Google sign-in was not completed: "+e)
+	} else if acct, err := a.S.FinishGoogle(r.Context(), userOf(r).Name, q.Get("state"), q.Get("code")); err != nil {
+		dest += "error=" + url.QueryEscape(err.Error())
+	} else {
+		dest += "added=" + url.QueryEscape(acct.Name)
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func (a *API) google(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Google(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) setGoogle(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.SetGoogle(r.Context(), body.ClientID, body.ClientSecret))
+	}
+}
+
+// ---- Pool ---------------------------------------------------------------------------
+
+func (a *API) pool(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.PoolStatus(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+type accountList struct {
+	Name     string   `json:"name"`
+	PoolID   string   `json:"pool_id"`
+	Accounts []string `json:"accounts"`
+}
+
+func (a *API) createPool(w http.ResponseWriter, r *http.Request) {
+	var body accountList
+	if !decode(w, r, &body) {
+		return
+	}
+	if err := a.S.CreatePool(r.Context(), body.Name, body.Accounts); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.pool(w, r)
+}
+
+func (a *API) addToPool(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Account string `json:"account"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.AddToPool(r.Context(), body.Account))
+	}
+}
+
+func (a *API) drain(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Draining bool `json:"draining"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.SetDraining(r.Context(), r.PathValue("name"), body.Draining))
+	}
+}
+
+func (a *API) removeFromPool(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.RemoveFromPool(r.Context(), r.PathValue("name")))
+}
+
+func (a *API) scanPools(w http.ResponseWriter, r *http.Request) {
+	var body accountList
+	if decode(w, r, &body) {
+		v, err := a.S.ScanPools(r.Context(), body.Accounts)
+		a.respond(w, r, http.StatusOK, nonNil(v), err)
+	}
+}
+
+func (a *API) importPool(w http.ResponseWriter, r *http.Request) {
+	var body accountList
+	if decode(w, r, &body) {
+		v, err := a.S.ImportPool(r.Context(), body.PoolID, body.Accounts)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) scrub(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Deep bool `json:"deep"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.Scrub(r.Context(), body.Deep))
+	}
+}
+
+func (a *API) snapshot(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.Snapshot(r.Context()))
+}
+
+func (a *API) profiles(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Profiles(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+// ---- Volumes ------------------------------------------------------------------------
+
+type volumeJSON struct {
+	Name    string    `json:"name"`
+	Profile string    `json:"profile"`
+	Quota   int64     `json:"quota"`
+	Used    int64     `json:"used"`
+	Free    int64     `json:"free"`
+	Created time.Time `json:"created"`
+}
+
+func volumeOut(v vfs.VolumeInfo) volumeJSON {
+	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created}
+}
+
+func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
+	vs, err := a.S.Volumes(r.Context())
+	if errors.Is(err, server.ErrNoPool) {
+		reply(w, http.StatusOK, []volumeJSON{})
+		return
+	}
+	out := []volumeJSON{}
+	for _, v := range vs {
+		out = append(out, volumeOut(v))
+	}
+	a.respond(w, r, http.StatusOK, out, err)
+}
+
+func (a *API) createVolume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name    string `json:"name"`
+		Profile string `json:"profile"`
+		Quota   int64  `json:"quota"`
+	}
+	if decode(w, r, &body) {
+		v, err := a.S.CreateVolume(r.Context(), body.Name, body.Profile, body.Quota)
+		a.respond(w, r, http.StatusCreated, volumeOut(v), err)
+	}
+}
+
+func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Quota int64 `json:"quota"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.SetVolumeQuota(r.Context(), r.PathValue("name"), body.Quota))
+	}
+}
+
+func (a *API) deleteVolume(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteVolume(r.Context(), r.PathValue("name")))
+}
+
+// ---- Users and shares ----------------------------------------------------------------
+
+func (a *API) users(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Users(r.Context())
+	a.respond(w, r, http.StatusOK, nonNil(v), err)
+}
+
+func (a *API) createUser(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name     string `json:"name"`
+		Password string `json:"password"`
+		Admin    bool   `json:"admin"`
+	}
+	if decode(w, r, &body) {
+		v, err := a.S.CreateUser(r.Context(), body.Name, body.Password, body.Admin)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+func (a *API) patchUser(w http.ResponseWriter, r *http.Request) {
+	var u server.UserUpdate
+	if decode(w, r, &u) {
+		a.respond(w, r, 0, nil, a.S.UpdateUser(r.Context(), r.PathValue("name"), u))
+	}
+}
+
+func (a *API) deleteUser(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteUser(r.Context(), r.PathValue("name")))
+}
+
+func (a *API) shares(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Shares(r.Context())
+	a.respond(w, r, http.StatusOK, nonNil(v), err)
+}
+
+func (a *API) createShare(w http.ResponseWriter, r *http.Request) {
+	var req server.ShareRequest
+	if decode(w, r, &req) {
+		v, err := a.S.CreateShare(r.Context(), req)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+func (a *API) updateShare(w http.ResponseWriter, r *http.Request) {
+	var req server.ShareRequest
+	if decode(w, r, &req) {
+		v, err := a.S.UpdateShare(r.Context(), r.PathValue("name"), req)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) deleteShare(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteShare(r.Context(), r.PathValue("name")))
+}
+
+// ---- Files ----------------------------------------------------------------------------
+
+type entryJSON struct {
+	Name     string    `json:"name"`
+	Size     int64     `json:"size"`
+	Dir      bool      `json:"dir"`
+	Mode     string    `json:"mode"`
+	Modified time.Time `json:"modified"`
+}
+
+func entryOut(e vfs.Entry) entryJSON {
+	return entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime}
+}
+
+func (a *API) volume(w http.ResponseWriter, r *http.Request) (*vfs.Volume, bool) {
+	v, err := a.S.Volume(r.Context(), r.PathValue("volume"))
+	if err != nil {
+		a.fail(w, r, err)
+		return nil, false
+	}
+	return v, true
+}
+
+func (a *API) list(w http.ResponseWriter, r *http.Request) {
+	v, ok := a.volume(w, r)
+	if !ok {
+		return
+	}
+	entries, err := v.List(r.Context(), r.URL.Query().Get("path"))
+	out := []entryJSON{}
+	for _, e := range entries {
+		out = append(out, entryOut(e))
+	}
+	a.respond(w, r, http.StatusOK, out, err)
+}
+
+func (a *API) remove(w http.ResponseWriter, r *http.Request) {
+	v, ok := a.volume(w, r)
+	if !ok {
+		return
+	}
+	p := r.URL.Query().Get("path")
+	if path.Clean("/"+p) == "/" {
+		fail(w, http.StatusBadRequest, "invalid", "name a file or folder to delete")
+		return
+	}
+	if _, err := v.Stat(r.Context(), p); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.respond(w, r, 0, nil, v.RemoveAll(r.Context(), p))
+}
+
+func (a *API) download(w http.ResponseWriter, r *http.Request) {
+	v, ok := a.volume(w, r)
+	if !ok {
+		return
+	}
+	f, err := v.Open(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	defer f.Close()
+	fi, _ := f.Stat()
+	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(fi.Name()))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+func (a *API) upload(w http.ResponseWriter, r *http.Request) {
+	v, ok := a.volume(w, r)
+	if !ok {
+		return
+	}
+	p := r.URL.Query().Get("path")
+	f, err := v.OpenFile(r.Context(), p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if _, err := io.Copy(f, r.Body); err != nil {
+		f.Abort()
+		a.fail(w, r, fmt.Errorf("upload %s: %w", p, err))
+		return
+	}
+	if err := f.CloseContext(r.Context()); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	e, err := v.Stat(r.Context(), p)
+	a.respond(w, r, http.StatusCreated, entryOut(e), err)
+}
+
+func (a *API) mkdir(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	v, ok := a.volume(w, r)
+	if ok && decode(w, r, &body) {
+		a.respond(w, r, 0, nil, v.MkdirAll(r.Context(), body.Path, 0o755))
+	}
+}
+
+func (a *API) move(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	v, ok := a.volume(w, r)
+	if ok && decode(w, r, &body) {
+		if _, err := v.Stat(r.Context(), body.To); err == nil {
+			fail(w, http.StatusConflict, "conflict", "something named "+strconv.Quote(path.Base(body.To))+" already exists")
+			return
+		}
+		a.respond(w, r, 0, nil, v.Rename(r.Context(), body.From, body.To))
+	}
+}
+
+// nonNil keeps empty lists as [] rather than null in JSON.
+func nonNil[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
+}

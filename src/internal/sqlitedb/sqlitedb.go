@@ -1,6 +1,6 @@
-// Package sqlitedb opens the SQLite databases Layer 1 keeps for its own
-// bookkeeping: the placement records of the redundancy layer and the index of
-// the local cache.
+// Package sqlitedb opens the SQLite databases TritonDrive keeps for its own
+// bookkeeping: Layer 1's placement records and cache index, Layer 3's
+// namespace and the control plane's system database.
 //
 // It uses modernc.org/sqlite, a pure-Go build of SQLite, so the daemon stays a
 // static binary with no cgo and the tests run anywhere Go does.

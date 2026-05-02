@@ -1,0 +1,419 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+)
+
+var ctx = context.Background()
+
+type env struct {
+	t   *testing.T
+	srv *httptest.Server
+	s   *server.Server
+	c   *http.Client
+}
+
+func newEnv(t *testing.T, tweak ...func(*server.Config)) *env {
+	t.Helper()
+	cfg := server.Config{
+		DataDir: t.TempDir(), Keys: vfstest.Keys(t), Crypto: crypto.Options{FrameSize: 64, BlockFrames: 4},
+		PasswordCost: bcrypt.MinCost, SnapshotEvery: time.Hour, PublicURL: "https://nas.example.com",
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+		RecoveryKey: func() ([]byte, error) { return []byte("THE-KEY"), nil },
+	}
+	for _, fn := range tweak {
+		fn(&cfg)
+	}
+	s, err := server.Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	api := &API{S: s, Version: "test", SFTPPort: 2222, Log: cfg.Logger}
+	srv := httptest.NewServer(api.Handler())
+	t.Cleanup(srv.Close)
+	jar, _ := cookiejar.New(nil)
+	c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &env{t: t, srv: srv, s: s, c: c}
+}
+
+// call sends a request with the CSRF header and a JSON body, and decodes a
+// JSON reply into out when given.
+func (e *env) call(method, path string, body any, wantStatus int, out any) *http.Response {
+	e.t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case []byte:
+		rd = bytes.NewReader(b)
+	case string:
+		rd = strings.NewReader(b)
+	default:
+		raw, _ := json.Marshal(b)
+		rd = bytes.NewReader(raw)
+	}
+	req, _ := http.NewRequest(method, e.srv.URL+path, rd)
+	req.Header.Set("X-TritonDrive", "1")
+	resp, err := e.c.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != wantStatus {
+		e.t.Fatalf("%s %s: %d, want %d: %s", method, path, resp.StatusCode, wantStatus, raw)
+	}
+	if out != nil {
+		if b, ok := out.(*[]byte); ok {
+			*b = raw
+		} else if err := json.Unmarshal(raw, out); err != nil {
+			e.t.Fatalf("%s %s: decode %s: %v", method, path, raw, err)
+		}
+	}
+	return resp
+}
+
+func (e *env) signIn() {
+	e.t.Helper()
+	e.call("POST", "/api/setup", map[string]string{"username": "admin", "password": "correct horse"}, http.StatusCreated, nil)
+}
+
+func (e *env) folder(name string) {
+	e.t.Helper()
+	e.call("POST", "/api/accounts", map[string]any{"name": name, "provider": "folder", "settings": map[string]string{"path": e.t.TempDir()}},
+		http.StatusCreated, nil)
+}
+
+func TestSessionFlow(t *testing.T) {
+	e := newEnv(t)
+	var st stateReply
+	e.call("GET", "/api/state", nil, http.StatusOK, &st)
+	if !st.SetupNeeded || st.User != nil || st.Pool || st.Version != "test" || st.SFTPPort != 2222 {
+		t.Fatalf("state = %+v", st)
+	}
+	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+	e.call("POST", "/api/setup", `{"username":"admin","password":"short"}`, http.StatusBadRequest, nil)
+	e.call("POST", "/api/setup", `{"username":"admin"`, http.StatusBadRequest, nil)
+	e.call("POST", "/api/setup", `{"username":"admin","password":"correct horse","extra":1}`, http.StatusBadRequest, nil)
+	e.signIn()
+	var me server.User
+	e.call("GET", "/api/me", nil, http.StatusOK, &me)
+	if me.Name != "admin" || !me.Admin {
+		t.Fatalf("me = %+v", me)
+	}
+	e.call("GET", "/api/state", nil, http.StatusOK, &st)
+	if st.SetupNeeded || st.User == nil {
+		t.Fatalf("state after setup = %+v", st)
+	}
+	e.call("POST", "/api/setup", map[string]string{"username": "x", "password": "correct horse"}, http.StatusConflict, nil)
+	e.call("POST", "/api/logout", nil, http.StatusNoContent, nil)
+	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+	e.call("POST", "/api/logout", nil, http.StatusNoContent, nil) // already signed out
+	e.call("POST", "/api/login", map[string]string{"username": "admin", "password": "wrong password"}, http.StatusUnauthorized, nil)
+	e.call("POST", "/api/login", "{", http.StatusBadRequest, nil)
+	e.call("POST", "/api/login", map[string]string{"username": "admin", "password": "correct horse"}, http.StatusOK, &me)
+
+	// A stale cookie is refused.
+	u, _ := url.Parse(e.srv.URL)
+	e.c.Jar.SetCookies(u, []*http.Cookie{{Name: CookieName, Value: "stale"}})
+	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+	e.call("GET", "/api/state", nil, http.StatusOK, &st)
+	if st.User != nil {
+		t.Fatal("stale cookie reported as signed in")
+	}
+}
+
+func TestCSRFAndRouting(t *testing.T) {
+	e := newEnv(t)
+	req, _ := http.NewRequest("POST", e.srv.URL+"/api/setup", strings.NewReader(`{}`))
+	resp, err := e.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("POST without the CSRF header: %d", resp.StatusCode)
+	}
+	var p problem
+	e.call("GET", "/api/nope", nil, http.StatusNotFound, &p)
+	if p.Code != "not_found" {
+		t.Fatalf("problem = %+v", p)
+	}
+	e.call("GET", "/api/accounts", nil, http.StatusUnauthorized, nil)
+}
+
+func TestNASWorkflow(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	var provs []server.Provider
+	e.call("GET", "/api/providers", nil, http.StatusOK, &provs)
+	if len(provs) != 3 {
+		t.Fatalf("providers = %+v", provs)
+	}
+	// Before a pool: volumes are empty, creating one says why not.
+	var vols []volumeJSON
+	e.call("GET", "/api/volumes", nil, http.StatusOK, &vols)
+	var p problem
+	e.call("POST", "/api/volumes", map[string]any{"name": "v", "profile": "single"}, http.StatusConflict, &p)
+	if p.Code != "no_pool" {
+		t.Fatalf("problem = %+v", p)
+	}
+	var pool server.PoolStatus
+	e.call("GET", "/api/pool", nil, http.StatusOK, &pool)
+	if pool.Exists {
+		t.Fatal("pool exists")
+	}
+
+	// Accounts.
+	var probe server.Probe
+	e.call("POST", "/api/accounts/test", map[string]any{"provider": "folder", "settings": map[string]string{"path": t.TempDir()}}, http.StatusOK, &probe)
+	if probe.Total <= 0 {
+		t.Fatalf("probe = %+v", probe)
+	}
+	for _, n := range []string{"disk1", "disk2", "disk3"} {
+		e.folder(n)
+	}
+	e.call("POST", "/api/accounts", map[string]any{"name": "bad", "provider": "folder", "settings": map[string]string{}}, http.StatusBadRequest, nil)
+	var accts []server.Account
+	e.call("GET", "/api/accounts", nil, http.StatusOK, &accts)
+	if len(accts) != 3 || accts[0].Total <= 0 || accts[0].Free < 0 {
+		t.Fatalf("accounts = %+v", accts)
+	}
+	var acct server.Account
+	e.call("POST", "/api/accounts/disk1/refresh", nil, http.StatusOK, &acct)
+	e.call("PATCH", "/api/accounts/disk1", map[string]int64{"quota": 1 << 30}, http.StatusNoContent, nil)
+	e.call("POST", "/api/accounts/ghost/refresh", nil, http.StatusNotFound, nil)
+
+	// Pool.
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1", "disk2"}}, http.StatusOK, &pool)
+	if !pool.Exists || pool.Name != "home" || len(pool.Accounts) != 2 {
+		t.Fatalf("pool = %+v", pool)
+	}
+	e.call("POST", "/api/pool", map[string]any{"name": "x", "accounts": []string{"disk3"}}, http.StatusConflict, nil)
+	e.call("POST", "/api/pool/accounts", map[string]string{"account": "disk3"}, http.StatusNoContent, nil)
+	var profiles []server.Profile
+	e.call("GET", "/api/profiles", nil, http.StatusOK, &profiles)
+	if !profiles[3].Available || profiles[4].Available {
+		t.Fatalf("profiles = %+v", profiles)
+	}
+	var found []server.FoundPool
+	e.call("POST", "/api/pool/scan", map[string]any{"accounts": []string{"disk1"}}, http.StatusOK, &found)
+	if len(found) != 1 || found[0].Name != "home" {
+		t.Fatalf("scan = %+v", found)
+	}
+	e.call("POST", "/api/pool/import", map[string]any{"accounts": []string{"disk1"}}, http.StatusConflict, nil)
+	e.call("POST", "/api/pool/snapshot", nil, http.StatusNoContent, nil)
+	e.call("POST", "/api/pool/scrub", map[string]bool{"deep": false}, http.StatusNoContent, nil)
+
+	// Volumes.
+	var vol volumeJSON
+	e.call("POST", "/api/volumes", map[string]any{"name": "media", "profile": "parity", "quota": 0}, http.StatusCreated, &vol)
+	if vol.Name != "media" || vol.Profile != "parity" {
+		t.Fatalf("volume = %+v", vol)
+	}
+	e.call("POST", "/api/volumes", map[string]any{"name": "media", "profile": "parity"}, http.StatusConflict, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "small", "profile": "single", "quota": 100}, http.StatusCreated, nil)
+	e.call("PATCH", "/api/volumes/small", map[string]int64{"quota": 50}, http.StatusNoContent, nil)
+	e.call("GET", "/api/volumes", nil, http.StatusOK, &vols)
+	if len(vols) != 2 || vols[1].Quota != 50 {
+		t.Fatalf("volumes = %+v", vols)
+	}
+
+	// Files.
+	content := bytes.Repeat([]byte("0123456789"), 300)
+	var ent entryJSON
+	e.call("POST", "/api/files/media/mkdir", map[string]string{"path": "/films/2026"}, http.StatusNoContent, nil)
+	e.call("PUT", "/api/files/media/content?path=/films/2026/a.mkv", content, http.StatusCreated, &ent)
+	if ent.Name != "a.mkv" || ent.Size != int64(len(content)) || ent.Dir {
+		t.Fatalf("uploaded = %+v", ent)
+	}
+	e.call("PUT", "/api/files/small/content?path=/big", content, http.StatusInsufficientStorage, &p)
+	if p.Code != "no_space" {
+		t.Fatalf("over quota = %+v", p)
+	}
+	e.call("PUT", "/api/files/media/content?path=/missing/dir/x", "x", http.StatusNotFound, nil)
+	e.call("PUT", "/api/files/ghost/content?path=/x", "x", http.StatusNotFound, nil)
+	var list []entryJSON
+	e.call("GET", "/api/files/media?path=/films/2026", nil, http.StatusOK, &list)
+	if len(list) != 1 || list[0].Name != "a.mkv" {
+		t.Fatalf("list = %+v", list)
+	}
+	e.call("GET", "/api/files/media?path=/films/2026/a.mkv", nil, http.StatusBadRequest, nil) // a file, not a folder
+	var got []byte
+	resp := e.call("GET", "/api/files/media/content?path=/films/2026/a.mkv", nil, http.StatusOK, &got)
+	if !bytes.Equal(got, content) || !strings.Contains(resp.Header.Get("Content-Disposition"), "a.mkv") {
+		t.Fatalf("download: %d bytes, %q", len(got), resp.Header.Get("Content-Disposition"))
+	}
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/files/media/content?path=/films/2026/a.mkv", nil)
+	req.Header.Set("Range", "bytes=5-14")
+	rr, _ := e.c.Do(req)
+	part, _ := io.ReadAll(rr.Body)
+	rr.Body.Close()
+	if rr.StatusCode != http.StatusPartialContent || string(part) != "5678901234" {
+		t.Fatalf("range download: %d %q", rr.StatusCode, part)
+	}
+	e.call("GET", "/api/files/media/content?path=/nope", nil, http.StatusNotFound, nil)
+	e.call("POST", "/api/files/media/move", map[string]string{"from": "/films/2026/a.mkv", "to": "/films/a.mkv"}, http.StatusNoContent, nil)
+	e.call("POST", "/api/files/media/mkdir", map[string]string{"path": "/films/2026/b"}, http.StatusNoContent, nil)
+	e.call("POST", "/api/files/media/move", map[string]string{"from": "/films/2026", "to": "/films/a.mkv"}, http.StatusConflict, nil)
+	e.call("DELETE", "/api/files/media?path=/", nil, http.StatusBadRequest, nil)
+	e.call("DELETE", "/api/files/media?path=/films/nope", nil, http.StatusNotFound, nil)
+	e.call("DELETE", "/api/files/media?path=/films/2026", nil, http.StatusNoContent, nil)
+	e.call("GET", "/api/files/media?path=/films", nil, http.StatusOK, &list)
+	if len(list) != 1 || list[0].Name != "a.mkv" {
+		t.Fatalf("after move and delete = %+v", list)
+	}
+
+	// Users and shares.
+	var u server.User
+	e.call("POST", "/api/users", map[string]any{"name": "alice", "password": "password1"}, http.StatusCreated, &u)
+	e.call("POST", "/api/users", map[string]any{"name": "alice", "password": "password1"}, http.StatusConflict, nil)
+	e.call("PATCH", "/api/users/alice", map[string]any{"password": "password2"}, http.StatusNoContent, nil)
+	e.call("PATCH", "/api/users/ghost", map[string]any{}, http.StatusNotFound, nil)
+	var users []server.User
+	e.call("GET", "/api/users", nil, http.StatusOK, &users)
+	if len(users) != 2 {
+		t.Fatalf("users = %+v", users)
+	}
+	var sh server.Share
+	e.call("POST", "/api/shares", map[string]any{"name": "films", "volume": "media", "path": "/films",
+		"access": []map[string]any{{"user": "alice", "writable": true}}}, http.StatusCreated, &sh)
+	if sh.WebDAV != "https://nas.example.com/dav/films/" || len(sh.Access) != 1 {
+		t.Fatalf("share = %+v", sh)
+	}
+	e.call("PUT", "/api/shares/films", map[string]any{"volume": "media", "path": "/films", "access": []any{}}, http.StatusOK, &sh)
+	var shares []server.Share
+	e.call("GET", "/api/shares", nil, http.StatusOK, &shares)
+	if len(shares) != 1 || len(shares[0].Access) != 0 {
+		t.Fatalf("shares = %+v", shares)
+	}
+	e.call("DELETE", "/api/volumes/media", nil, http.StatusConflict, nil)
+	e.call("DELETE", "/api/shares/films", nil, http.StatusNoContent, nil)
+	e.call("DELETE", "/api/shares/films", nil, http.StatusNotFound, nil)
+	e.call("DELETE", "/api/users/alice", nil, http.StatusNoContent, nil)
+	e.call("DELETE", "/api/users/admin", nil, http.StatusConflict, nil)
+	e.call("DELETE", "/api/volumes/small", nil, http.StatusNoContent, nil)
+
+	// Draining and removing an account.
+	e.call("POST", "/api/pool/accounts/disk3/drain", map[string]bool{"draining": true}, http.StatusConflict, nil) // parity needs 3
+	e.call("DELETE", "/api/pool/accounts/disk3", nil, http.StatusConflict, nil)
+	e.call("DELETE", "/api/accounts/disk3", nil, http.StatusConflict, nil)
+
+	// Recovery key, after the password again.
+	var key map[string]string
+	e.call("POST", "/api/recovery-key", map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	e.call("POST", "/api/recovery-key", map[string]string{"password": "correct horse"}, http.StatusOK, &key)
+	if key["key"] != "THE-KEY" {
+		t.Fatalf("key = %v", key)
+	}
+	e.call("GET", "/api/pool", nil, http.StatusOK, &pool)
+	if pool.LastSnapshot == nil || len(pool.Accounts) != 3 {
+		t.Fatalf("pool = %+v", pool)
+	}
+}
+
+func TestGoogleSignInRedirects(t *testing.T) {
+	g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/token":
+			r.ParseForm()
+			if r.Form.Get("code") == "good" || r.Form.Get("refresh_token") == "rt" {
+				fmt.Fprint(w, `{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt"}`)
+				return
+			}
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
+		case r.URL.Path == "/drive/v3/about" && strings.Contains(r.URL.RawQuery, "user"):
+			fmt.Fprint(w, `{"user":{"emailAddress":"me@example.com"}}`)
+		case r.URL.Path == "/drive/v3/about":
+			fmt.Fprint(w, `{"storageQuota":{"usage":"5"}}`)
+		default:
+			fmt.Fprint(w, `{"files":[]}`)
+		}
+	}))
+	defer g.Close()
+	e := newEnv(t, func(c *server.Config) {
+		c.Google = server.GoogleEndpoints{AuthURL: "https://accounts.example/o", TokenURL: g.URL + "/token", APIBase: g.URL}
+	})
+	e.signIn()
+	var gs server.GoogleSettings
+	e.call("GET", "/api/settings/google", nil, http.StatusOK, &gs)
+	if gs.Configured {
+		t.Fatal("configured from the start")
+	}
+	e.call("POST", "/api/accounts/google", map[string]any{"name": "g"}, http.StatusBadRequest, nil)
+	e.call("PUT", "/api/settings/google", map[string]string{"client_id": "id", "client_secret": "s"}, http.StatusNoContent, nil)
+	start := func() string {
+		var out map[string]string
+		e.call("POST", "/api/accounts/google", map[string]any{"name": "g"}, http.StatusOK, &out)
+		u, _ := url.Parse(out["url"])
+		return u.Query().Get("state")
+	}
+	for query, want := range map[string]string{
+		"error=access_denied":             "/#/accounts?error=",
+		"state=bogus&code=good":           "/#/accounts?error=",
+		"state=" + start() + "&code=good": "/#/accounts?added=g",
+	} {
+		resp := e.call("GET", "/api/oauth/google/callback?"+query, nil, http.StatusSeeOther, nil)
+		if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, want) {
+			t.Errorf("%s: redirected to %s", query, loc)
+		}
+	}
+	var accts []server.Account
+	e.call("GET", "/api/accounts", nil, http.StatusOK, &accts)
+	if len(accts) != 1 || accts[0].Domain != "google/me@example.com" {
+		t.Fatalf("accounts = %+v", accts)
+	}
+}
+
+func TestStatusMapping(t *testing.T) {
+	for err, want := range map[error]int{
+		server.ErrNoPool:       http.StatusConflict,
+		vfs.ErrNoSpace:         http.StatusInsufficientStorage,
+		server.ErrInvalid:      http.StatusBadRequest,
+		fs.ErrInvalid:          http.StatusBadRequest,
+		vfs.ErrIsDir:           http.StatusBadRequest,
+		server.ErrDenied:       http.StatusForbidden,
+		fs.ErrPermission:       http.StatusForbidden,
+		server.ErrNotFound:     http.StatusNotFound,
+		fs.ErrNotExist:         http.StatusNotFound,
+		server.ErrConflict:     http.StatusConflict,
+		vfs.ErrNotEmpty:        http.StatusConflict,
+		server.ErrUnavailable:  http.StatusBadGateway,
+		errors.New("anything"): http.StatusInternalServerError,
+	} {
+		if got, _ := status(fmt.Errorf("wrapped: %w", err)); got != want {
+			t.Errorf("status(%v) = %d, want %d", err, got, want)
+		}
+	}
+	// An unexpected failure is logged and reported as a 500.
+	var logged bytes.Buffer
+	a := &API{Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	w := httptest.NewRecorder()
+	a.fail(w, httptest.NewRequest("GET", "/api/x", nil), errors.New("boom"))
+	if w.Code != 500 || !strings.Contains(logged.String(), "boom") {
+		t.Fatalf("500 handling: %d %q", w.Code, logged.String())
+	}
+}

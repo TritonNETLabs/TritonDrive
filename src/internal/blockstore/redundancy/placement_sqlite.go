@@ -10,7 +10,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/internal/sqlitedb"
+	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
 )
 
 // placementMigrations is the schema history of the placement database.

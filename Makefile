@@ -70,6 +70,14 @@ COMPOSE_TEST := docker compose -f build/docker/compose.test.yaml
 docker-test: ## Run `make check` inside the Go container (what CI runs)
 	$(COMPOSE_TEST) run --rm test
 
+.PHONY: docker-web
+docker-web: ## Type-check, test and build the web application in the Node container
+	$(COMPOSE_TEST) run --rm web
+
+.PHONY: run
+run: ## Build and run a node at http://localhost:8080 (docker compose)
+	docker compose -f deployments/compose.yaml up --build
+
 .PHONY: docker-image
 docker-image: ## Build the runtime image
 	docker build -f build/docker/Dockerfile --target runtime \
