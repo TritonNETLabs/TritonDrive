@@ -1,7 +1,46 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { api, type Account, type FoundPool, type ImportReport } from "../api";
-import { Checkbox, Confirm, Empty, ErrorBanner, Health, Notice, PageHeader, TextField, Usage, useAction, useLoad } from "../components";
-import { formatBytes, formatFree, formatTime } from "../format";
+import {
+  ArrowDownToLine,
+  Camera,
+  CircleCheck,
+  CircleX,
+  Clock,
+  Database,
+  Layers,
+  LoaderCircle,
+  Plus,
+  ScanSearch,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Undo2,
+  Wrench,
+} from "lucide-react";
+import { api, type Account, type FoundPool, type ImportReport, type Job, type PoolStatus, type Profile } from "../api";
+import {
+  Alert,
+  Badge,
+  Button,
+  CapacityMeter,
+  Card,
+  Confirm,
+  Empty,
+  ErrorBanner,
+  Health,
+  LinkButton,
+  Loading,
+  Menu,
+  PageHeader,
+  ProviderIcon,
+  Stat,
+  TextField,
+  healthToneOf,
+  useAction,
+  useLoad,
+  useToast,
+} from "../components";
+import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime } from "../format";
 
 /** Pool creates, imports and runs the storage pool. */
 export function Pool({ onChange }: { onChange: () => void }) {
@@ -9,6 +48,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
   const accounts = useLoad(() => api.accounts());
   const profiles = useLoad(() => api.profiles());
   const act = useAction();
+  const toast = useToast();
   const [removing, setRemoving] = useState<Account | null>(null);
 
   const reload = () => {
@@ -16,7 +56,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
     accounts.reload();
     profiles.reload();
   };
-  // While background jobs run, keep the page fresh.
+  // While background work runs, keep the page fresh.
   const running = pool.data?.jobs?.some((j) => j.running);
   useEffect(() => {
     if (!running) return;
@@ -32,6 +72,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
       <>
         <PageHeader title="Storage pool" />
         <ErrorBanner error={pool.error ?? accounts.error} />
+        {!pool.error && !accounts.error && <Loading />}
       </>
     );
   }
@@ -48,154 +89,149 @@ export function Pool({ onChange }: { onChange: () => void }) {
   }
   const p = pool.data;
   const outside = accounts.data.filter((a) => !a.in_pool);
-  const run = (fn: () => Promise<unknown>) => act.run(fn).then(reload);
+  const run = (fn: () => Promise<unknown>, done: string) =>
+    act.run(async () => {
+      await fn();
+      toast("ok", done);
+    }).then(reload);
+  const overhead = p.logical_bytes > 0 ? p.stored_bytes / p.logical_bytes : 0;
+
   return (
     <>
       <PageHeader
-        title={`Storage pool “${p.name}”`}
-        subtitle={<>Created {formatTime(p.created)} · ID {p.id}</>}
+        title="Storage pool"
+        subtitle={
+          <>
+            “{p.name}” · created {formatTime(p.created)} · <span className="mono faint">{p.id}</span>
+          </>
+        }
         actions={
           <>
-            <button onClick={() => run(api.snapshot)} disabled={act.busy}>
+            <Button icon={Camera} onClick={() => run(api.snapshot, "Snapshot taken")} disabled={act.busy}>
               Snapshot now
-            </button>
-            <button onClick={() => run(() => api.scrub(false))} disabled={act.busy}>
+            </Button>
+            <Button icon={ShieldCheck} onClick={() => run(() => api.scrub(false), "Check started")} disabled={act.busy}>
               Check
-            </button>
-            <button onClick={() => run(() => api.scrub(true))} disabled={act.busy}>
-              Deep check
-            </button>
+            </Button>
+            <Menu label="More pool actions" items={[{ label: "Deep check (reads everything)", icon: ScanSearch, onSelect: () => run(() => api.scrub(true), "Deep check started") }]} />
           </>
         }
       />
       <ErrorBanner error={act.error ?? pool.error} />
-      <div className="tiles">
-        <div className="tile">
-          <small className="muted">Health</small>
-          <Health health={p.health} />
-          {p.degraded_blocks > 0 && <small>{p.degraded_blocks} blocks missing a copy; {p.repair_queue} queued for repair</small>}
-        </div>
-        <div className="tile">
-          <small className="muted">Data</small>
-          <strong>{formatBytes(p.logical_bytes)}</strong>
-          <small>
-            {formatBytes(p.stored_bytes)} stored with redundancy · {p.blocks} blocks
-          </small>
-        </div>
-        <div className="tile">
-          <small className="muted">Last check</small>
-          <strong>{formatTime(p.last_light_scrub)}</strong>
-          <small>Deep: {formatTime(p.last_deep_scrub)}</small>
-        </div>
-        <div className="tile">
-          <small className="muted">Metadata snapshot</small>
-          <strong>{formatTime(p.last_snapshot)}</strong>
-          <small>Lets the pool be imported on another machine.</small>
-        </div>
+      <HealthBanner pool={p} />
+
+      <div className="stats">
+        <Stat icon={Database} label="Data" value={formatBytes(p.logical_bytes)} hint={`${p.blocks.toLocaleString()} blocks`} />
+        <Stat icon={Layers} label="Stored with redundancy" value={formatBytes(p.stored_bytes)} hint={overhead > 0 ? `${overhead.toFixed(2)}× the data` : "nothing stored yet"} />
+        <Stat icon={ShieldCheck} label="Last check" value={formatAgo(p.last_light_scrub)} hint={`Deep check ${agoInSentence(p.last_deep_scrub)}`} tone="neutral" />
+        <Stat icon={Clock} label="Metadata snapshot" value={formatAgo(p.last_snapshot)} hint="lets the pool be imported elsewhere" tone="neutral" />
       </div>
-      {p.jobs && p.jobs.length > 0 && (
-        <section className="card">
-          <h2>Background work</h2>
-          <ul className="plain">
-            {p.jobs.map((j) => (
-              <li key={j.name + j.started}>
-                <strong>{j.name.replace(":", " ")}</strong> — {j.running ? "running…" : j.error ? `failed: ${j.error}` : `finished ${formatTime(j.finished)}`}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-      <section className="card">
-        <h2>Accounts in the pool</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>Account</th>
-              <th>Space</th>
-              <th>Pool data</th>
-              <th>State</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {(p.accounts ?? []).map((a) => (
-              <tr key={a.name}>
-                <td>
-                  <strong>{a.name}</strong>
-                  <br />
-                  <small className="muted">{a.domain}</small>
-                </td>
-                <td className="grow">
-                  <Usage used={a.used} total={a.total} />
-                </td>
-                <td>
-                  {formatBytes(a.stored)}
-                  <br />
-                  <small className="muted">{a.shards} shards</small>
-                </td>
-                <td>{a.draining ? <span className="pill degraded">{a.shards > 0 ? "Draining…" : "Drained"}</span> : a.healthy ? <span className="pill healthy">OK</span> : <span className="pill attention">Unreachable</span>}</td>
-                <td className="actions">
-                  {!a.draining && (
-                    <button onClick={() => run(() => api.drain(a.name, true))} disabled={act.busy} title="Move this account's data to the others so it can be removed">
-                      Drain
-                    </button>
-                  )}
-                  {a.draining && (
-                    <>
-                      <button onClick={() => run(() => api.drain(a.name, false))} disabled={act.busy}>
-                        Stop draining
-                      </button>
-                      <button className="danger" disabled={a.shards > 0} onClick={() => setRemoving(a)}>
-                        Remove
-                      </button>
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {outside.length > 0 && (
-          <div className="add-row">
-            <span className="muted">Add to the pool:</span>
-            {outside.map((a) => (
-              <button key={a.name} onClick={() => run(() => api.addToPool(a.name))} disabled={act.busy}>
-                + {a.name}
-              </button>
-            ))}
-          </div>
+
+      <div className="stack">
+        {p.jobs && p.jobs.length > 0 && (
+          <Card title="Background work">
+            <ul className="steps">
+              {p.jobs.map((j) => (
+                <JobRow key={j.name + j.started} job={j} />
+              ))}
+            </ul>
+          </Card>
         )}
-      </section>
-      <section className="card">
-        <h2>Redundancy profiles</h2>
-        <p className="muted">Each volume chooses one. Profiles that need more accounts than the pool has become available as you add accounts.</p>
-        <table>
-          <thead>
-            <tr>
-              <th>Profile</th>
-              <th>Survives losing</th>
-              <th>Space used per GB</th>
-              <th>Room for data</th>
-            </tr>
-          </thead>
-          <tbody>
-            {(profiles.data ?? []).map((pr) => (
-              <tr key={pr.name} className={pr.available ? "" : "disabled"}>
-                <td>
-                  <strong>{pr.label}</strong> <small className="muted">({pr.name})</small>
-                  <br />
-                  <small className="muted">{pr.description}</small>
-                </td>
-                <td>
-                  {pr.survives} account{pr.survives === 1 ? "" : "s"}
-                </td>
-                <td>{pr.overhead.toFixed(1)} GB</td>
-                <td>{pr.available ? formatFree(pr.free_data) : `needs ${pr.needs} accounts`}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </section>
+
+        <Card
+          title="Accounts in the pool"
+          subtitle="Drain an account to move its data to the others before removing it."
+          footer={
+            outside.length > 0 && (
+              <div className="row" style={{ flexWrap: "wrap" }}>
+                <span className="muted small">Add to the pool:</span>
+                {outside.map((a) => (
+                  <Button key={a.name} size="sm" icon={Plus} aria-label={`Add ${a.name} to the pool`} onClick={() => run(() => api.addToPool(a.name), `${a.name} added to the pool`)} disabled={act.busy}>
+                    {a.name}
+                  </Button>
+                ))}
+              </div>
+            )
+          }
+        >
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Account</th>
+                  <th style={{ width: "30%" }}>Space</th>
+                  <th>Pool data</th>
+                  <th>State</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {(p.accounts ?? []).map((a) => (
+                  <tr key={a.name}>
+                    <td>
+                      <div className="row">
+                        <div className="tile-icon neutral" style={{ width: 30, height: 30, borderRadius: 8 }}>
+                          <ProviderIcon provider={a.provider} size={16} />
+                        </div>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600 }}>{a.name}</div>
+                          <div className="faint small truncate" style={{ maxWidth: 260 }}>
+                            {a.domain}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <CapacityMeter total={a.total} used={a.used} pool={a.stored} thin />
+                      <div className="faint small" style={{ marginTop: 4 }}>
+                        {a.total > 0 ? `${formatBytes(a.free)} free of ${formatBytes(a.total)}` : "No limit reported"}
+                      </div>
+                    </td>
+                    <td className="nowrap">
+                      {formatBytes(a.stored)}
+                      <div className="faint small">{a.shards.toLocaleString()} shards</div>
+                    </td>
+                    <td>
+                      {!a.healthy ? (
+                        <Badge tone="bad" dot>
+                          Unreachable
+                        </Badge>
+                      ) : a.draining ? (
+                        <Badge tone="warn" dot>
+                          {a.shards > 0 ? "Draining…" : "Drained"}
+                        </Badge>
+                      ) : (
+                        <Badge tone="ok" dot>
+                          Active
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="actions-cell">
+                      {!a.draining ? (
+                        <Button size="sm" icon={ArrowDownToLine} onClick={() => run(() => api.drain(a.name, true), `Draining ${a.name}`)} disabled={act.busy} title="Move this account's data to the others so it can be removed">
+                          Drain
+                        </Button>
+                      ) : (
+                        <div className="actions" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                          <Button size="sm" variant="ghost" icon={Undo2} onClick={() => run(() => api.drain(a.name, false), `Stopped draining ${a.name}`)} disabled={act.busy}>
+                            Stop draining
+                          </Button>
+                          <Button size="sm" icon={Trash2} disabled={a.shards > 0} onClick={() => setRemoving(a)}>
+                            Remove
+                          </Button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+
+        <Profiles profiles={profiles.data ?? []} />
+      </div>
+
       {removing && (
         <Confirm
           title={`Remove ${removing.name} from the pool?`}
@@ -203,6 +239,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
           onClose={() => setRemoving(null)}
           onConfirm={async () => {
             await api.removeFromPool(removing.name);
+            toast("ok", `${removing.name} removed from the pool`);
             reload();
           }}
         >
@@ -213,85 +250,207 @@ export function Pool({ onChange }: { onChange: () => void }) {
   );
 }
 
+export function HealthBanner({ pool }: { pool: PoolStatus }) {
+  const tone = healthToneOf(pool.health);
+  const Icon = tone === "ok" ? ShieldCheck : tone === "warn" ? Wrench : ShieldAlert;
+  return (
+    <div className="card banner">
+      <div className={`tile-icon ${tone}`}>
+        <Icon size={18} aria-hidden />
+      </div>
+      <div className="grow">
+        <div className="banner-title">
+          {tone === "ok"
+            ? "Every block has its full redundancy"
+            : tone === "warn"
+              ? `${pool.degraded_blocks.toLocaleString()} blocks are missing a copy; ${pool.repair_queue.toLocaleString()} queued for repair`
+              : "An account in the pool is unreachable or full"}
+        </div>
+        <div className="muted small">
+          {tone === "ok" ? "Losing an account now loses nothing your volumes' redundancy covers." : tone === "warn" ? "Repairs run in the background." : "Writes avoid it until it recovers; check the account."}
+        </div>
+      </div>
+      <Health health={pool.health} />
+    </div>
+  );
+}
+
+function jobLabel(name: string) {
+  const [kind, arg] = name.split(":", 2);
+  if (kind === "drain") return `Draining ${arg}`;
+  if (kind === "scrub") return arg === "deep" ? "Deep check" : "Check";
+  return name;
+}
+
+function JobRow({ job }: { job: Job }) {
+  return (
+    <li>
+      {job.running ? (
+        <LoaderCircle size={18} className="spin" style={{ color: "var(--accent)" }} aria-hidden />
+      ) : job.error ? (
+        <CircleX size={18} style={{ color: "var(--bad)" }} aria-hidden />
+      ) : (
+        <CircleCheck size={18} style={{ color: "var(--ok)" }} aria-hidden />
+      )}
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontWeight: 550 }}>{jobLabel(job.name)}</div>
+        <div className="muted small">{job.running ? `Started ${formatAgo(job.started)}` : job.error ? `failed: ${job.error}` : `Finished ${formatAgo(job.finished)}`}</div>
+      </div>
+    </li>
+  );
+}
+
+function Shields({ n, of }: { n: number; of: number }) {
+  return (
+    <span className="row" style={{ gap: 3 }} aria-hidden>
+      {Array.from({ length: Math.max(of, 1) }, (_, i) => (
+        <ShieldCheck key={i} size={15} style={{ color: i < n ? "var(--ok)" : "var(--border-strong)" }} />
+      ))}
+    </span>
+  );
+}
+
+function Profiles({ profiles }: { profiles: Profile[] }) {
+  return (
+    <Card title="Redundancy profiles" subtitle="Each volume chooses one. More become available as you add accounts.">
+      <div className="card-body grid-3">
+        {profiles.map((pr) => (
+          <div key={pr.name} className="card" style={{ padding: 14, boxShadow: "none", opacity: pr.available ? 1 : 0.6 }}>
+            <div className="spread">
+              <span style={{ fontWeight: 600 }}>{pr.label}</span>
+              {pr.available ? <Badge tone="ok">Available</Badge> : <Badge>Needs {pr.needs} accounts</Badge>}
+            </div>
+            <p className="muted small" style={{ margin: "6px 0 10px", minHeight: 38 }}>
+              {pr.description}
+            </p>
+            <div className="spread small">
+              <span className="row" style={{ gap: 6 }}>
+                <Shields n={pr.survives} of={2} />
+                <span className="muted">
+                  survives {pr.survives} loss{pr.survives === 1 ? "" : "es"}
+                </span>
+              </span>
+              <span className="muted">{pr.overhead.toFixed(1)}× space</span>
+            </div>
+            {pr.available && (
+              <div className="faint small" style={{ marginTop: 6 }}>
+                Room for {formatFree(pr.free_data).toLowerCase()}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </Card>
+  );
+}
+
 function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () => void }) {
   const [name, setName] = useState("home");
   const [chosen, setChosen] = useState<string[]>(() => accounts.map((a) => a.name));
   const [found, setFound] = useState<FoundPool[] | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
   const act = useAction();
+  const toast = useToast();
   const toggle = (n: string, on: boolean) => setChosen((c) => (on ? [...c, n] : c.filter((x) => x !== n)));
 
   if (accounts.length === 0) {
     return (
       <>
-        <PageHeader title="Storage pool" />
-        <Empty>
-          A pool is built from cloud accounts. <a href="#/accounts">Add your accounts</a> first.
+        <PageHeader title="Storage pool" subtitle="Combine your accounts into one pool. Volumes live on the pool." />
+        <Empty icon={Layers} title="Add your accounts first" action={<LinkButton href="#/accounts" variant="primary" icon={Plus}>Add your accounts</LinkButton>}>
+          A pool is built from cloud accounts. Register at least one, and three or more for parity.
         </Empty>
       </>
     );
   }
   const create = async (e: FormEvent) => {
     e.preventDefault();
-    if (await act.run(() => api.createPool(name.trim(), chosen))) onCreated();
+    if (
+      await act.run(async () => {
+        await api.createPool(name.trim(), chosen);
+        toast("ok", `Pool “${name.trim()}” created`);
+      })
+    )
+      onCreated();
   };
   const redundancy =
-    chosen.length >= 6 ? "up to double parity (survives two account losses)" : chosen.length >= 3 ? "mirroring or parity (survives one account loss, or two with a triple mirror)" : chosen.length === 2 ? "mirroring (survives one account loss)" : "no redundancy until you add more accounts";
+    chosen.length >= 6
+      ? "up to double parity (survives two account losses)"
+      : chosen.length >= 3
+        ? "mirroring or parity (survives one account loss, or two with a triple mirror)"
+        : chosen.length === 2
+          ? "mirroring (survives one account loss)"
+          : "no redundancy until you add more accounts";
 
   return (
     <>
       <PageHeader title="Storage pool" subtitle="Combine your accounts into one pool. Volumes live on the pool." />
       {report && (
-        <Notice kind="ok">
-          Imported pool “{report.name}”: {report.volumes} volumes, {report.shares} shares and {report.users} users restored.
-          <button onClick={onCreated}>Continue</button>
-        </Notice>
+        <Alert tone="ok" title={`Imported pool “${report.name}”.`} action={<Button size="sm" onClick={onCreated}>Continue</Button>}>
+          {report.volumes} volumes, {report.shares} shares and {report.users} users restored.
+        </Alert>
       )}
       <ErrorBanner error={act.error} />
-      <section className="card">
-        <h2>Create a new pool</h2>
-        <form onSubmit={create}>
-          <TextField label="Pool name" value={name} onChange={setName} required />
-          <fieldset>
-            <legend>Accounts</legend>
-            {accounts.map((a) => (
-              <Checkbox key={a.name} checked={chosen.includes(a.name)} onChange={(v) => toggle(a.name, v)} label={<strong>{a.name}</strong>} help={`${a.domain} · ${formatFree(a.free)} free`} />
-            ))}
-          </fieldset>
-          <p className="muted">
-            With {chosen.length} account{chosen.length === 1 ? "" : "s"} volumes can use {redundancy}.
-          </p>
-          <button className="primary" disabled={act.busy || chosen.length === 0}>
-            {act.busy ? "Creating…" : "Create pool"}
-          </button>
-        </form>
-      </section>
-      <section className="card">
-        <h2>Import an existing pool</h2>
-        <p className="muted">
-          Moving to a new machine? Register the pool's accounts here under the same names, then import it. Volumes, files, shares and share users come back from the pool's latest metadata snapshot. The machine needs the pool's recovery key.
-        </p>
-        <div className="actions">
-          <button onClick={() => act.run(async () => setFound(await api.scanPools(chosen)))} disabled={act.busy || chosen.length === 0}>
-            Look for pools in the selected accounts
-          </button>
-        </div>
-        {found && found.length === 0 && <p className="muted">No TritonDrive pool was found in those accounts.</p>}
-        {found?.map((f) => (
-          <div key={f.id} className="card row inset">
-            <div className="grow">
-              <strong>{f.name}</strong> <small className="muted">{f.id}</small>
-              <br />
-              <small className="muted">
-                Last snapshot {formatTime(f.last_snapshot)} · accounts {(f.accounts ?? []).join(", ")}
-              </small>
+      <div className="grid-2" style={{ alignItems: "start" }}>
+        <Card title="Create a new pool" subtitle="Choose the accounts. You can add more later.">
+          <form onSubmit={create} className="card-body">
+            <TextField label="Pool name" value={name} onChange={setName} required />
+            <fieldset>
+              <legend>Accounts</legend>
+              <div className="choices">
+                {accounts.map((a) => (
+                  <label key={a.name} className={`choice${chosen.includes(a.name) ? " selected" : ""}`}>
+                    <input type="checkbox" checked={chosen.includes(a.name)} onChange={(e) => toggle(a.name, e.target.checked)} />
+                    <span style={{ flex: 1, minWidth: 0 }}>
+                      <span className="choice-title">{a.name}</span>
+                      <small className="truncate">{a.domain}</small>
+                    </span>
+                    <span className="muted small nowrap" style={{ alignSelf: "center" }}>
+                      {formatFree(a.free)} free
+                    </span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            <Alert>
+              With {chosen.length} account{chosen.length === 1 ? "" : "s"} volumes can use {redundancy}.
+            </Alert>
+            <Button variant="primary" loading={act.busy} disabled={chosen.length === 0}>
+              Create pool
+            </Button>
+          </form>
+        </Card>
+        <Card title="Import an existing pool" subtitle="Moving to a new machine? Bring a pool back from its accounts.">
+          <div className="card-body stack" style={{ gap: 12 }}>
+            <p className="muted small">
+              Register the pool's accounts here under the same names, select them, and look for pools. Volumes, files, shares and share users come back from the pool's latest snapshot. This
+              machine needs the pool's recovery key.
+            </p>
+            <div>
+              <Button icon={Search} onClick={() => act.run(async () => setFound(await api.scanPools(chosen)))} disabled={act.busy || chosen.length === 0}>
+                Look for pools in the selected accounts
+              </Button>
             </div>
-            <button className="primary" disabled={act.busy} onClick={() => act.run(async () => setReport(await api.importPool(f.id, chosen)))}>
-              Import
-            </button>
+            {found && found.length === 0 && <p className="muted small">No TritonDrive pool was found in those accounts.</p>}
+            {found?.map((f) => (
+              <div key={f.id} className="card row" style={{ padding: 12, boxShadow: "none" }}>
+                <div className="tile-icon neutral">
+                  <Layers size={18} aria-hidden />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontWeight: 600 }}>{f.name}</div>
+                  <div className="faint small truncate">
+                    Snapshot {formatAgo(f.last_snapshot)} · {(f.accounts ?? []).join(", ")}
+                  </div>
+                </div>
+                <Button variant="primary" size="sm" loading={act.busy} onClick={() => act.run(async () => setReport(await api.importPool(f.id, chosen)))}>
+                  Import
+                </Button>
+              </div>
+            ))}
           </div>
-        ))}
-      </section>
+        </Card>
+      </div>
     </>
   );
 }

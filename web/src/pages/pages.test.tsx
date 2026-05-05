@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Account, Profile, Provider } from "../api";
 import { fakeServer, apiError } from "../test/fakeServer";
 import { Accounts } from "./Accounts";
 import { Pool } from "./Pool";
 import { Volumes } from "./Volumes";
-import { Files } from "./Files";
+import { Files, fileIcon } from "./Files";
 import { Shares } from "./Shares";
 import { Settings } from "./Settings";
 import { Dashboard } from "./Dashboard";
@@ -43,9 +43,15 @@ function profile(name: string, needs: number, available: boolean, survives = nee
   return { name, label: name[0].toUpperCase() + name.slice(1), description: `${name} profile`, needs, survives, overhead: needs > 1 ? 2 : 1, available, free_data: -1, blocks: 0, bytes: 0 };
 }
 
+/** pick opens a "…" menu and chooses an item. */
+async function pick(user: ReturnType<typeof userEvent.setup>, menu: string, item: string) {
+  await user.click(screen.getByRole("button", { name: menu }));
+  await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: item }));
+}
+
 describe("Accounts", () => {
   it("lists accounts with their space and adds a folder account", async () => {
-    let list = [account("disk1", { in_pool: true, stored: 5 * GB })];
+    let list = [account("disk1", { in_pool: true, stored: 5 * GB, quota: 50 * GB })];
     const calls = fakeServer({
       "GET /api/accounts": () => list,
       "GET /api/providers": [google, folder, s3],
@@ -57,29 +63,55 @@ describe("Accounts", () => {
       },
     });
     render(<Accounts query={new URLSearchParams("added=g1")} />);
-    expect(await screen.findByText("disk1")).toBeInTheDocument();
-    expect(screen.getByText("In pool")).toBeInTheDocument();
-    expect(screen.getByText(/40.0 GB of 100 GB/)).toBeInTheDocument();
-    expect(screen.getByText(/Pool data here: 5.00 GB/)).toBeInTheDocument();
+    const card = await screen.findByRole("article", { name: "disk1" });
+    expect(within(card).getByText("In pool")).toBeInTheDocument();
+    expect(within(card).getByText("60.0 GB")).toBeInTheDocument();
+    expect(within(card).getByText("40.0 GB of 100 GB used")).toBeInTheDocument();
+    expect(within(card).getByText("5.00 GB")).toBeInTheDocument(); // pool data
+    expect(within(card).getByText("50.0 GB")).toBeInTheDocument(); // storage limit
+    expect(within(card).getByRole("meter")).toHaveAccessibleName("40.0 GB of 100 GB used");
     expect(screen.getByText(/Account “g1” was added/)).toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Add account" }));
     await user.click(screen.getByRole("button", { name: /Local or mounted folder/ }));
-    await user.type(screen.getByLabelText(/Account name/), "disk2");
-    await user.type(screen.getByLabelText(/Folder path/), "/mnt/disk2");
-    await user.click(screen.getByRole("button", { name: "Test connection" }));
-    expect(await screen.findByText(/Connected\. 1.00 GB free of 2.00 GB/)).toBeInTheDocument();
-    expect(screen.getByText(/already holds a TritonDrive pool/)).toBeInTheDocument();
-    await user.type(screen.getByLabelText(/Most the pool may store here/), "lots");
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add account" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("as a size");
-    await user.clear(screen.getByLabelText(/Most the pool may store here/));
-    await user.type(screen.getByLabelText(/Most the pool may store here/), "1 GB");
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add account" }));
-    await screen.findByText("disk2");
+    const dialog = screen.getByRole("dialog", { name: "Add Local or mounted folder" });
+    await user.type(within(dialog).getByLabelText(/Account name/), "disk2");
+    await user.type(within(dialog).getByLabelText(/Folder path/), "/mnt/disk2");
+    await user.click(within(dialog).getByRole("button", { name: "Test connection" }));
+    expect(await within(dialog).findByText(/1.00 GB free of 2.00 GB/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/already holds a TritonDrive pool/)).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/Most the pool may store here/), "lots");
+    await user.click(within(dialog).getByRole("button", { name: "Add account" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("as a size");
+    await user.clear(within(dialog).getByLabelText(/Most the pool may store here/));
+    await user.type(within(dialog).getByLabelText(/Most the pool may store here/), "1 GB");
+    await user.click(within(dialog).getByRole("button", { name: "Add account" }));
+    expect(await screen.findByRole("article", { name: "disk2" })).toHaveTextContent("Not in pool");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(calls.find((c) => c.method === "POST" && c.path === "/api/accounts")?.body).toEqual({
       name: "disk2", provider: "folder", settings: { path: "/mnt/disk2" }, quota: GB,
+    });
+  });
+
+  it("fills secret and switch settings, and goes back to the provider list", async () => {
+    const calls = fakeServer({ "GET /api/accounts": [], "GET /api/providers": [folder, s3], "POST /api/accounts/test": apiError(502, "bucket not found", "unavailable") });
+    render(<Accounts query={new URLSearchParams()} />);
+    expect(await screen.findByText("Add your first cloud account")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getAllByRole("button", { name: "Add account" })[0]);
+    await user.click(screen.getByRole("button", { name: /S3-compatible storage/ }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("button", { name: /S3-compatible storage/ }));
+    await user.type(screen.getByLabelText(/Endpoint/), "s3.example.com");
+    const secret = screen.getByLabelText(/Secret access key/);
+    expect(secret).toHaveAttribute("type", "password");
+    await user.type(secret, "s3cr3t");
+    await user.click(screen.getByRole("checkbox", { name: /Path-style requests/ }));
+    await user.click(screen.getByRole("button", { name: "Test connection" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("bucket not found");
+    expect(calls.find((c) => c.path === "/api/accounts/test")?.body).toEqual({
+      provider: "s3", settings: { endpoint: "s3.example.com", secret_key: "s3cr3t", path_style: "true" },
     });
   });
 
@@ -90,16 +122,16 @@ describe("Accounts", () => {
     render(<Accounts query={new URLSearchParams("error=Google+said+no")} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Google said no");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await user.click(screen.getAllByRole("button", { name: "Add account" })[0]);
     await user.click(screen.getByRole("button", { name: /Google Drive/ }));
     await user.type(screen.getByLabelText(/Account name/), "gdrive-alex");
     await user.click(screen.getByRole("button", { name: "Sign in with Google" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o?x"));
   });
 
-  it("refreshes, limits and removes accounts", async () => {
+  it("refreshes, limits and removes accounts from the actions menu", async () => {
     const calls = fakeServer({
-      "GET /api/accounts": [account("disk1", { error: "unreachable", checked: "2026-11-26T10:00:00Z" })],
+      "GET /api/accounts": [account("disk1", { error: "unreachable", checked: "2026-11-26T10:00:00Z", total: 0, free: -1 })],
       "GET /api/providers": [folder],
       "POST /api/accounts/disk1/refresh": account("disk1", { used: 50 * GB }),
       "PATCH /api/accounts/disk1": undefined,
@@ -107,22 +139,34 @@ describe("Accounts", () => {
     });
     render(<Accounts query={new URLSearchParams()} />);
     expect(await screen.findByText(/Last check failed: unreachable/)).toBeInTheDocument();
+    expect(screen.getByText("No limit")).toBeInTheDocument(); // the provider reports no capacity
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByText(/50.0 GB of 100 GB/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Limit" }));
+    await pick(user, "Actions for disk1", "Refresh");
+    expect(await screen.findByText("50.0 GB of 100 GB used")).toBeInTheDocument();
+    expect(screen.queryByText(/Last check failed/)).not.toBeInTheDocument();
+    await pick(user, "Actions for disk1", "Set storage limit");
     await user.type(screen.getByLabelText(/Most the pool may store here/), "10 GB");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
     expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 10 * GB });
-    await user.click(screen.getByRole("button", { name: "Remove" }));
-    await user.click(screen.getByRole("button", { name: "Remove account" }));
+    await pick(user, "Actions for disk1", "Remove account");
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove account" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
+  });
+
+  it("offers no removal for pool members", async () => {
+    fakeServer({ "GET /api/accounts": [account("disk1", { in_pool: true, draining: true }), account("disk2", { in_pool: true, healthy: false })], "GET /api/providers": [folder] });
+    render(<Accounts query={new URLSearchParams()} />);
+    expect(await screen.findByText("Draining")).toBeInTheDocument();
+    expect(screen.getByText("Unreachable")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for disk1" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Remove account" })).not.toBeInTheDocument();
   });
 });
 
 describe("Pool", () => {
-  it("creates a pool from chosen accounts", async () => {
+  it("creates a pool from chosen accounts and finds existing pools", async () => {
     let exists = false;
     const calls = fakeServer({
       "GET /api/pool": () => (exists ? { exists: true, name: "home", id: "p1", health: "healthy", accounts: [], blocks: 0, logical_bytes: 0, stored_bytes: 0, degraded_blocks: 0, repair_queue: 0 } : { exists: false }),
@@ -133,6 +177,7 @@ describe("Pool", () => {
         return {};
       },
       "POST /api/pool/scan": [{ id: "old", name: "family", created: "", updated: "", accounts: ["a", "b"] }],
+      "POST /api/pool/import": { name: "family", id: "old", volumes: 2, shares: 1, users: 3, orphans_deleted: 0 },
     });
     const onChange = vi.fn();
     render(<Pool onChange={onChange} />);
@@ -143,78 +188,97 @@ describe("Pool", () => {
     expect(screen.getByText(/With 2 accounts volumes can use mirroring/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Look for pools/ }));
     expect(await screen.findByText("family")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Import" }));
+    expect(await screen.findByText(/2 volumes, 1 shares and 3 users restored/)).toBeInTheDocument();
+    expect(calls.find((c) => c.path === "/api/pool/import")?.body).toEqual({ pool_id: "old", accounts: ["a", "b"] });
     await user.click(screen.getByRole("button", { name: "Create pool" }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     expect(calls.find((c) => c.path === "/api/pool" && c.method === "POST")?.body).toEqual({ name: "home", accounts: ["a", "b"] });
   });
 
-  it("shows a running pool and drains accounts", async () => {
+  it("shows a running pool, its work and profiles, and manages accounts", async () => {
     const calls = fakeServer({
       "GET /api/pool": {
         exists: true, name: "home", id: "p1", health: "degraded", created: "2026-11-26T10:00:00Z",
         accounts: [account("a", { in_pool: true, shards: 3, stored: GB }), account("b", { in_pool: true, draining: true, shards: 0 })],
         blocks: 3, logical_bytes: GB, stored_bytes: 2 * GB, degraded_blocks: 2, repair_queue: 2,
-        jobs: [{ name: "scrub:deep", running: false, started: "2026-11-26T10:00:00Z", finished: "2026-11-26T10:01:00Z", error: "boom" }],
+        jobs: [
+          { name: "scrub:deep", running: false, started: "2026-11-26T10:00:00Z", finished: "2026-11-26T10:01:00Z", error: "boom" },
+          { name: "drain:b", running: true, started: "2026-11-26T10:00:00Z" },
+        ],
       },
       "GET /api/accounts": [account("a", { in_pool: true }), account("b", { in_pool: true, draining: true }), account("c")],
       "GET /api/profiles": [profile("single", 1, true), profile("parity", 3, false)],
       "POST /api/pool/accounts/a/drain": undefined,
       "POST /api/pool/accounts": undefined,
       "POST /api/pool/snapshot": undefined,
+      "POST /api/pool/scrub": undefined,
       "DELETE /api/pool/accounts/b": undefined,
     });
     render(<Pool onChange={() => {}} />);
-    expect(await screen.findByText(/Storage pool “home”/)).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Storage pool" })).toBeInTheDocument();
+    expect(screen.getByText(/“home”/)).toBeInTheDocument();
     expect(screen.getByText("Repairing")).toBeInTheDocument();
-    expect(screen.getByText(/2 blocks missing a copy/)).toBeInTheDocument();
+    expect(screen.getByText(/2 blocks are missing a copy; 2 queued for repair/)).toBeInTheDocument();
+    expect(screen.getByText("2.00× the data")).toBeInTheDocument();
     expect(screen.getByText(/failed: boom/)).toBeInTheDocument();
-    expect(screen.getByText("needs 3 accounts")).toBeInTheDocument();
+    expect(screen.getByText("Draining b")).toBeInTheDocument();
+    expect(screen.getByText("Needs 3 accounts")).toBeInTheDocument();
+    expect(screen.getByText("Drained")).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Drain" }));
-    await user.click(screen.getByRole("button", { name: "+ c" }));
+    await user.click(screen.getByRole("button", { name: "Add c to the pool" }));
     await user.click(screen.getByRole("button", { name: "Snapshot now" }));
+    await user.click(screen.getByRole("button", { name: "Check" }));
+    await pick(user, "More pool actions", "Deep check (reads everything)");
     await user.click(screen.getByRole("button", { name: "Remove" }));
     await user.click(screen.getByRole("button", { name: "Remove from pool" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
     expect(calls.find((c) => c.path === "/api/pool/accounts" && c.method === "POST")?.body).toEqual({ account: "c" });
     expect(calls.find((c) => c.path === "/api/pool/accounts/a/drain")?.body).toEqual({ draining: true });
+    expect(calls.filter((c) => c.path === "/api/pool/scrub").map((c) => c.body)).toEqual([{ deep: false }, { deep: true }]);
   });
 
   it("points to accounts when there are none", async () => {
     fakeServer({ "GET /api/pool": { exists: false }, "GET /api/accounts": [], "GET /api/profiles": [] });
     render(<Pool onChange={() => {}} />);
-    expect(await screen.findByText(/Add your accounts/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: /Add your accounts/ })).toHaveAttribute("href", "#/accounts");
   });
 });
 
 describe("Volumes", () => {
-  it("creates a volume with an available profile", async () => {
+  it("creates a volume with an available profile and deletes one", async () => {
     let vols = [{ name: "media", profile: "mirror", quota: 10 * GB, used: GB, free: 9 * GB, created: "" }];
     const calls = fakeServer({
       "GET /api/volumes": () => vols,
       "GET /api/profiles": [profile("single", 1, true), profile("mirror", 2, true), profile("parity", 3, false)],
       "GET /api/pool": { exists: true },
       "POST /api/volumes": (b: unknown) => {
-        vols = [...vols, { ...(b as typeof vols[0]), used: 0, free: -1, created: "" }];
+        vols = [...vols, { ...(b as (typeof vols)[0]), used: 0, free: -1, created: "" }];
         return vols[1];
       },
       "DELETE /api/volumes/media": undefined,
     });
     render(<Volumes />);
-    expect(await screen.findByText("media")).toBeInTheDocument();
-    expect(screen.getByText(/1.00 GB of 10.0 GB/)).toBeInTheDocument();
+    const card = await screen.findByRole("article", { name: "media" });
+    expect(within(card).getByText("1.00 GB")).toBeInTheDocument();
+    expect(within(card).getByText("of 10.0 GB limit")).toBeInTheDocument();
+    expect(within(card).getByText(/Survives 1 account loss/)).toBeInTheDocument();
+    expect(within(card).getByRole("link", { name: "Browse" })).toHaveAttribute("href", "#/files/media");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Create volume" }));
-    const dialog = screen.getByRole("dialog");
+    const dialog = screen.getByRole("dialog", { name: "Create a volume" });
     expect(within(dialog).getByRole("radio", { name: /Parity/ })).toBeDisabled();
     expect(within(dialog).getByRole("radio", { name: /Mirror/ })).toBeChecked();
-    await user.type(within(dialog).getByLabelText(/Name/), "photos");
+    await user.click(within(dialog).getByRole("radio", { name: /Single/ }));
+    await user.click(within(dialog).getByRole("radio", { name: /Mirror/ }));
+    await user.type(within(dialog).getByLabelText(/^Name/), "photos");
     await user.type(within(dialog).getByLabelText(/Size limit/), "1 TB");
     await user.click(within(dialog).getByRole("button", { name: "Create volume" }));
-    await screen.findByText("photos");
+    await screen.findByRole("article", { name: "photos" });
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "photos", profile: "mirror", quota: 1024 ** 4 });
 
-    await user.click(screen.getAllByRole("button", { name: "Delete" })[0]);
+    await pick(user, "Actions for media", "Delete volume");
     await user.click(screen.getByRole("button", { name: /Delete volume and all its files/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Type the volume's name");
     await user.type(screen.getByLabelText(/Type the volume's name/), "media");
@@ -222,33 +286,69 @@ describe("Volumes", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 
+  it("sets a size limit", async () => {
+    const calls = fakeServer({
+      "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: GB, free: -1, created: "" }],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "GET /api/pool": { exists: true },
+      "PATCH /api/volumes/media": undefined,
+    });
+    render(<Volumes />);
+    await screen.findByText("no size limit");
+    const user = userEvent.setup();
+    await pick(user, "Actions for media", "Set size limit");
+    await user.type(screen.getByLabelText("Size limit"), "big");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Enter a size");
+    await user.clear(screen.getByLabelText("Size limit"));
+    await user.type(screen.getByLabelText("Size limit"), "2 GB");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 2 * GB }));
+  });
+
   it("asks for a pool first", async () => {
     fakeServer({ "GET /api/volumes": [], "GET /api/profiles": [], "GET /api/pool": { exists: false } });
     render(<Volumes />);
-    expect(await screen.findByText(/Create the pool/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Create the pool" })).toHaveAttribute("href", "#/pool");
     expect(screen.getByRole("button", { name: "Create volume" })).toBeDisabled();
   });
 });
 
 describe("Files", () => {
-  it("lists, creates folders, renames and deletes", async () => {
+  const listing = [
+    { name: "films", size: 0, dir: true, mode: "drwxr-xr-x", modified: "2026-11-20T10:00:00Z" },
+    { name: "b.txt", size: 10, dir: false, mode: "-rw-r--r--", modified: "2026-11-25T10:00:00Z" },
+    { name: "a.txt", size: 2048, dir: false, mode: "-rw-r--r--", modified: "2026-11-26T10:00:00Z" },
+  ];
+
+  it("lists, sorts, creates folders, renames and deletes", async () => {
     const calls = fakeServer({
-      "GET /api/files/media": [
-        { name: "films", size: 0, dir: true, mode: "drwxr-xr-x", modified: "" },
-        { name: "a.txt", size: 2048, dir: false, mode: "-rw-r--r--", modified: "2026-11-26T10:00:00Z" },
-      ],
+      "GET /api/files/media": listing,
       "POST /api/files/media/mkdir": undefined,
-      "POST /api/files/media/move": () => apiError(409, "something named \"b.txt\" already exists", "conflict"),
+      "POST /api/files/media/move": () => apiError(409, 'something named "b.txt" already exists', "conflict"),
       "DELETE /api/files/media": undefined,
     });
     render(<Files volume="media" path="/docs" />);
-    expect(await screen.findByText(/a\.txt/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "a.txt" })).toHaveAttribute("href", "/api/files/media/content?path=%2Fdocs%2Fa.txt");
     expect(screen.getByText("2.00 KB")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /a\.txt/ })).toHaveAttribute("href", "/api/files/media/content?path=%2Fdocs%2Fa.txt");
-    expect(screen.getByRole("link", { name: /films/ })).toHaveAttribute("href", "#/files/media?path=%2Fdocs%2Ffilms");
-    expect(screen.getByRole("link", { name: /Up/ })).toHaveAttribute("href", "#/files/media?path=%2F");
+    expect(screen.getByRole("link", { name: "films" })).toHaveAttribute("href", "#/files/media?path=%2Fdocs%2Ffilms");
+    const crumbs = screen.getByRole("navigation", { name: "Breadcrumb" });
+    expect(within(crumbs).getByRole("link", { name: "media" })).toHaveAttribute("href", "#/files/media?path=%2F");
+    expect(within(crumbs).getByRole("link", { name: "docs" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("heading", { level: 1, name: "docs" })).toBeInTheDocument();
 
+    // Folders first, then by name; sorting by size and reversing.
+    const names = () => screen.getAllByRole("row").slice(1).map((r) => r.querySelector("a")?.textContent);
+    expect(names()).toEqual(["films", "a.txt", "b.txt"]);
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Size" }));
+    expect(names()).toEqual(["films", "b.txt", "a.txt"]);
+    await user.click(screen.getByRole("button", { name: "Size" }));
+    expect(names()).toEqual(["films", "a.txt", "b.txt"]);
+    expect(screen.getByRole("columnheader", { name: /Size/ })).toHaveAttribute("aria-sort", "descending");
+    await user.click(screen.getByRole("button", { name: "Modified" }));
+    expect(names()).toEqual(["films", "b.txt", "a.txt"]);
+
     await user.click(screen.getByRole("button", { name: "New folder" }));
     await user.type(screen.getByLabelText(/Folder name/), "a/b");
     await user.click(screen.getByRole("button", { name: "Save" }));
@@ -258,20 +358,34 @@ describe("Files", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.find((c) => c.path.endsWith("/mkdir"))?.body).toEqual({ path: "/docs/new" }));
 
-    await user.click(screen.getAllByRole("button", { name: "Rename" })[1]);
+    await pick(user, "Actions for a.txt", "Rename");
     await user.clear(screen.getByLabelText(/New name/));
     await user.type(screen.getByLabelText(/New name/), "b.txt");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
-    await user.click(screen.getAllByRole("button", { name: "Delete" })[0]);
+    await user.click(screen.getByRole("button", { name: "Actions for films" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Download" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(screen.getByText(/everything in it will be deleted/)).toBeInTheDocument();
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.path.includes("films"))).toBe(true));
   });
 
-  it("uploads files", async () => {
+  it("downloads from the menu", async () => {
+    fakeServer({ "GET /api/files/media": listing });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    render(<Files volume="media" path="/" />);
+    await screen.findByRole("link", { name: "a.txt" });
+    expect(screen.getByRole("heading", { level: 1, name: "media" })).toBeInTheDocument();
+    const user = userEvent.setup();
+    await pick(user, "Actions for a.txt", "Download");
+    expect(click).toHaveBeenCalled();
+    expect((click.mock.contexts[0] as HTMLAnchorElement).getAttribute("href")).toBe("/api/files/media/content?path=%2Fa.txt");
+  });
+
+  it("uploads picked and dropped files", async () => {
     const sent: { url: string; body: unknown }[] = [];
     class FakeXHR {
       upload = { onprogress: null as ((e: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
@@ -292,13 +406,29 @@ describe("Files", () => {
     }
     vi.stubGlobal("XMLHttpRequest", FakeXHR);
     fakeServer({ "GET /api/files/media": [] });
-    render(<Files volume="media" path="/" />);
+    const { container } = render(<Files volume="media" path="/" />);
     expect(await screen.findByText("This folder is empty.")).toBeInTheDocument();
     const user = userEvent.setup();
     await user.upload(screen.getByTestId("upload"), new File(["abc"], "up.bin"));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].url).toBe("/api/files/media/content?path=%2Fup.bin");
+
+    const zone = container.querySelector(".dropzone")!;
+    const dropped = new File(["xyz"], "dropped.txt");
+    const dataTransfer = { files: [dropped], types: ["Files"] };
+    fireEvent.dragOver(zone, { dataTransfer });
+    await waitFor(() => expect(zone).toHaveClass("over"));
+    fireEvent.drop(zone, { dataTransfer });
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1].url).toBe("/api/files/media/content?path=%2Fdropped.txt");
+    expect(zone).not.toHaveClass("over");
     vi.unstubAllGlobals();
+  });
+
+  it("picks an icon by file type", () => {
+    expect(fileIcon("a.JPG")).not.toBe(fileIcon("a.mp4"));
+    expect(fileIcon("archive.tar.gz")).toBe(fileIcon("x.zip"));
+    expect(fileIcon("unknown.xyz")).toBe(fileIcon("noext"));
   });
 });
 
@@ -315,24 +445,50 @@ describe("Shares", () => {
       },
     });
     render(<Shares sftpPort={2222} />);
-    expect(await screen.findByText("alice")).toBeInTheDocument();
+    expect(await screen.findByText("Share your first folder")).toBeInTheDocument();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Create share" }));
-    await user.type(screen.getByLabelText(/Share name/), "films");
-    await user.clear(screen.getByLabelText(/Folder/));
-    await user.type(screen.getByLabelText(/Folder/), "/films");
-    await user.selectOptions(screen.getByLabelText("Access for alice"), "rw");
-    await user.selectOptions(screen.getByLabelText("Access for admin"), "ro");
-    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Create share" }));
-    expect(await screen.findByText(/alice · read & write/)).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Create share" })[0]);
+    const dialog = screen.getByRole("dialog", { name: "Create a share" });
+    await user.type(within(dialog).getByLabelText(/Share name/), "films");
+    await user.clear(within(dialog).getByLabelText(/Folder/));
+    await user.type(within(dialog).getByLabelText(/Folder/), "/films");
+    await user.selectOptions(within(dialog).getByLabelText("Access for alice"), "rw");
+    await user.selectOptions(within(dialog).getByLabelText("Access for admin"), "ro");
+    await user.click(within(dialog).getByRole("button", { name: "Create share" }));
+    const card = await screen.findByRole("article", { name: "films" });
+    expect(within(card).getByText(/alice · read & write/)).toBeInTheDocument();
+    expect(within(card).getByText(`${window.location.origin}/dav/films/`)).toBeInTheDocument();
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       name: "films", volume: "media", path: "/films",
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
     });
-    await user.click(screen.getByRole("button", { name: "How to connect" }));
-    const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getAllByText(`${window.location.origin}/dav/films/`).length).toBeGreaterThan(0);
-    expect(within(dialog).getByText(`sftp://${window.location.hostname}:2222/films`)).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "How to connect" }));
+    const connect = screen.getByRole("dialog", { name: "Connect to films" });
+    expect(within(connect).getByText(`${window.location.origin}/dav/films/`)).toBeInTheDocument();
+    expect(within(connect).getByText(`sftp://${window.location.hostname}:2222/films`)).toBeInTheDocument();
+  });
+
+  it("edits and deletes a share", async () => {
+    const share = { name: "films", volume: "media", path: "/films", access: [{ user: "alice", writable: false }], created: "", webdav: "/dav/films/" };
+    const calls = fakeServer({
+      "GET /api/shares": [share],
+      "GET /api/users": [{ name: "alice", admin: false, created: "" }],
+      "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
+      "PUT /api/shares/films": (b: unknown) => ({ ...share, ...(b as object) }),
+      "DELETE /api/shares/films": undefined,
+    });
+    render(<Shares sftpPort={0} />);
+    await screen.findByRole("article", { name: "films" });
+    expect(screen.getByText("WebDAV only")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await pick(user, "Actions for films", "Edit share");
+    expect(screen.queryByLabelText(/Share name/)).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Access for alice"), "none");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [] }));
+    await pick(user, "Actions for films", "Delete share");
+    await user.click(screen.getByRole("button", { name: "Delete share" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
   });
 
   it("manages users", async () => {
@@ -342,24 +498,33 @@ describe("Shares", () => {
       "GET /api/volumes": [],
       "POST /api/users": (b: unknown) => ({ ...(b as object), created: "" }),
       "PATCH /api/users/admin": undefined,
+      "DELETE /api/users/admin": () => apiError(409, "admin is the last administrator", "conflict"),
     });
     render(<Shares sftpPort={0} />);
-    expect(await screen.findByText(/Create a volume/)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Create a volume" })).toHaveAttribute("href", "#/volumes");
+    expect(screen.getByText("Administrator")).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Add user" }));
     await user.type(screen.getByLabelText(/User name/), "Bob");
     await user.type(screen.getByLabelText(/Password/), "password1");
+    await user.click(screen.getByRole("checkbox", { name: /Administrator/ }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "bob", password: "password1", admin: false }));
-    await user.click(screen.getByRole("button", { name: "Set password" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "bob", password: "password1", admin: true }));
+    await pick(user, "Actions for admin", "Set password");
     await user.type(screen.getByLabelText(/Password/), "password2");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText(/Password changed/)).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await pick(user, "Actions for admin", "Make share user");
+    await waitFor(() => expect(calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toEqual([{ password: "password2" }, { admin: false }]));
+    await pick(user, "Actions for admin", "Delete user");
+    await user.click(screen.getByRole("button", { name: "Delete user" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("last administrator");
   });
 });
 
 describe("Settings and Dashboard", () => {
-  it("saves the Google client and downloads the recovery key", async () => {
+  it("switches theme, saves the Google client and downloads the recovery key", async () => {
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "old-id", configured: true, redirect_url: "https://nas/api/oauth/google/callback" },
       "PUT /api/settings/google": undefined,
@@ -368,10 +533,14 @@ describe("Settings and Dashboard", () => {
     URL.createObjectURL = vi.fn(() => "blob:key");
     URL.revokeObjectURL = vi.fn();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-    render(<Settings user={{ name: "admin", admin: true, created: "" }} onSignOut={() => {}} />);
+    const setTheme = vi.fn();
+    render(<Settings user={{ name: "admin", admin: true, created: "" }} onSignOut={() => {}} theme="system" setTheme={setTheme} />);
     expect(await screen.findByText("https://nas/api/oauth/google/callback")).toBeInTheDocument();
     expect(screen.getByText(/A client is configured \(old-id\)/)).toBeInTheDocument();
     const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: "System" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Dark" }));
+    expect(setTheme).toHaveBeenCalledWith("dark");
     await user.type(screen.getByLabelText(/Client ID/), "id");
     await user.type(screen.getByLabelText(/Client secret/), "secret");
     await user.click(screen.getByRole("button", { name: "Save Google client" }));
@@ -387,9 +556,20 @@ describe("Settings and Dashboard", () => {
     expect(URL.createObjectURL).toHaveBeenCalled();
   });
 
+  it("warns when there is no public URL, and signs out", async () => {
+    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "POST /api/logout": undefined });
+    const onSignOut = vi.fn();
+    render(<Settings user={{ name: "admin", admin: true, created: "" }} onSignOut={onSignOut} />);
+    expect(await screen.findByText(/Set the server's public URL/)).toBeInTheDocument();
+    expect(screen.queryByText("Appearance")).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(onSignOut).toHaveBeenCalled());
+    expect(calls.some((c) => c.path === "/api/logout")).toBe(true);
+  });
+
   it("summarises a working NAS", async () => {
     fakeServer({
-      "GET /api/accounts": [account("a", { in_pool: true })],
+      "GET /api/accounts": [account("a", { in_pool: true, stored: GB }), account("b", { in_pool: true, quota: 20 * GB, stored: 5 * GB }), account("c")],
       "GET /api/pool": { exists: true, name: "home", health: "healthy", degraded_blocks: 0, last_snapshot: "2026-11-26T10:00:00Z" },
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: GB, free: 9 * GB, created: "" }],
       "GET /api/shares": [{ name: "s" }],
@@ -397,7 +577,19 @@ describe("Settings and Dashboard", () => {
     render(<Dashboard />);
     expect(await screen.findByText("Healthy")).toBeInTheDocument();
     expect(screen.queryByText("Getting started")).not.toBeInTheDocument();
-    expect(screen.getByText("60.0 GB")).toBeInTheDocument();
+    expect(screen.getByText("75.0 GB")).toBeInTheDocument(); // 60 GB free in a, plus b's 15 GB left under its limit
+    expect(screen.getByText(/Pool “home” · 2 accounts · 1 volume/)).toBeInTheDocument();
+    expect(screen.getByText(/Last check never/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "media" })).toHaveAttribute("href", "#/files/media");
+    expect(screen.getByRole("link", { name: "Browse files" })).toHaveAttribute("href", "#/files/media");
+  });
+
+  it("guides a new NAS through setup", async () => {
+    fakeServer({ "GET /api/accounts": [account("a")], "GET /api/pool": { exists: false }, "GET /api/volumes": [], "GET /api/shares": [] });
+    render(<Dashboard />);
+    expect(await screen.findByText("Getting started")).toBeInTheDocument();
+    expect(screen.getByText("1 of 4 steps done")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create pool" })).toHaveAttribute("href", "#/pool");
+    expect(screen.getByLabelText("Done")).toBeInTheDocument();
   });
 });

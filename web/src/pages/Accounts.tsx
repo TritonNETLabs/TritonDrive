@@ -1,7 +1,34 @@
 import { type FormEvent, useState } from "react";
+import { ChevronRight, Cloud, Gauge, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, type Account, type Probe, type Provider } from "../api";
-import { Checkbox, Confirm, Empty, ErrorBanner, Modal, Notice, PageHeader, TextField, Usage, useAction, useLoad } from "../components";
-import { formatBytes, formatFree, formatTime, parseSize } from "../format";
+import {
+  Alert,
+  Badge,
+  Button,
+  CapacityMeter,
+  Checkbox,
+  Confirm,
+  Empty,
+  ErrorBanner,
+  Loading,
+  Menu,
+  Modal,
+  PageHeader,
+  ProviderIcon,
+  TextField,
+  providerIcon,
+  useAction,
+  useLoad,
+  useToast,
+} from "../components";
+import { formatAgo, formatBytes, formatFree, parseSize } from "../format";
+
+function stateBadge(a: Account) {
+  if (!a.in_pool) return <Badge>Not in pool</Badge>;
+  if (!a.healthy) return <Badge tone="bad" dot>Unreachable</Badge>;
+  if (a.draining) return <Badge tone="warn" dot>Draining</Badge>;
+  return <Badge tone="ok" dot>In pool</Badge>;
+}
 
 /** Accounts registers cloud storage accounts and shows their space. */
 export function Accounts({ query }: { query: URLSearchParams }) {
@@ -10,15 +37,26 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Account | null>(null);
-  const act = useAction();
+  const [refreshing, setRefreshing] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
   const added = query.get("added");
   const failed = query.get("error");
+  const label = (id: string) => providers.data?.find((p) => p.id === id)?.label ?? id;
 
-  const refresh = (a: Account) =>
-    act.run(async () => {
+  const refresh = async (a: Account) => {
+    setRefreshing(a.name);
+    setError(null);
+    try {
       const fresh = await api.refreshAccount(a.name);
       accounts.setData((list) => (list ?? []).map((x) => (x.name === a.name ? fresh : x)));
-    });
+      toast(fresh.error ? "bad" : "ok", fresh.error ? `${a.name} couldn't be reached` : `${a.name} refreshed`, fresh.error || undefined);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRefreshing(null);
+    }
+  };
 
   return (
     <>
@@ -26,51 +64,81 @@ export function Accounts({ query }: { query: URLSearchParams }) {
         title="Cloud accounts"
         subtitle="The storage your NAS is built from. Each account is a separate failure domain: redundancy spreads copies across them."
         actions={
-          <button className="primary" onClick={() => setAdding(true)}>
+          <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>
             Add account
-          </button>
+          </Button>
         }
       />
-      {added && <Notice kind="ok">Account “{added}” was added.</Notice>}
-      <ErrorBanner error={failed ?? accounts.error ?? act.error} />
+      {added && <Alert tone="ok">Account “{added}” was added.</Alert>}
+      <ErrorBanner error={failed ?? accounts.error ?? error} />
+      {!accounts.data && !accounts.error && <Loading rows={2} />}
       {accounts.data && accounts.data.length === 0 && (
-        <Empty>
-          No accounts yet. Add Google Drive accounts, S3-compatible buckets or local folders, then create a storage pool from them.
+        <Empty
+          icon={Cloud}
+          title="Add your first cloud account"
+          action={
+            <Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>
+              Add account
+            </Button>
+          }
+        >
+          Google Drive accounts, S3-compatible buckets, or local folders. Then combine them into a storage pool.
         </Empty>
       )}
       {accounts.data && accounts.data.length > 0 && (
-        <div className="list">
+        <div className="grid-auto">
           {accounts.data.map((a) => (
-            <div key={a.name} className="card row">
-              <div className="grow">
-                <div className="title">
-                  <strong>{a.name}</strong>
-                  <span className="pill neutral">{providers.data?.find((p) => p.id === a.provider)?.label ?? a.provider}</span>
-                  {a.in_pool && <span className={`pill ${a.draining ? "degraded" : "healthy"}`}>{a.draining ? "Draining" : "In pool"}</span>}
-                  {a.in_pool && !a.healthy && <span className="pill attention">Unreachable</span>}
+            <article key={a.name} className="card item-card" aria-label={a.name}>
+              <div className="item-head">
+                <div className="tile-icon neutral">
+                  <ProviderIcon provider={a.provider} />
                 </div>
-                <small className="muted">{a.domain}</small>
-                <Usage used={a.used} total={a.total} />
-                <div className="facts">
-                  <span>Free: {formatFree(a.free)}</span>
-                  {a.quota > 0 && <span>Pool limit: {formatBytes(a.quota)}</span>}
-                  {a.in_pool && <span>Pool data here: {formatBytes(a.stored)}</span>}
-                  <span>Checked: {formatTime(a.checked)}</span>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="item-title truncate">{a.name}</div>
+                  <div className="faint small truncate" title={a.domain}>
+                    {label(a.provider)} · {a.domain}
+                  </div>
                 </div>
-                {a.error && <small className="error-text">Last check failed: {a.error}</small>}
+                {stateBadge(a)}
+                <Menu
+                  label={`Actions for ${a.name}`}
+                  items={[
+                    { label: "Refresh", icon: RefreshCw, onSelect: () => refresh(a) },
+                    { label: "Set storage limit", icon: Gauge, onSelect: () => setEditing(a) },
+                    !a.in_pool && { label: "Remove account", icon: Trash2, danger: true, onSelect: () => setDeleting(a) },
+                  ]}
+                />
               </div>
-              <div className="actions">
-                <button onClick={() => refresh(a)} disabled={act.busy}>
-                  Refresh
-                </button>
-                <button onClick={() => setEditing(a)}>Limit</button>
-                {!a.in_pool && (
-                  <button className="danger" onClick={() => setDeleting(a)}>
-                    Remove
-                  </button>
-                )}
+              <div>
+                <div className="spread" style={{ marginBottom: 8, alignItems: "baseline" }}>
+                  <span>
+                    <span style={{ fontSize: 20, fontWeight: 650, letterSpacing: "-0.02em" }}>{a.free >= 0 ? formatBytes(a.free) : "No limit"}</span>
+                    <span className="muted small"> {a.free >= 0 ? "free" : "reported"}</span>
+                  </span>
+                  <span className="muted small">{a.total > 0 ? `${formatBytes(a.used)} of ${formatBytes(a.total)} used` : `${formatBytes(a.used)} used`}</span>
+                </div>
+                <CapacityMeter total={a.total} used={a.used} pool={a.in_pool ? a.stored : 0} />
               </div>
-            </div>
+              <div className="facts">
+                <div>
+                  <div className="fact-label">Pool data</div>
+                  <div className="fact-value">{a.in_pool ? formatBytes(a.stored) : "—"}</div>
+                </div>
+                <div>
+                  <div className="fact-label">Storage limit</div>
+                  <div className="fact-value">{a.quota > 0 ? formatBytes(a.quota) : "None"}</div>
+                </div>
+                <div>
+                  <div className="fact-label">Last checked</div>
+                  <div className="fact-value">{refreshing === a.name ? "Checking…" : formatAgo(a.checked)}</div>
+                </div>
+              </div>
+              {a.error && (
+                <Alert tone="bad">
+                  Last check failed: {a.error}
+                </Alert>
+              )}
+            </article>
           ))}
         </div>
       )}
@@ -78,8 +146,9 @@ export function Accounts({ query }: { query: URLSearchParams }) {
         <AddAccount
           providers={providers.data}
           onClose={() => setAdding(false)}
-          onAdded={() => {
+          onAdded={(name) => {
             setAdding(false);
+            toast("ok", `Account “${name}” added`);
             accounts.reload();
           }}
         />
@@ -92,6 +161,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
             await api.deleteAccount(deleting.name);
+            toast("ok", `${deleting.name} removed`);
             accounts.reload();
           }}
         >
@@ -105,6 +175,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
 function QuotaDialog({ account, onClose, onSaved }: { account: Account; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState(account.quota > 0 ? formatBytes(account.quota) : "");
   const act = useAction();
+  const toast = useToast();
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const quota = parseSize(text);
@@ -112,25 +183,30 @@ function QuotaDialog({ account, onClose, onSaved }: { account: Account; onClose:
       act.setError("Enter a size such as 500 GB, or leave it empty for no limit.");
       return;
     }
-    if (await act.run(() => api.setAccountQuota(account.name, quota))) {
+    if (
+      await act.run(async () => {
+        await api.setAccountQuota(account.name, quota);
+        toast("ok", quota > 0 ? `Limit set to ${formatBytes(quota)}` : "Limit removed");
+      })
+    ) {
       onSaved();
       onClose();
     }
   };
   return (
-    <Modal title={`Limit for ${account.name}`} onClose={onClose}>
+    <Modal title={`Storage limit for ${account.name}`} description="The most the pool may store in this account." icon={Gauge} onClose={onClose}>
       <form onSubmit={save}>
         <div className="modal-body">
-          <TextField label="Most the pool may store here" value={text} onChange={setText} placeholder="No limit" help="For example 500 GB. Leave empty to use all the free space." />
+          <TextField label="Most the pool may store here" value={text} onChange={setText} placeholder="No limit" help="For example 500 GB. Leave it empty to use all the free space." autoFocus />
+          <ErrorBanner error={act.error} />
         </div>
-        <ErrorBanner error={act.error} />
         <div className="modal-foot">
-          <button type="button" onClick={onClose}>
+          <Button type="button" onClick={onClose}>
             Cancel
-          </button>
-          <button className="primary" disabled={act.busy}>
+          </Button>
+          <Button variant="primary" loading={act.busy}>
             Save
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
@@ -138,7 +214,7 @@ function QuotaDialog({ account, onClose, onSaved }: { account: Account; onClose:
 }
 
 /** AddAccount picks a provider, then fills in its settings or signs in. */
-export function AddAccount({ providers, onClose, onAdded }: { providers: Provider[]; onClose: () => void; onAdded: () => void }) {
+export function AddAccount({ providers, onClose, onAdded }: { providers: Provider[]; onClose: () => void; onAdded: (name: string) => void }) {
   const [provider, setProvider] = useState<Provider | null>(null);
   const [name, setName] = useState("");
   const [settings, setSettings] = useState<Record<string, string>>({});
@@ -148,12 +224,18 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
 
   if (!provider) {
     return (
-      <Modal title="Add a cloud account" onClose={onClose}>
-        <div className="modal-body choices">
+      <Modal title="Add a cloud account" description="Choose where the storage lives. You can add as many accounts as you like." icon={Plus} onClose={onClose}>
+        <div className="modal-body choices" style={{ paddingBottom: 20 }}>
           {providers.map((p) => (
             <button key={p.id} className="choice" onClick={() => setProvider(p)}>
-              <strong>{p.label}</strong>
-              <small className="muted">{p.description}</small>
+              <div className="tile-icon neutral">
+                <ProviderIcon provider={p.id} />
+              </div>
+              <span style={{ flex: 1 }}>
+                <span className="choice-title">{p.label}</span>
+                <small>{p.description}</small>
+              </span>
+              <ChevronRight size={18} className="faint" style={{ alignSelf: "center" }} aria-hidden />
             </button>
           ))}
         </div>
@@ -185,15 +267,14 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
       });
       return;
     }
-    if (await act.run(() => api.addAccount(name.trim(), provider.id, values(), limit()))) onAdded();
+    if (await act.run(() => api.addAccount(name.trim(), provider.id, values(), limit()))) onAdded(name.trim());
   };
 
   return (
-    <Modal title={`Add ${provider.label}`} onClose={onClose}>
+    <Modal title={`Add ${provider.label}`} description={provider.description} icon={providerIcon(provider.id)} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="modal-body">
-          <p className="muted">{provider.description}</p>
-          <TextField label="Account name" value={name} onChange={setName} required autoFocus placeholder="e.g. gdrive-alex" help="A short name for this account. It cannot be changed later." />
+          <TextField label="Account name" value={name} onChange={setName} required autoFocus placeholder="gdrive-alex" help="A short name for this account. It can't be changed later." />
           {(provider.fields ?? []).map((f) =>
             f.kind === "bool" ? (
               <Checkbox key={f.key} label={f.label} help={f.help} checked={settings[f.key] === "true"} onChange={(v) => set(f.key, v ? "true" : "false")} />
@@ -212,28 +293,27 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
             ),
           )}
           <TextField label="Most the pool may store here" value={quota} onChange={setQuota} placeholder="No limit" help="Optional, for example 200 GB." />
-          {provider.oauth && <Notice>You will be sent to Google to sign in and allow access, then brought back here.</Notice>}
+          {provider.oauth && <Alert>You'll be sent to Google to sign in and allow access, then brought back here.</Alert>}
           {probe && (
-            <Notice kind="ok">
-              Connected.{" "}
-              {probe.total > 0 ? `${formatBytes(probe.free)} free of ${formatBytes(probe.total)}.` : "The provider reports no capacity limit."}
-              {probe.pools && probe.pools.length > 0 && ` It already holds a TritonDrive pool, which you can import from the Storage pool page.`}
-            </Notice>
+            <Alert tone="ok" title="Connected.">
+              {probe.total > 0 ? `${formatBytes(probe.free)} free of ${formatBytes(probe.total)}.` : `${formatFree(-1)}: the provider reports no capacity limit.`}
+              {probe.pools && probe.pools.length > 0 && " It already holds a TritonDrive pool, which you can import from the Storage pool page."}
+            </Alert>
           )}
+          <ErrorBanner error={act.error} />
         </div>
-        <ErrorBanner error={act.error} />
         <div className="modal-foot">
-          <button type="button" onClick={() => setProvider(null)}>
+          <Button type="button" variant="ghost" className="left" onClick={() => setProvider(null)}>
             Back
-          </button>
+          </Button>
           {!provider.oauth && (
-            <button type="button" onClick={test} disabled={act.busy}>
+            <Button type="button" icon={Plug} onClick={test} disabled={act.busy}>
               Test connection
-            </button>
+            </Button>
           )}
-          <button className="primary" disabled={act.busy}>
-            {act.busy ? "Working…" : provider.oauth ? "Sign in with Google" : "Add account"}
-          </button>
+          <Button variant="primary" loading={act.busy}>
+            {provider.oauth ? "Sign in with Google" : "Add account"}
+          </Button>
         </div>
       </form>
     </Modal>

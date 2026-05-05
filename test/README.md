@@ -93,7 +93,7 @@ Each scenario is listed against its test in
 | `adapter/httpapi` | Every endpoint over HTTP, CSRF, error statuses, the Google redirect. |
 | `webui` | The embedded application, the placeholder, security headers. |
 | `cmd/tritond` | Options, keys, health check — and **the whole NAS end to end**: setup, accounts, pool, volume, users, share, WebDAV and SFTP, restart. |
-| `web/` (vitest) | Formatting and parsing, routing, the API client, setup and sign-in, and the main flow of every page against a fake API. |
+| `web/` (vitest) | Formatting and parsing, routing, the API client, the shared components (menus with keyboard navigation, toasts, meters, modals, copy fields, theme), setup, sign-in, sidebar and theme switching, and the main flows of every page against a fake API: account cards and the add-account wizard, pool creation and import, drain and remove, volume creation, the file browser's sorting, drag-and-drop upload and row menus, shares and users. |
 
 ## Integration tests
 

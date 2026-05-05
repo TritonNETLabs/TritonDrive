@@ -9,7 +9,9 @@ export function formatBytes(n: number): string {
     v /= 1024;
     i++;
   }
-  const digits = i === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2;
+  // Three significant digits, judged after rounding (99.96 -> "100", not "100.0").
+  let digits = i === 0 ? 0 : 2;
+  while (digits > 0 && Number(v.toFixed(digits)) >= 10 ** (3 - digits)) digits--;
   return `${v.toFixed(digits)} ${units[i]}`;
 }
 
@@ -38,6 +40,37 @@ export function formatTime(iso?: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime()) || d.getFullYear() < 2000) return "Never";
   return d.toLocaleString();
+}
+
+/** formatAgo renders an ISO time relative to now: "just now", "5 min ago",
+ * "3 h ago", "2 days ago", then the date; "Never" when unset. */
+export function formatAgo(iso?: string | null, now: number = Date.now()): string {
+  if (!iso) return "Never";
+  const t = new Date(iso).getTime();
+  if (Number.isNaN(t) || new Date(iso).getFullYear() < 2000) return "Never";
+  const s = Math.round((now - t) / 1000);
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 7 * 86400) {
+    const d = Math.round(s / 86400);
+    return `${d} day${d === 1 ? "" : "s"} ago`;
+  }
+  return new Date(t).toLocaleDateString();
+}
+
+/** agoInSentence is formatAgo for use mid-sentence ("last check never"). */
+export function agoInSentence(iso?: string | null, now?: number): string {
+  const s = formatAgo(iso, now);
+  return s === "Never" ? "never" : s;
+}
+
+/** poolFree is how much more the pool may put in an account: its free space,
+ * capped by the account's storage limit; -1 when neither is known. */
+export function poolFree(a: { free: number; quota: number; stored: number }): number {
+  if (a.quota <= 0) return a.free;
+  const left = Math.max(0, a.quota - a.stored);
+  return a.free < 0 ? left : Math.min(a.free, left);
 }
 
 /** percent is used/total as 0-100, or null when the total is unknown. */

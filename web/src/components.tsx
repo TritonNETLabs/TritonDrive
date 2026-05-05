@@ -1,6 +1,34 @@
-import { type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import {
+  type ButtonHTMLAttributes,
+  type ReactNode,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
+import {
+  Check,
+  CircleAlert,
+  CircleCheck,
+  Cloud,
+  Copy,
+  Ellipsis,
+  HardDrive,
+  Info,
+  LoaderCircle,
+  type LucideIcon,
+  Package,
+  Server,
+  TriangleAlert,
+  X,
+} from "lucide-react";
 import { ApiError } from "./api";
 import { formatBytes, percent } from "./format";
+
+// ---- Data hooks -----------------------------------------------------------
 
 /** useLoad runs a loader on mount and on reload(), tracking errors. */
 export function useLoad<T>(load: () => Promise<T>, deps: unknown[] = []) {
@@ -50,66 +78,461 @@ export function useAction() {
   return { busy, error, run, setError };
 }
 
-export function ErrorBanner({ error }: { error: string | null | undefined }) {
-  if (!error) return null;
+// ---- Toasts -----------------------------------------------------------------
+
+type Tone = "ok" | "bad" | "info";
+interface Toast {
+  id: number;
+  tone: Tone;
+  title: string;
+  body?: string;
+}
+const ToastContext = createContext<(tone: Tone, title: string, body?: string) => void>(() => {});
+
+/** useToast returns notify(tone, title, body?). Without a provider it does nothing. */
+export const useToast = () => useContext(ToastContext);
+
+export function ToastProvider({ children }: { children: ReactNode }) {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const next = useRef(1);
+  const dismiss = useCallback((id: number) => setToasts((t) => t.filter((x) => x.id !== id)), []);
+  const notify = useCallback(
+    (tone: Tone, title: string, body?: string) => {
+      const id = next.current++;
+      setToasts((t) => [...t.slice(-3), { id, tone, title, body }]);
+      setTimeout(() => dismiss(id), tone === "bad" ? 8000 : 4500);
+    },
+    [dismiss],
+  );
   return (
-    <div className="banner error" role="alert">
-      {error}
-    </div>
+    <ToastContext.Provider value={notify}>
+      {children}
+      <div className="toasts" role="status" aria-live="polite">
+        {toasts.map((t) => {
+          const Lead = t.tone === "ok" ? CircleCheck : t.tone === "bad" ? CircleAlert : Info;
+          return (
+            <div key={t.id} className={`toast ${t.tone}`}>
+              <Lead size={18} className="lead" aria-hidden />
+              <div className="grow">
+                <div style={{ fontWeight: 600 }}>{t.title}</div>
+                {t.body && <div className="muted small">{t.body}</div>}
+              </div>
+              <button className="btn ghost sm icon" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+                <X size={14} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </ToastContext.Provider>
   );
 }
 
-export function Notice({ children, kind = "info" }: { children: ReactNode; kind?: "info" | "ok" | "warn" }) {
-  return <div className={`banner ${kind}`}>{children}</div>;
+// ---- Buttons ----------------------------------------------------------------
+
+type Variant = "primary" | "secondary" | "ghost" | "danger";
+
+export function Button({
+  variant = "secondary",
+  size,
+  icon: Icon,
+  loading,
+  children,
+  className,
+  ...rest
+}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm"; icon?: LucideIcon; loading?: boolean }) {
+  const cls = ["btn", variant !== "secondary" && variant, size, !children && "icon", className].filter(Boolean).join(" ");
+  const s = size === "sm" ? 14 : 16;
+  return (
+    <button className={cls} disabled={loading || rest.disabled} {...rest}>
+      {loading ? <LoaderCircle size={s} className="spin" aria-hidden /> : Icon && <Icon size={s} aria-hidden />}
+      {children}
+    </button>
+  );
 }
 
-export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+/** LinkButton is an anchor styled as a button. */
+export function LinkButton({ href, icon: Icon, children, variant = "secondary", size }: { href: string; icon?: LucideIcon; children: ReactNode; variant?: Variant; size?: "sm" }) {
+  return (
+    <a href={href} className={["btn", variant !== "secondary" && variant, size].filter(Boolean).join(" ")}>
+      {Icon && <Icon size={size === "sm" ? 14 : 16} aria-hidden />}
+      {children}
+    </a>
+  );
+}
+
+// ---- Status ------------------------------------------------------------------
+
+export type BadgeTone = "neutral" | "accent" | "ok" | "warn" | "bad";
+
+export function Badge({ tone = "neutral", dot, children, title }: { tone?: BadgeTone; dot?: boolean; children: ReactNode; title?: string }) {
+  return (
+    <span className={`badge ${tone}`} title={title}>
+      {dot && <span className={`dot ${tone}`} style={{ boxShadow: "none", width: 6, height: 6 }} />}
+      {children}
+    </span>
+  );
+}
+
+const healthText = { healthy: "Healthy", degraded: "Repairing", attention: "Needs attention" } as const;
+const healthTone = { healthy: "ok", degraded: "warn", attention: "bad" } as const;
+
+export function Health({ health }: { health?: string }) {
+  const h = (health ?? "attention") as keyof typeof healthText;
+  return (
+    <Badge tone={healthTone[h] ?? "bad"} dot>
+      {healthText[h] ?? healthText.attention}
+    </Badge>
+  );
+}
+
+export function healthToneOf(health?: string): "ok" | "warn" | "bad" {
+  return healthTone[(health ?? "attention") as keyof typeof healthTone] ?? "bad";
+}
+
+export function Avatar({ name, size }: { name: string; size?: "sm" }) {
+  const initials = name
+    .split(/[.\-_\s]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((p) => p[0]!.toUpperCase())
+    .join("");
+  return (
+    <span className={`avatar${size ? " " + size : ""}`} aria-hidden>
+      {initials || "?"}
+    </span>
+  );
+}
+
+const providerIcons: Record<string, LucideIcon> = { gdrive: Cloud, s3: Package, folder: HardDrive };
+
+/** providerIcon is the icon component for a provider. */
+export function providerIcon(provider: string): LucideIcon {
+  return providerIcons[provider] ?? Server;
+}
+
+export function ProviderIcon({ provider, size = 18 }: { provider: string; size?: number }) {
+  const Icon = providerIcons[provider] ?? Server;
+  return <Icon size={size} aria-hidden />;
+}
+
+// ---- Layout ------------------------------------------------------------------
+
+export function PageHeader({ title, eyebrow, subtitle, actions }: { title: ReactNode; eyebrow?: ReactNode; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
     <header className="page-header">
-      <div>
+      <div style={{ minWidth: 0 }}>
+        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1>{title}</h1>
-        {subtitle && <p className="muted">{subtitle}</p>}
+        {subtitle && <p>{subtitle}</p>}
       </div>
       {actions && <div className="actions">{actions}</div>}
     </header>
   );
 }
 
-/** Usage draws a used/total bar with a caption. */
-export function Usage({ used, total, label }: { used: number; total: number; label?: string }) {
-  const p = percent(used, total);
+export function Card({ title, subtitle, actions, children, className, footer }: { title?: ReactNode; subtitle?: ReactNode; actions?: ReactNode; children?: ReactNode; className?: string; footer?: ReactNode }) {
   return (
-    <div className="usage" title={label}>
-      <div className={`bar${p !== null && p > 90 ? " high" : ""}`}>
-        <span style={{ width: `${p ?? 0}%` }} />
+    <section className={`card${className ? " " + className : ""}`}>
+      {(title || actions) && (
+        <div className="card-head">
+          <div style={{ minWidth: 0 }}>
+            {title && <h2>{title}</h2>}
+            {subtitle && <p>{subtitle}</p>}
+          </div>
+          {actions && <div className="actions">{actions}</div>}
+        </div>
+      )}
+      {children}
+      {footer && <div className="card-foot">{footer}</div>}
+    </section>
+  );
+}
+
+export function Stat({ icon: Icon, tone, label, value, hint }: { icon: LucideIcon; tone?: "ok" | "warn" | "bad" | "neutral"; label: string; value: ReactNode; hint?: ReactNode }) {
+  return (
+    <div className="card stat">
+      <div className={`tile-icon${tone ? " " + tone : ""}`}>
+        <Icon size={18} aria-hidden />
       </div>
-      <small className="muted">
-        {p === null ? `${formatBytes(used)} used · no limit` : `${formatBytes(used)} of ${formatBytes(total)}`}
-      </small>
+      <div style={{ minWidth: 0 }}>
+        <div className="stat-label">{label}</div>
+        <div className="stat-value">{value}</div>
+        {hint && <div className="stat-hint">{hint}</div>}
+      </div>
     </div>
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Empty({ icon: Icon, title, children, action }: { icon: LucideIcon; title: string; children?: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="card empty">
+      <div className="tile-icon">
+        <Icon size={22} aria-hidden />
+      </div>
+      <h3>{title}</h3>
+      {children && <p>{children}</p>}
+      {action && <div className="actions">{action}</div>}
+    </div>
+  );
+}
+
+export function Skeleton({ height = 16, width = "100%", style }: { height?: number; width?: number | string; style?: React.CSSProperties }) {
+  return <div className="skeleton" style={{ height, width, ...style }} aria-hidden />;
+}
+
+/** Loading is a page-shaped placeholder while data arrives. */
+export function Loading({ rows = 3 }: { rows?: number }) {
+  return (
+    <div className="stack" aria-busy="true" aria-label="Loading">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="card" style={{ padding: 18 }}>
+          <Skeleton height={14} width="30%" />
+          <Skeleton height={10} width="70%" style={{ marginTop: 12 }} />
+          <Skeleton height={8} style={{ marginTop: 14 }} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---- Alerts ------------------------------------------------------------------
+
+export function Alert({ tone = "info", title, children, action }: { tone?: "info" | "ok" | "warn" | "bad"; title?: ReactNode; children?: ReactNode; action?: ReactNode }) {
+  const Icon = tone === "ok" ? CircleCheck : tone === "warn" ? TriangleAlert : tone === "bad" ? CircleAlert : Info;
+  return (
+    <div className={`alert ${tone}`} role={tone === "bad" ? "alert" : undefined}>
+      <Icon size={17} aria-hidden />
+      <div className="grow">
+        {title && <strong>{title} </strong>}
+        {children}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+export function ErrorBanner({ error }: { error: string | null | undefined }) {
+  if (!error) return null;
+  return <Alert tone="bad">{error}</Alert>;
+}
+
+export function Notice({ children, kind = "info" }: { children: ReactNode; kind?: "info" | "ok" | "warn" }) {
+  return <Alert tone={kind}>{children}</Alert>;
+}
+
+// ---- Meters ------------------------------------------------------------------
+
+/** CapacityMeter splits an account into pool data, other use and free space. */
+export function CapacityMeter({ total, used, pool = 0, thin }: { total: number; used: number; pool?: number; thin?: boolean }) {
+  if (total <= 0) {
+    return (
+      <div className={`meter${thin ? " thin" : ""}`} title="The provider reports no capacity limit">
+        <span className="pool" style={{ width: pool > 0 ? "4%" : 0 }} />
+      </div>
+    );
+  }
+  const p = Math.min(100, (pool / total) * 100);
+  const o = Math.min(100 - p, (Math.max(0, used - pool) / total) * 100);
+  return (
+    <div
+      className={`meter${thin ? " thin" : ""}`}
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={used}
+      aria-label={`${formatBytes(used)} of ${formatBytes(total)} used`}
+    >
+      <span className="pool" style={{ width: `${p}%` }} />
+      <span className="other" style={{ width: `${o}%` }} />
+    </div>
+  );
+}
+
+/** UsageMeter is used out of a limit, turning amber then red as it fills. */
+export function UsageMeter({ used, total, thin }: { used: number; total: number; thin?: boolean }) {
+  const p = percent(used, total);
+  const cls = p === null ? "pool" : p >= 95 ? "full" : p >= 85 ? "high" : "pool";
+  return (
+    <div
+      className={`meter${thin ? " thin" : ""}`}
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={Math.max(total, 1)}
+      aria-valuenow={used}
+      aria-label={p === null ? `${formatBytes(used)} used` : `${formatBytes(used)} of ${formatBytes(total)} used`}
+    >
+      <span className={cls} style={{ width: `${p ?? (used > 0 ? 3 : 0)}%` }} />
+    </div>
+  );
+}
+
+// ---- Overlays ----------------------------------------------------------------
+
+export function Modal({
+  title,
+  description,
+  icon: Icon,
+  tone,
+  onClose,
+  children,
+  wide,
+}: {
+  title: string;
+  description?: ReactNode;
+  icon?: LucideIcon;
+  tone?: "ok" | "warn" | "bad" | "neutral";
+  onClose: () => void;
+  children: ReactNode;
+  wide?: boolean;
+}) {
+  const id = useId();
+  const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    if (!box.current?.contains(document.activeElement)) box.current?.focus();
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prev;
+    };
   }, [onClose]);
   return (
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={box} tabIndex={-1} className={`modal${wide ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={id}>
         <div className="modal-head">
-          <h2>{title}</h2>
-          <button className="icon" aria-label="Close" onClick={onClose}>
-            ×
-          </button>
+          {Icon && (
+            <div className={`tile-icon${tone ? " " + tone : ""}`}>
+              <Icon size={18} aria-hidden />
+            </div>
+          )}
+          <div className="grow">
+            <h2 id={id}>{title}</h2>
+            {description && <p>{description}</p>}
+          </div>
+          <Button variant="ghost" size="sm" icon={X} aria-label="Close" onClick={onClose} />
         </div>
         {children}
       </div>
     </div>
   );
 }
+
+/** Confirm asks before a destructive action. */
+export function Confirm(props: { title: string; children: ReactNode; confirmLabel: string; onConfirm: () => Promise<unknown>; onClose: () => void }) {
+  const act = useAction();
+  return (
+    <Modal title={props.title} icon={TriangleAlert} tone="bad" onClose={props.onClose}>
+      <div className="modal-body muted">{props.children}</div>
+      <div className="modal-body" style={{ paddingTop: 0 }}>
+        <ErrorBanner error={act.error} />
+      </div>
+      <div className="modal-foot">
+        <Button onClick={props.onClose}>Cancel</Button>
+        <Button
+          variant="danger"
+          loading={act.busy}
+          onClick={async () => {
+            if (await act.run(props.onConfirm)) props.onClose();
+          }}
+        >
+          {props.confirmLabel}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+export interface MenuItem {
+  label: string;
+  icon?: LucideIcon;
+  onSelect: () => void;
+  danger?: boolean;
+}
+
+/** Menu is a "…" button opening a list of actions. It floats above the page
+ * (fixed position) so tables and cards never clip it. */
+export function Menu({ label, items }: { label: string; items: (MenuItem | false | null | undefined)[] }) {
+  const [pos, setPos] = useState<React.CSSProperties | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const list = items.filter(Boolean) as MenuItem[];
+  const close = useCallback(() => setPos(null), []);
+  const open = () => {
+    const r = button.current!.getBoundingClientRect();
+    const below = r.bottom + 4 + 40 * list.length < window.innerHeight;
+    setPos({
+      position: "fixed",
+      right: Math.max(8, window.innerWidth - r.right),
+      ...(below ? { top: r.bottom + 4 } : { bottom: window.innerHeight - r.top + 4 }),
+    });
+  };
+  useEffect(() => {
+    if (!pos) return;
+    menu.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (!menu.current?.contains(e.target as Node) && !button.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        close();
+        button.current?.focus();
+      }
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const btns = Array.from(menu.current?.querySelectorAll<HTMLButtonElement>("button") ?? []);
+        const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+        btns[(i + (e.key === "ArrowDown" ? 1 : -1) + btns.length) % btns.length]?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [pos, close]);
+  return (
+    <>
+      <button
+        ref={button}
+        className="btn ghost sm icon"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={!!pos}
+        onClick={() => (pos ? close() : open())}
+      >
+        <Ellipsis size={16} aria-hidden />
+      </button>
+      {pos && (
+        <div ref={menu} className="menu" role="menu" aria-label={label} style={pos}>
+          {list.map((it) => (
+            <button
+              key={it.label}
+              role="menuitem"
+              className={it.danger ? "danger" : undefined}
+              onClick={() => {
+                close();
+                it.onSelect();
+              }}
+            >
+              {it.icon && <it.icon size={15} aria-hidden />}
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+// ---- Forms --------------------------------------------------------------------
 
 export function TextField(props: {
   label: string;
@@ -121,6 +544,7 @@ export function TextField(props: {
   required?: boolean;
   autoFocus?: boolean;
   autoComplete?: string;
+  mono?: boolean;
 }) {
   const id = useId();
   return (
@@ -131,6 +555,7 @@ export function TextField(props: {
       </label>
       <input
         id={id}
+        className={`input${props.mono ? " mono" : ""}`}
         aria-describedby={props.help ? `${id}-help` : undefined}
         type={props.type ?? "text"}
         value={props.value}
@@ -140,11 +565,24 @@ export function TextField(props: {
         autoComplete={props.autoComplete}
         onChange={(e) => props.onChange(e.target.value)}
       />
-      {props.help && (
-        <small id={`${id}-help`} className="muted">
-          {props.help}
-        </small>
-      )}
+      {props.help && <small id={`${id}-help`}>{props.help}</small>}
+    </div>
+  );
+}
+
+export function SelectField({ label, value, onChange, options, help }: { label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; help?: ReactNode }) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <select id={id} className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+      {help && <small>{help}</small>}
     </div>
   );
 }
@@ -154,47 +592,42 @@ export function Checkbox({ label, checked, onChange, help }: { label: ReactNode;
     <label className="check">
       <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
       <span>
-        {label}
-        {help && <small className="muted"> — {help}</small>}
+        <span style={{ fontWeight: 550 }}>{label}</span>
+        {help && <span className="muted small"> — {help}</span>}
       </span>
     </label>
   );
 }
 
-/** Confirm asks before a destructive action. */
-export function Confirm(props: {
-  title: string;
-  children: ReactNode;
-  confirmLabel: string;
-  onConfirm: () => Promise<unknown>;
-  onClose: () => void;
-}) {
-  const act = useAction();
+/** CopyField shows a value with a button that copies it. */
+export function CopyField({ value, label }: { value: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard unavailable (insecure origin): the value stays selectable */
+    }
+  };
   return (
-    <Modal title={props.title} onClose={props.onClose}>
-      <div className="modal-body">{props.children}</div>
-      <ErrorBanner error={act.error} />
-      <div className="modal-foot">
-        <button onClick={props.onClose}>Cancel</button>
-        <button
-          className="danger"
-          disabled={act.busy}
-          onClick={async () => {
-            if (await act.run(props.onConfirm)) props.onClose();
-          }}
-        >
-          {act.busy ? "Working…" : props.confirmLabel}
-        </button>
-      </div>
-    </Modal>
+    <div className="copy">
+      <code title={value}>{value}</code>
+      <Button variant="ghost" size="sm" icon={copied ? Check : Copy} aria-label={copied ? "Copied" : `Copy ${label ?? "address"}`} onClick={copy} />
+    </div>
   );
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <div className="empty">{children}</div>;
-}
-
-export function Health({ health }: { health?: string }) {
-  const label = health === "healthy" ? "Healthy" : health === "degraded" ? "Repairing" : "Needs attention";
-  return <span className={`pill ${health ?? "attention"}`}>{label}</span>;
+/** Logo is the TritonDrive mark. */
+export function Logo({ size = 30 }: { size?: number }) {
+  return (
+    <span className="brand-mark" style={{ width: size, height: size }} aria-hidden>
+      <svg width={size * 0.6} height={size * 0.6} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+        <path d="M4 15.5c2.5-5 13.5-5 16 0" />
+        <path d="M7 10.5c1.8-2.8 8.2-2.8 10 0" />
+        <circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none" />
+      </svg>
+    </span>
+  );
 }

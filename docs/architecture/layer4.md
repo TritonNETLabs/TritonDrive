@@ -38,6 +38,23 @@ its REST API, and the React web application served from it.
   on first start, and serves HTTP (or HTTPS with `TD_TLS_CERT`/`TD_TLS_KEY`)
   and SFTP; `tritond healthcheck` serves the image's health check.
 
+### Web design system
+
+- **Tokens** (`web/src/styles.css`): every colour, radius and shadow is a CSS
+  variable on `:root`, redefined for dark mode. The theme follows the system
+  unless the person picks light or dark (sidebar toggle or Settings), saved in
+  `localStorage` and applied before first paint (`web/src/theme.ts`).
+- **Components** (`web/src/components.tsx`): buttons with loading state,
+  badges and status dots, capacity and usage meters, stat tiles, cards,
+  empty states, skeleton loaders, alerts, modals, confirmation dialogs, "…"
+  action menus (fixed-position, keyboard navigable), copy-to-clipboard fields
+  and toasts. Pages compose these; they do not style themselves.
+- **Icons** are lucide-react (only the icons used are bundled); the **font**
+  is Inter, bundled with the app because the CSP allows only same-origin
+  fonts.
+- Layout: a sticky sidebar (a drawer below 860 px), cards in responsive
+  grids, tables that hide secondary columns on narrow screens.
+
 ### API
 
 | Area | Endpoints |

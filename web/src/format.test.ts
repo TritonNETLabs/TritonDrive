@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatFree, formatTime, joinPath, parentPath, parseSize, percent } from "./format";
+import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime, joinPath, parentPath, parseSize, percent, poolFree } from "./format";
 import { parseHash } from "./router";
 
 describe("formatBytes", () => {
@@ -59,5 +59,37 @@ describe("helpers", () => {
     expect(r.page).toBe("files");
     expect(r.args).toEqual(["my vol"]);
     expect(r.query.get("path")).toBe("/docs");
+  });
+});
+
+describe("relative times and pool space", () => {
+  const now = Date.parse("2026-11-26T12:00:00Z");
+  it.each([
+    [undefined, "Never"],
+    ["0001-01-01T00:00:00Z", "Never"],
+    ["2026-11-26T11:59:40Z", "just now"],
+    ["2026-11-26T11:55:00Z", "5 min ago"],
+    ["2026-11-26T09:00:00Z", "3 h ago"],
+    ["2026-11-25T12:00:00Z", "1 day ago"],
+    ["2026-11-23T12:00:00Z", "3 days ago"],
+  ])("formatAgo(%s) = %s", (iso, want) => expect(formatAgo(iso, now)).toBe(want));
+
+  it("falls back to a date after a week, and reads mid-sentence", () => {
+    expect(formatAgo("2026-10-01T12:00:00Z", now)).not.toMatch(/ago/);
+    expect(agoInSentence(undefined)).toBe("never");
+    expect(agoInSentence("2026-11-26T11:55:00Z", now)).toBe("5 min ago");
+  });
+
+  it("caps an account's free space by its storage limit", () => {
+    expect(poolFree({ free: 100, quota: 0, stored: 10 })).toBe(100);
+    expect(poolFree({ free: 100, quota: 50, stored: 10 })).toBe(40);
+    expect(poolFree({ free: 20, quota: 50, stored: 10 })).toBe(20);
+    expect(poolFree({ free: -1, quota: 50, stored: 60 })).toBe(0);
+    expect(poolFree({ free: -1, quota: 0, stored: 0 })).toBe(-1);
+  });
+
+  it("rounds to three significant digits after rounding", () => {
+    expect(formatBytes(99.996 * 1024 ** 3)).toBe("100 GB");
+    expect(formatBytes(9.999 * 1024 ** 2)).toBe("10.0 MB");
   });
 });

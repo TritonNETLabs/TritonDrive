@@ -1,7 +1,26 @@
 import { type FormEvent, useState } from "react";
+import { Database, FolderOpen, Gauge, Layers, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { api, type Profile, type Volume } from "../api";
-import { Confirm, Empty, ErrorBanner, Modal, PageHeader, TextField, Usage, useAction, useLoad } from "../components";
+import {
+  Badge,
+  Button,
+  Confirm,
+  Empty,
+  ErrorBanner,
+  LinkButton,
+  Loading,
+  Menu,
+  Modal,
+  PageHeader,
+  TextField,
+  UsageMeter,
+  useAction,
+  useLoad,
+  useToast,
+} from "../components";
 import { formatBytes, formatFree, formatTime, parseSize } from "../format";
+
+const profileTone: Record<string, "neutral" | "accent" | "ok"> = { single: "neutral", mirror: "ok", mirror3: "ok", parity: "accent", parity2: "accent" };
 
 /** Volumes creates and manages the pool's volumes. */
 export function Volumes() {
@@ -13,56 +32,76 @@ export function Volumes() {
   const [deleting, setDeleting] = useState<Volume | null>(null);
 
   const noPool = pool.data && !pool.data.exists;
+  const create = (
+    <Button variant="primary" icon={Plus} onClick={() => setCreating(true)} disabled={!!noPool}>
+      Create volume
+    </Button>
+  );
   return (
     <>
-      <PageHeader
-        title="Volumes"
-        subtitle="A volume is a separate filesystem on the pool with its own redundancy and an optional size limit."
-        actions={
-          <button className="primary" onClick={() => setCreating(true)} disabled={!!noPool}>
-            Create volume
-          </button>
-        }
-      />
+      <PageHeader title="Volumes" subtitle="A volume is a separate filesystem on the pool with its own redundancy and an optional size limit." actions={create} />
       <ErrorBanner error={volumes.error} />
+      {!volumes.data && !volumes.error && <Loading rows={2} />}
       {noPool && (
-        <Empty>
-          Volumes live on the storage pool. <a href="#/pool">Create the pool</a> first.
+        <Empty icon={Layers} title="Create the storage pool first" action={<LinkButton href="#/pool" variant="primary">Create the pool</LinkButton>}>
+          Volumes live on the storage pool. Create the pool from your cloud accounts first.
         </Empty>
       )}
-      {!noPool && volumes.data && volumes.data.length === 0 && <Empty>No volumes yet.</Empty>}
-      <div className="list">
-        {(volumes.data ?? []).map((v) => {
-          const pr = profiles.data?.find((p) => p.name === v.profile);
-          return (
-            <div key={v.name} className="card row">
-              <div className="grow">
-                <div className="title">
-                  <strong>{v.name}</strong>
-                  <span className="pill neutral" title={pr?.description}>
+      {!noPool && volumes.data && volumes.data.length === 0 && (
+        <Empty icon={Database} title="Create your first volume" action={create}>
+          Choose how many account failures it should survive, and optionally limit its size.
+        </Empty>
+      )}
+      {volumes.data && volumes.data.length > 0 && (
+        <div className="grid-auto">
+          {volumes.data.map((v) => {
+            const pr = profiles.data?.find((p) => p.name === v.profile);
+            const total = v.quota > 0 ? v.quota : v.free >= 0 ? v.used + v.free : 0;
+            return (
+              <article key={v.name} className="card item-card" aria-label={v.name}>
+                <div className="item-head">
+                  <div className="tile-icon">
+                    <Database size={18} aria-hidden />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="item-title truncate">{v.name}</div>
+                    <div className="faint small">Created {formatTime(v.created)}</div>
+                  </div>
+                  <Badge tone={profileTone[v.profile] ?? "neutral"} title={pr?.description}>
                     {pr?.label ?? v.profile}
+                  </Badge>
+                  <Menu
+                    label={`Actions for ${v.name}`}
+                    items={[
+                      { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
+                      { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <div className="spread" style={{ marginBottom: 8, alignItems: "baseline" }}>
+                    <span>
+                      <span style={{ fontSize: 20, fontWeight: 650, letterSpacing: "-0.02em" }}>{formatBytes(v.used)}</span>
+                      <span className="muted small"> used</span>
+                    </span>
+                    <span className="muted small">{v.quota > 0 ? `of ${formatBytes(v.quota)} limit` : "no size limit"}</span>
+                  </div>
+                  <UsageMeter used={v.used} total={total} />
+                </div>
+                <div className="spread">
+                  <span className="muted small row" style={{ gap: 6 }}>
+                    <ShieldCheck size={14} aria-hidden />
+                    {pr ? `Survives ${pr.survives} account loss${pr.survives === 1 ? "" : "es"}` : v.profile} · {formatFree(v.free)} free
                   </span>
+                  <LinkButton href={`#/files/${encodeURIComponent(v.name)}`} size="sm" icon={FolderOpen}>
+                    Browse
+                  </LinkButton>
                 </div>
-                <Usage used={v.used} total={v.quota > 0 ? v.quota : v.free >= 0 ? v.used + v.free : 0} />
-                <div className="facts">
-                  <span>Free: {formatFree(v.free)}</span>
-                  <span>Limit: {v.quota > 0 ? formatBytes(v.quota) : "none"}</span>
-                  <span>Created {formatTime(v.created)}</span>
-                </div>
-              </div>
-              <div className="actions">
-                <a className="button" href={`#/files/${encodeURIComponent(v.name)}`}>
-                  Browse
-                </a>
-                <button onClick={() => setEditing(v)}>Limit</button>
-                <button className="danger" onClick={() => setDeleting(v)}>
-                  Delete
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
       {creating && profiles.data && (
         <CreateVolume
           profiles={profiles.data}
@@ -85,6 +124,7 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
   const [profile, setProfile] = useState(best?.name ?? "single");
   const [quota, setQuota] = useState("");
   const act = useAction();
+  const toast = useToast();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     const q = parseSize(quota);
@@ -92,37 +132,46 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
       act.setError("Enter the limit as a size such as 1 TB, or leave it empty.");
       return;
     }
-    if (await act.run(() => api.createVolume(name.trim(), profile, q))) onCreated();
+    if (
+      await act.run(async () => {
+        await api.createVolume(name.trim(), profile, q);
+        toast("ok", `Volume “${name.trim()}” created`);
+      })
+    )
+      onCreated();
   };
   return (
-    <Modal title="Create a volume" onClose={onClose}>
+    <Modal title="Create a volume" description="A separate filesystem on the pool." icon={Database} onClose={onClose} wide>
       <form onSubmit={submit}>
         <div className="modal-body">
-          <TextField label="Name" value={name} onChange={setName} required autoFocus placeholder="e.g. photos" help="Letters, digits, dots, hyphens and underscores." />
+          <TextField label="Name" value={name} onChange={setName} required autoFocus placeholder="photos" help="Letters, digits, dots, hyphens, and underscores." />
           <fieldset>
             <legend>Redundancy</legend>
-            {profiles.map((p) => (
-              <label key={p.name} className={`radio${p.available ? "" : " disabled"}`}>
-                <input type="radio" name="profile" value={p.name} checked={profile === p.name} disabled={!p.available} onChange={() => setProfile(p.name)} />
-                <span>
-                  <strong>{p.label}</strong>
-                  {!p.available && <em className="muted"> — needs {p.needs} accounts</em>}
-                  <br />
-                  <small className="muted">{p.description}</small>
-                </span>
-              </label>
-            ))}
+            <div className="choices two">
+              {profiles.map((p) => (
+                <label key={p.name} className={`choice${profile === p.name ? " selected" : ""}${p.available ? "" : " disabled"}`}>
+                  <input type="radio" name="profile" value={p.name} checked={profile === p.name} disabled={!p.available} onChange={() => setProfile(p.name)} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span className="spread">
+                      <span className="choice-title">{p.label}</span>
+                      <span className="faint small nowrap">{p.available ? `${p.overhead.toFixed(1)}× space` : `needs ${p.needs} accounts`}</span>
+                    </span>
+                    <small>{p.description}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
           </fieldset>
           <TextField label="Size limit" value={quota} onChange={setQuota} placeholder="No limit" help="Optional, for example 500 GB." />
+          <ErrorBanner error={act.error} />
         </div>
-        <ErrorBanner error={act.error} />
         <div className="modal-foot">
-          <button type="button" onClick={onClose}>
+          <Button type="button" onClick={onClose}>
             Cancel
-          </button>
-          <button className="primary" disabled={act.busy}>
-            {act.busy ? "Creating…" : "Create volume"}
-          </button>
+          </Button>
+          <Button variant="primary" loading={act.busy}>
+            Create volume
+          </Button>
         </div>
       </form>
     </Modal>
@@ -132,6 +181,7 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
 function VolumeLimit({ volume, onClose, onSaved }: { volume: Volume; onClose: () => void; onSaved: () => void }) {
   const [text, setText] = useState(volume.quota > 0 ? formatBytes(volume.quota) : "");
   const act = useAction();
+  const toast = useToast();
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const q = parseSize(text);
@@ -139,25 +189,30 @@ function VolumeLimit({ volume, onClose, onSaved }: { volume: Volume; onClose: ()
       act.setError("Enter a size such as 500 GB, or leave it empty for no limit.");
       return;
     }
-    if (await act.run(() => api.setVolumeQuota(volume.name, q))) {
+    if (
+      await act.run(async () => {
+        await api.setVolumeQuota(volume.name, q);
+        toast("ok", q > 0 ? `Limit set to ${formatBytes(q)}` : "Limit removed");
+      })
+    ) {
       onSaved();
       onClose();
     }
   };
   return (
-    <Modal title={`Size limit for ${volume.name}`} onClose={onClose}>
+    <Modal title={`Size limit for ${volume.name}`} description={`${formatBytes(volume.used)} is in use. A lower limit stops the volume growing.`} icon={Gauge} onClose={onClose}>
       <form onSubmit={save}>
         <div className="modal-body">
-          <TextField label="Size limit" value={text} onChange={setText} placeholder="No limit" help={`${formatBytes(volume.used)} is in use. A lower limit stops the volume growing.`} />
+          <TextField label="Size limit" value={text} onChange={setText} placeholder="No limit" autoFocus />
+          <ErrorBanner error={act.error} />
         </div>
-        <ErrorBanner error={act.error} />
         <div className="modal-foot">
-          <button type="button" onClick={onClose}>
+          <Button type="button" onClick={onClose}>
             Cancel
-          </button>
-          <button className="primary" disabled={act.busy}>
+          </Button>
+          <Button variant="primary" loading={act.busy}>
             Save
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
@@ -166,6 +221,7 @@ function VolumeLimit({ volume, onClose, onSaved }: { volume: Volume; onClose: ()
 
 function DeleteVolume({ volume, onClose, onDeleted }: { volume: Volume; onClose: () => void; onDeleted: () => void }) {
   const [typed, setTyped] = useState("");
+  const toast = useToast();
   return (
     <Confirm
       title={`Delete ${volume.name}?`}
@@ -174,11 +230,12 @@ function DeleteVolume({ volume, onClose, onDeleted }: { volume: Volume; onClose:
       onConfirm={async () => {
         if (typed !== volume.name) throw new Error("Type the volume's name to confirm.");
         await api.deleteVolume(volume.name);
+        toast("ok", `Volume “${volume.name}” deleted`);
         onDeleted();
       }}
     >
-      <p>
-        Every file in <strong>{volume.name}</strong> ({formatBytes(volume.used)}) will be deleted. This cannot be undone.
+      <p style={{ marginBottom: 14 }}>
+        Every file in <strong>{volume.name}</strong> ({formatBytes(volume.used)}) will be deleted. This can't be undone.
       </p>
       <TextField label="Type the volume's name to confirm" value={typed} onChange={setTyped} />
     </Confirm>

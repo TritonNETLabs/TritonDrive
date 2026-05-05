@@ -6,4 +6,7 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   window.location.hash = "";
+  window.localStorage.clear();
+  document.documentElement.removeAttribute("data-theme");
+  document.body.style.overflow = "";
 });

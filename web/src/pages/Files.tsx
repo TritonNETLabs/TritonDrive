@@ -1,122 +1,275 @@
-import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
+import { type DragEvent, type FormEvent, useMemo, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronRight,
+  Database,
+  Download,
+  File as FileGeneric,
+  FileArchive,
+  FileAudio,
+  FileCode,
+  FileImage,
+  FileSpreadsheet,
+  FileText,
+  FileVideo,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  type LucideIcon,
+  Pencil,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { api, type Entry } from "../api";
-import { Confirm, Empty, ErrorBanner, Modal, PageHeader, TextField, useAction, useLoad } from "../components";
-import { formatBytes, formatTime, joinPath, parentPath } from "../format";
+import { Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
+import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
 
 function href(volume: string, path: string) {
   return `#/files/${encodeURIComponent(volume)}?path=${encodeURIComponent(path)}`;
 }
 
-/** Files browses a volume: list, upload, download, new folder, rename and
- * delete. */
+const kinds: [RegExp, LucideIcon][] = [
+  [/\.(jpe?g|png|gif|webp|heic|bmp|svg|tiff?|raw|cr2|nef)$/i, FileImage],
+  [/\.(mp4|mkv|mov|avi|webm|m4v|wmv)$/i, FileVideo],
+  [/\.(mp3|flac|wav|m4a|aac|ogg|opus)$/i, FileAudio],
+  [/\.(zip|tar|gz|tgz|bz2|xz|7z|rar|zst)$/i, FileArchive],
+  [/\.(xlsx?|csv|ods|numbers)$/i, FileSpreadsheet],
+  [/\.(js|ts|tsx|jsx|go|py|rs|java|c|cpp|h|cs|rb|php|sh|json|ya?ml|toml|html|css|sql)$/i, FileCode],
+  [/\.(txt|md|pdf|docx?|odt|rtf|pages|log)$/i, FileText],
+];
+
+export function fileIcon(name: string): LucideIcon {
+  return kinds.find(([re]) => re.test(name))?.[1] ?? FileGeneric;
+}
+
+type SortKey = "name" | "size" | "modified";
+
+/** Files browses a volume: list, upload (button or drag and drop),
+ * download, new folder, rename and delete. */
 export function Files({ volume, path }: { volume: string; path: string }) {
   const list = useLoad(() => api.list(volume, path), [volume, path]);
   const act = useAction();
+  const toast = useToast();
   const [uploads, setUploads] = useState<{ name: string; progress: number }[]>([]);
   const [mkdir, setMkdir] = useState(false);
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState<Entry | null>(null);
+  const [over, setOver] = useState(false);
+  const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false });
   const picker = useRef<HTMLInputElement>(null);
 
   const parts = path.split("/").filter(Boolean);
-  const upload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = "";
+  const here = parts.length ? parts[parts.length - 1] : volume;
+
+  const entries = useMemo(() => {
+    const items = [...(list.data ?? [])];
+    const dir = sort.desc ? -1 : 1;
+    items.sort((a, b) => {
+      if (a.dir !== b.dir) return a.dir ? -1 : 1; // folders first
+      const c =
+        sort.key === "size" ? a.size - b.size : sort.key === "modified" ? a.modified.localeCompare(b.modified) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      return c * dir;
+    });
+    return items;
+  }, [list.data, sort]);
+
+  const uploadFiles = async (files: File[]) => {
+    let ok = 0;
     for (const file of files) {
       setUploads((u) => [...u, { name: file.name, progress: 0 }]);
-      await act.run(() =>
+      const done = await act.run(() =>
         api.upload(volume, joinPath(path, file.name), file, (p) => setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, progress: p } : x)))),
       );
+      if (done) ok++;
       setUploads((u) => u.filter((x) => x.name !== file.name));
-      list.reload();
     }
+    if (ok > 0) toast("ok", ok === 1 ? `Uploaded ${files[0].name}` : `Uploaded ${ok} files`);
+    list.reload();
   };
+  const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    uploadFiles(files);
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setOver(false);
+    const files = Array.from(e.dataTransfer.files ?? []);
+    if (files.length) uploadFiles(files);
+  };
+  const download = (e: Entry) => {
+    const a = document.createElement("a");
+    a.href = api.downloadURL(volume, joinPath(path, e.name));
+    a.download = e.name;
+    a.click();
+  };
+  const sortBy = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : false }));
+  const SortHead = ({ k, children, className }: { k: SortKey; children: string; className?: string }) => (
+    <th className={className} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button className="sort" onClick={() => sortBy(k)}>
+        {children}
+        {sort.key === k && (sort.desc ? <ArrowDown size={12} aria-hidden /> : <ArrowUp size={12} aria-hidden />)}
+      </button>
+    </th>
+  );
 
   return (
     <>
       <PageHeader
-        title={volume}
-        subtitle={
-          <span className="crumbs">
-            <a href="#/volumes">Volumes</a> / <a href={href(volume, "/")}>{volume}</a>
+        eyebrow={
+          <nav className="crumbs" aria-label="Breadcrumb">
+            <a href="#/volumes">Volumes</a>
+            <ChevronRight size={14} aria-hidden />
+            <a href={href(volume, "/")} aria-current={parts.length === 0 ? "page" : undefined} className="row" style={{ gap: 5, display: "inline-flex" }}>
+              <Database size={13} aria-hidden />
+              {volume}
+            </a>
             {parts.map((p, i) => (
-              <span key={i}>
-                {" / "}
-                <a href={href(volume, "/" + parts.slice(0, i + 1).join("/"))}>{p}</a>
+              <span key={i} className="row" style={{ gap: 4, display: "inline-flex" }}>
+                <ChevronRight size={14} aria-hidden />
+                <a href={href(volume, "/" + parts.slice(0, i + 1).join("/"))} aria-current={i === parts.length - 1 ? "page" : undefined}>
+                  {p}
+                </a>
               </span>
             ))}
-          </span>
+          </nav>
         }
+        title={here}
         actions={
           <>
-            <button onClick={() => setMkdir(true)}>New folder</button>
-            <button className="primary" onClick={() => picker.current?.click()}>
+            <Button icon={FolderPlus} onClick={() => setMkdir(true)}>
+              New folder
+            </Button>
+            <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()}>
               Upload files
-            </button>
-            <input ref={picker} type="file" multiple hidden onChange={upload} data-testid="upload" />
+            </Button>
+            <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
           </>
         }
       />
       <ErrorBanner error={act.error ?? list.error} />
-      {uploads.map((u) => (
-        <div key={u.name} className="upload">
-          Uploading {u.name}… {Math.round(u.progress * 100)}%
-          <div className="bar">
-            <span style={{ width: `${u.progress * 100}%` }} />
+      <div
+        className={`dropzone${over ? " over" : ""}`}
+        data-drop={`Drop to upload to ${here}`}
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false);
+        }}
+        onDrop={onDrop}
+      >
+        <Card>
+          {!list.data && !list.error && (
+            <div className="card-body stack" style={{ gap: 14 }}>
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} height={14} width={`${70 - i * 10}%`} />
+              ))}
+            </div>
+          )}
+          {list.data && list.data.length === 0 && (
+            <div className="empty">
+              <div className="tile-icon">
+                <FolderOpen size={22} aria-hidden />
+              </div>
+              <h3>This folder is empty.</h3>
+              <p>Drop files here, or upload them.</p>
+              <div className="actions">
+                <Button icon={Upload} onClick={() => picker.current?.click()}>
+                  Upload files
+                </Button>
+              </div>
+            </div>
+          )}
+          {entries.length > 0 && (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <SortHead k="name">Name</SortHead>
+                    <SortHead k="size" className="hide-sm">
+                      Size
+                    </SortHead>
+                    <SortHead k="modified" className="hide-sm">
+                      Modified
+                    </SortHead>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map((e) => {
+                    const Icon = e.dir ? Folder : fileIcon(e.name);
+                    return (
+                      <tr key={e.name}>
+                        <td style={{ maxWidth: 0, width: "60%" }}>
+                          {e.dir ? (
+                            <a className="file-name dir" href={href(volume, joinPath(path, e.name))}>
+                              <Icon size={18} aria-hidden />
+                              <span className="truncate">{e.name}</span>
+                            </a>
+                          ) : (
+                            <a className="file-name" href={api.downloadURL(volume, joinPath(path, e.name))} download={e.name}>
+                              <Icon size={18} aria-hidden />
+                              <span className="truncate">{e.name}</span>
+                            </a>
+                          )}
+                        </td>
+                        <td className="muted nowrap hide-sm">{e.dir ? "—" : formatBytes(e.size)}</td>
+                        <td className="muted nowrap hide-sm" title={formatTime(e.modified)}>
+                          {formatAgo(e.modified)}
+                        </td>
+                        <td className="actions-cell">
+                          <Menu
+                            label={`Actions for ${e.name}`}
+                            items={[
+                              !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
+                              { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+                              { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
+                            ]}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      </div>
+      {uploads.length > 0 && (
+        <div className="uploads card" role="status" aria-live="polite">
+          <div className="card-head">
+            <h2 className="row" style={{ gap: 8 }}>
+              <Upload size={16} aria-hidden />
+              Uploading {uploads.length} file{uploads.length === 1 ? "" : "s"}
+            </h2>
           </div>
+          {uploads.map((u) => (
+            <div key={u.name} className="upload-row">
+              <div className="spread small" style={{ marginBottom: 6 }}>
+                <span className="truncate">Uploading {u.name}…</span>
+                <span className="muted">{Math.round(u.progress * 100)}%</span>
+              </div>
+              <div className="progress">
+                <span style={{ width: `${u.progress * 100}%` }} />
+              </div>
+            </div>
+          ))}
         </div>
-      ))}
-      {list.data && list.data.length === 0 && <Empty>This folder is empty.</Empty>}
-      {list.data && list.data.length > 0 && (
-        <table className="files">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Size</th>
-              <th>Modified</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {path !== "/" && (
-              <tr>
-                <td colSpan={4}>
-                  <a href={href(volume, parentPath(path))}>↩ Up</a>
-                </td>
-              </tr>
-            )}
-            {list.data.map((e) => (
-              <tr key={e.name}>
-                <td>
-                  {e.dir ? (
-                    <a href={href(volume, joinPath(path, e.name))}>📁 {e.name}</a>
-                  ) : (
-                    <a href={api.downloadURL(volume, joinPath(path, e.name))} download={e.name}>
-                      📄 {e.name}
-                    </a>
-                  )}
-                </td>
-                <td>{e.dir ? "—" : formatBytes(e.size)}</td>
-                <td className="muted">{formatTime(e.modified)}</td>
-                <td className="actions">
-                  <button onClick={() => setRenaming(e)}>Rename</button>
-                  <button className="danger" onClick={() => setDeleting(e)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
       )}
       {mkdir && (
         <NameDialog
           title="New folder"
           label="Folder name"
+          icon={FolderPlus}
           initial=""
           onClose={() => setMkdir(false)}
           onSave={async (name) => {
             await api.mkdir(volume, joinPath(path, name));
+            toast("ok", `Folder “${name}” created`);
             list.reload();
           }}
         />
@@ -125,10 +278,12 @@ export function Files({ volume, path }: { volume: string; path: string }) {
         <NameDialog
           title={`Rename ${renaming.name}`}
           label="New name"
+          icon={Pencil}
           initial={renaming.name}
           onClose={() => setRenaming(null)}
           onSave={async (name) => {
             await api.move(volume, joinPath(path, renaming.name), joinPath(path, name));
+            toast("ok", `Renamed to ${name}`);
             list.reload();
           }}
         />
@@ -140,6 +295,7 @@ export function Files({ volume, path }: { volume: string; path: string }) {
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
             await api.remove(volume, joinPath(path, deleting.name));
+            toast("ok", `Deleted ${deleting.name}`);
             list.reload();
           }}
         >
@@ -150,7 +306,7 @@ export function Files({ volume, path }: { volume: string; path: string }) {
   );
 }
 
-function NameDialog(props: { title: string; label: string; initial: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+function NameDialog(props: { title: string; label: string; icon: LucideIcon; initial: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
   const [name, setName] = useState(props.initial);
   const act = useAction();
   const submit = async (e: FormEvent) => {
@@ -163,19 +319,19 @@ function NameDialog(props: { title: string; label: string; initial: string; onCl
     if (await act.run(() => props.onSave(n))) props.onClose();
   };
   return (
-    <Modal title={props.title} onClose={props.onClose}>
+    <Modal title={props.title} icon={props.icon} onClose={props.onClose}>
       <form onSubmit={submit}>
         <div className="modal-body">
           <TextField label={props.label} value={name} onChange={setName} required autoFocus />
+          <ErrorBanner error={act.error} />
         </div>
-        <ErrorBanner error={act.error} />
         <div className="modal-foot">
-          <button type="button" onClick={props.onClose}>
+          <Button type="button" onClick={props.onClose}>
             Cancel
-          </button>
-          <button className="primary" disabled={act.busy}>
+          </Button>
+          <Button variant="primary" loading={act.busy}>
             Save
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
