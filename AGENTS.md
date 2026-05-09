@@ -59,7 +59,7 @@ docker compose -f deployments/compose.yaml up --build                    # run a
 
 CI (`.github/workflows/ci.yml`) runs both test services, then builds the
 runtime image for linux/amd64 and linux/arm64, smoke-tests it, and publishes
-it to Docker Hub from `main` (`edge`) and `v*.*.*` tags (semver + `latest`)
+it to Docker Hub from `master` (`edge`) and `v*.*.*` tags (semver + `latest`)
 when the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist
 (`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
 workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.

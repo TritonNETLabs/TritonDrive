@@ -1,13 +1,13 @@
 name: ci
 
 # Every push and pull request: Go tests, web tests, and a smoke-tested image
-# for linux/amd64 and linux/arm64. Pushes to main and version tags (v1.2.3)
+# for linux/amd64 and linux/arm64. Pushes to master and version tags (v1.2.3)
 # then publish that image to Docker Hub -- see docs/operations/releasing.md
 # for the secrets this needs and how to cut a release.
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
@@ -49,10 +49,10 @@ jobs:
     timeout-minutes: 30
     env:
       PLATFORMS: linux/amd64,linux/arm64
-      # Publish only from main and version tags, and only when Docker Hub
+      # Publish only from master and version tags, and only when Docker Hub
       # credentials are configured. Pull requests -- including those from
       # forks, which never see secrets -- build and test without pushing.
-      PUBLISH: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.DOCKERHUB_TOKEN != '' }}
+      PUBLISH: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,13 +74,13 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
-          # v1.2.3 -> 1.2.3, 1.2, 1 and latest; main -> edge; every build
+          # v1.2.3 -> 1.2.3, 1.2, 1 and latest; master -> edge; every build
           # also gets sha-<commit>. Pre-1.0 releases skip the major tag.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=edge,branch=main
+            type=edge,branch=master
             type=sha,prefix=sha-
             type=ref,event=pr
           labels: |
@@ -159,7 +159,7 @@ jobs:
               echo "### Published to Docker Hub"
             else
               echo "### Built, not published"
-              echo "Publishing happens on pushes to main and v*.*.* tags once DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set."
+              echo "Publishing happens on pushes to master and v*.*.* tags once DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set."
             fi
             echo
             echo "Platforms: \`$PLATFORMS\`  "

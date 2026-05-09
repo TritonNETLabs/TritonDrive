@@ -1,150 +1,182 @@
+<div align="center">
+
 # TritonDrive
 
-An encrypted, redundant storage gateway. It spreads erasure-coded, encrypted
-blocks across multiple cloud accounts — Google Drive, S3, R2, B2 — and presents
-them back as ordinary storage over S3, SFTP, WebDAV and HTTP.
+**Turn the cloud storage you already have into one private, redundant NAS.**
 
-Two properties drive the design:
+[![ci](https://github.com/TritonNET/TritonDrive/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/TritonNET/TritonDrive/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms: amd64 and arm64](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)
 
-- **The provider learns nothing.** Data is encrypted before it leaves the
-  process. A fully exposed Google Drive account yields bytes indistinguishable
-  from random.
-- **Losing a provider is not losing data.** Blocks are erasure-coded across
-  independent failure domains, and a repair worker rebuilds missing shards.
+</div>
 
-> **Status: a working NAS.** All four layers are implemented and tested
-> against their specifications. Register Google Drive, S3-compatible and
-> local-folder accounts and see their space; combine them into a pool;
-> create volumes with mirror or parity redundancy; share folders with users
-> over WebDAV (map a network drive) and SFTP; browse files in the web
-> application; import the whole pool on a new machine from the cloud and the
-> recovery key. Layer 1 ([layer1.md](docs/architecture/layer1.md)) is the
-> pool: placement, repair, scrubs, drain, import. Layer 2
-> ([layer2.md](docs/architecture/layer2.md)) is encryption. Layer 3
-> ([layer3.md](docs/architecture/layer3.md)) is volumes, files and shares.
-> Layer 4 ([layer4.md](docs/architecture/layer4.md)) is the server and web
-> application. Not yet: SMB and NFS shares (ADR-0011), volume snapshots,
-> cloud KMS drivers.
+You probably have storage scattered everywhere: 15 GB free in every Google
+account, a bucket on S3 or Backblaze, an old USB disk. TritonDrive combines
+them into **one storage pool**, encrypts everything **before it leaves your
+machine**, spreads it with **mirroring or parity** so a lost account loses
+nothing, and serves it back as **network drives** your computers already know
+how to use.
 
-## Quick start
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
+    <img src="docs/assets/how-it-works-light.svg" alt="Your devices connect to TritonDrive over WebDAV, SFTP or the web app. TritonDrive keeps volumes and files, encrypts them, and spreads them across Google Drive accounts, S3-compatible buckets and local disks." width="100%">
+  </picture>
+</p>
+
+## Why TritonDrive
+
+- **Private by design.** Files are encrypted with AES-256-GCM on your own
+  machine, under a key only you hold. A provider, or anyone who breaks into
+  one of your accounts, sees nothing but random-looking blocks. TritonDrive
+  keeps to its own hidden folder in Google Drive and can't see your files.
+- **No single point of failure.** Pick the protection per volume: a mirror
+  across two accounts (like RAID 1), parity across three (like RAID 5), or
+  double parity across six (like RAID 6). Missing or damaged copies are found
+  by regular checks and repaired automatically.
+- **It's a real NAS.** Volumes, folders, users, and read-only or read-write
+  shares. Map a share as a network drive on Windows, macOS or Linux over
+  WebDAV, or use any SFTP client. Manage everything from a clean web app.
+- **Use storage you already pay for, or get free.** Mix Google Drive, any
+  S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
+  local or USB disks. Add accounts as you grow; drain one to retire it.
+- **Never locked in.** Lose the machine? Start TritonDrive anywhere, point it
+  at your accounts with your recovery key, and import the whole pool:
+  volumes, files, shares and users come back from the cloud.
+- **One small container.** About 35 MB, web app included, for x86-64 and
+  ARM64, so it runs on a home server, a NAS box or a Raspberry Pi.
+
+## See it
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="A walk through the TritonDrive web app: the overview, cloud accounts, adding an account, the storage pool and its redundancy profiles, creating a volume, browsing files, connecting to a share, and dark mode." width="100%">
+</p>
+
+## How it works
+
+1. **Add your accounts.** Sign in to Google Drive, enter an S3 bucket's keys,
+   or point at a folder. TritonDrive tests each one and shows its total and
+   free space.
+2. **Create a pool, then volumes.** The pool combines your accounts. Each
+   volume chooses how much protection it needs:
+
+   | Protection | Accounts needed | Survives losing | Space used per GB |
+   | --- | --- | --- | --- |
+   | Single copy | 1 | nothing | 1 GB |
+   | Mirror | 2 | 1 account | 2 GB |
+   | Triple mirror | 3 | 2 accounts | 3 GB |
+   | Parity | 3 | 1 account | 1.5 GB |
+   | Double parity | 6 | 2 accounts | 1.5 GB |
+
+3. **Share folders.** Create users, give them read-write or read-only access
+   to a folder, and connect. The web app shows the exact address and steps
+   for each operating system.
+
+Behind the scenes, files are split into blocks, encrypted, and spread across
+accounts. A local cache keeps recent data fast, and a copy of the pool's
+encrypted index is kept in the cloud, so the pool can always be rebuilt on
+new hardware.
+
+## Run it
+
+You need [Docker](https://docs.docker.com/get-docker/).
+
+**Build and start it from this repository:**
 
 ```bash
+git clone https://github.com/TritonNET/TritonDrive.git
+cd TritonDrive
 docker compose -f deployments/compose.yaml up -d --build
 ```
 
-Open <http://localhost:8080>, create the administrator, then follow
-*Getting started*: add cloud accounts, create the pool, create a volume,
-share a folder. [docs/operations](docs/operations/README.md) covers HTTPS,
-Google sign-in, the recovery key and moving to new hardware.
+**Or run the published image** (x86-64 and ARM64; `latest` is the newest
+release, `edge` follows `master`):
 
-## Layout
+```bash
+docker run -d --name tritondrive --restart unless-stopped \
+  -p 8080:8080 -p 2222:2222 \
+  -e TD_PUBLIC_URL=http://localhost:8080 \
+  -v tritondrive:/var/lib/tritondrive \
+  tritonnet/tritondrive:latest
+```
+
+Then open **http://localhost:8080**, create the administrator, and follow
+*Getting started*: add accounts, create the pool, create a volume, share a
+folder. Shares are on port 8080 (WebDAV) and 2222 (SFTP).
+
+Before you rely on it:
+
+- **Download the recovery key** from *Settings* and keep it somewhere safe.
+  Everything is encrypted with it; without it nobody, including you, can
+  restore the pool elsewhere.
+- **Use HTTPS** for access beyond your own machine: put TritonDrive behind a
+  reverse proxy with TLS and set `TD_PUBLIC_URL` to its `https://` address.
+  Windows only maps WebDAV drives with a password over HTTPS.
+- **Google Drive** accounts need a free Google OAuth client; the web app's
+  *Settings* page walks you through it.
+
+All options, HTTPS, Google sign-in, and moving to new hardware are covered in
+the [operations guide](docs/operations/README.md).
+
+## Status
+
+TritonDrive works end to end today: accounts, pool, volumes, encryption,
+redundancy and repair, WebDAV and SFTP shares, the web app, and importing a
+pool on new hardware, all covered by automated tests. It's young software:
+keep an independent backup of anything you can't afford to lose.
+
+Not there yet: SMB and NFS shares (planned through a FUSE mount with Samba),
+volume snapshots, and cloud key management (KMS). See the
+[roadmap notes](AGENTS.md#status).
+
+## For developers
+
+Everything builds and tests in Docker; no local Go or Node is needed.
+
+```bash
+docker compose -f build/docker/compose.test.yaml run --rm test   # Go: format, vet, race-enabled tests
+docker compose -f build/docker/compose.test.yaml run --rm web    # web app: type-check, tests, build
+```
+
+The code is a stack of four layers, each with a specification and a
+scenario-to-test matrix:
+
+| Layer | What it does | Spec |
+| --- | --- | --- |
+| 1. Pool | Provider drivers, placement, mirroring and parity, repair, cache | [layer1.md](docs/architecture/layer1.md) |
+| 2. Encryption | Per-file keys, authenticated encrypted frames, sealed secrets | [layer2.md](docs/architecture/layer2.md) |
+| 3. Files and shares | Volumes, directories, quotas, copy-on-write, WebDAV, SFTP | [layer3.md](docs/architecture/layer3.md) |
+| 4. Server and web app | Users, accounts, pool lifecycle, JSON API, React app | [layer4.md](docs/architecture/layer4.md) |
+
+Start with [AGENTS.md](AGENTS.md), the project guide for people and AI tools;
+then the [architecture overview](docs/architecture/README.md), the
+[decision records](docs/architecture/adr/), the [test map](test/README.md),
+and [releasing](docs/operations/releasing.md).
+
+<details>
+<summary>Repository layout</summary>
 
 ```
 build/       Container and packaging inputs
-configs/     Example configuration (real configs are gitignored)
-deployments/ Compose and orchestration manifests
-docs/        Architecture, decision records, operations
-scripts/     Developer scripts (POSIX sh)
+configs/     Example configuration
+deployments/ Compose file for running a node
+docs/        Architecture, decision records, operations, session history
 src/         Go module sources
-  cmd/         tritond (daemon), tritonctl (admin CLI)
-  internal/    The layers -- see docs/architecture/README.md
-test/        Integration and end-to-end tests
-web/         Layer 4 web application
+  cmd/         tritond (daemon), tritonctl (admin CLI, not written yet)
+  internal/
+    blockstore/  L1  backends (memory, folder, s3, gdrive), redundancy,
+                     cache, pool format, stack lifecycle
+    crypto/      L2  framed AEAD, per-file keys, sealed blobs; keys/ for KEKs
+    vfs/         L3a volumes, files, copy-on-write; meta/ is the namespace DB
+    adapter/     L3b webdav/, sftp/ shares; httpapi/ for the web app
+    server/      L4  control plane
+    webui/       L4  the embedded web app
+    e2e/             tests spanning layers
+test/        Test map and integration tests
+web/         The React + TypeScript web app
 ```
 
-`src/internal/` mirrors the layer model one-to-one:
-
-```
-blockstore/          L1   durable, immutable, content-addressed blocks
-  backend/           L1a  provider interface + registry; drivers:
-    memory/                 mock provider with fault injection
-    gdrive/ s3/ folder/     Google Drive, S3-compatible, local directory
-  redundancy/        L1b  replication / erasure coding, placement, repair,
-                          capacity, drain / rebalance / migrate, recovery
-  cache/             L1c  local disk cache
-  pool/                   superblock and metadata snapshots in the cloud
-  stack/                  pool lifecycle: create, open, import, maintenance
-crypto/              L2   framed AEAD, per-file data keys, copy-on-write,
-                          sealed blobs
-  keys/                   KEKs: key ring, local key, mock KMS, registry
-vfs/                 L3a  volumes, directories, files, copy-on-write, quotas
-  meta/                   transactional namespace database, block lifetime
-adapter/             L3b  file shares and the API
-  webdav/ sftp/           shares
-  httpapi/                the web application's JSON API
-server/              L4   control plane: users, accounts, pool lifecycle,
-                          shares, maintenance
-webui/               L4   the embedded web application (built from web/)
-sqlitedb/ keylock/        shared helpers
-auth/ config/ observability/   cross-cutting (placeholders)
-e2e/                      tests spanning layers (no production code)
-```
-
-The web application is React + TypeScript in `web/`; `tritond` embeds its
-build.
-
-## Getting started
-
-Everything runs in Docker; no local Go toolchain is needed. From the
-repository root:
-
-```bash
-docker compose -f build/docker/compose.test.yaml run --rm test
-```
-
-That runs what CI runs: gofmt check, `go vet`, and every unit test with the
-race detector. The web application's tests and build run the same way:
-
-```bash
-docker compose -f build/docker/compose.test.yaml run --rm web
-```
-
-See [test/README.md](test/README.md) for running a subset.
-
-With Go 1.26+ and make installed locally, the same targets work directly:
-
-```bash
-make help     # list targets
-make check    # gofmt check, vet, unit tests
-make test-l1  # Layer 1 tests only, verbose
-make build    # build into ./bin
-```
-
-## Documentation
-
-- [AGENTS.md](AGENTS.md) — start here: project guide for people and AI tools
-- [Architecture](docs/architecture/README.md) — layers, contracts, build order
-- [Layer 1 specification](docs/architecture/layer1.md) — the storage pool's
-  requirements and design
-- [Layer 2 specification](docs/architecture/layer2.md) — encryption: design,
-  threat model and the scenario-to-test matrix
-- [Layer 3 specification](docs/architecture/layer3.md) — volumes, files,
-  block lifetime, WebDAV and SFTP shares
-- [Layer 4 specification](docs/architecture/layer4.md) — the control plane,
-  API, web application and redundancy profiles
-- [Decision records](docs/architecture/adr/) — why Go, why two granularities,
-  why the cache holds ciphertext, where placement lives, how providers plug
-  in, who verifies range reads, the pool format, who owns block lifetime,
-  per-block keys, WebDAV and SFTP before SMB, the control plane, delayed
-  block deletion, provider accounts and Google sign-in
-- [Session history](docs/history/) — what was decided in each working session
-- [Operations](docs/operations/README.md) — running, setting up and
-  recovering a node
-
-## Build order
-
-Bottom up. The milestone that proves the foundation is **write a file, destroy
-a backend, read it back byte-identical** — before a line of S3 or SFTP is
-written. The adapters are the easy part; the block store and the VFS are where
-this succeeds or fails.
-
-That milestone passes at the block level:
-`TestMilestoneDestroyABackend` in `src/internal/blockstore/stack` writes
-blocks, destroys a provider account, reads everything back byte-identical
-with an empty cache, then rebuilds full redundancy and survives losing a
-second account. At the system level, `TestNASEndToEnd` in `src/cmd/tritond`
-sets a node up through its API and moves files through WebDAV and SFTP
-across a restart.
+</details>
 
 ## License
 

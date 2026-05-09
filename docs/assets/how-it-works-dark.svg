@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="t d">
+  <title id="t">How TritonDrive works</title>
+  <desc id="d">Your computers connect to TritonDrive over WebDAV, SFTP or the web app. TritonDrive keeps volumes and files, encrypts everything, and spreads it with mirroring or parity across storage you already have: Google Drive accounts, S3-compatible buckets and local disks. Providers only see encrypted blocks, and losing an account loses nothing.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#6e7681"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+      .head { font-size: 13px; font-weight: 600; fill: #9198a1; letter-spacing: 0.06em; }
+      .title { font-size: 15px; font-weight: 600; fill: #e6edf3; }
+      .sub { font-size: 12.5px; fill: #9198a1; }
+      .card { fill: #161b22; stroke: #30363d; stroke-width: 1; }
+      .core { fill: #0f1d3a; stroke: #3b82f6; stroke-width: 1.5; }
+      .layer { fill: #111a2e; stroke: #2b4a8a; stroke-width: 1; }
+      .ltitle { font-size: 14px; font-weight: 600; fill: #8cb6ff; }
+      .brand { font-size: 18px; font-weight: 700; fill: #e6edf3; }
+      .wire { stroke: #6e7681; stroke-width: 1.5; fill: none; }
+      .badge { fill: #0f2a1a; stroke: #22c55e; stroke-width: 1; }
+      .btext { font-size: 13.5px; font-weight: 600; fill: #4ade80; }
+      .dot { fill: #3b82f6; }
+    </style>
+  </defs>
+
+  <!-- Column headings -->
+  <text class="head" x="150" y="36" text-anchor="middle">YOUR DEVICES</text>
+  <text class="head" x="500" y="36" text-anchor="middle">TRITONDRIVE</text>
+  <text class="head" x="850" y="36" text-anchor="middle">STORAGE YOU ALREADY HAVE</text>
+
+  <!-- Devices -->
+  <rect class="card" x="30" y="70" width="240" height="76" rx="10"/>
+  <text class="title" x="48" y="103">Windows · macOS · Linux</text>
+  <text class="sub" x="48" y="125">Map a network drive (WebDAV)</text>
+
+  <rect class="card" x="30" y="165" width="240" height="76" rx="10"/>
+  <text class="title" x="48" y="198">Any SFTP client</text>
+  <text class="sub" x="48" y="220">FileZilla, WinSCP, Cyberduck</text>
+
+  <rect class="card" x="30" y="260" width="240" height="76" rx="10"/>
+  <text class="title" x="48" y="293">Web browser</text>
+  <text class="sub" x="48" y="315">Set up, browse and share</text>
+
+  <!-- Device links -->
+  <line class="wire" x1="274" y1="108" x2="336" y2="108" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="wire" x1="274" y1="203" x2="336" y2="203" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="wire" x1="274" y1="298" x2="336" y2="298" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+  <!-- TritonDrive -->
+  <rect class="core" x="340" y="56" width="320" height="320" rx="14"/>
+  <text class="brand" x="500" y="86" text-anchor="middle">TritonDrive</text>
+
+  <rect class="layer" x="358" y="102" width="284" height="58" rx="9"/>
+  <circle class="dot" cx="376" cy="131" r="4"/>
+  <text class="ltitle" x="390" y="126">Shares and web app</text>
+  <text class="sub" x="390" y="146">WebDAV · SFTP · users and access</text>
+
+  <rect class="layer" x="358" y="168" width="284" height="58" rx="9"/>
+  <circle class="dot" cx="376" cy="197" r="4"/>
+  <text class="ltitle" x="390" y="192">Volumes and files</text>
+  <text class="sub" x="390" y="212">Folders, size limits, copy-on-write</text>
+
+  <rect class="layer" x="358" y="234" width="284" height="58" rx="9"/>
+  <circle class="dot" cx="376" cy="263" r="4"/>
+  <text class="ltitle" x="390" y="258">Encryption</text>
+  <text class="sub" x="390" y="278">AES-256-GCM with your own key</text>
+
+  <rect class="layer" x="358" y="300" width="284" height="58" rx="9"/>
+  <circle class="dot" cx="376" cy="329" r="4"/>
+  <text class="ltitle" x="390" y="324">Redundancy</text>
+  <text class="sub" x="390" y="344">Mirror or parity, self-repairing</text>
+
+  <!-- Storage links -->
+  <line class="wire" x1="664" y1="95" x2="726" y2="95" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="wire" x1="664" y1="175" x2="726" y2="175" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="wire" x1="664" y1="255" x2="726" y2="255" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line class="wire" x1="664" y1="335" x2="726" y2="335" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+
+  <!-- Storage -->
+  <rect class="card" x="730" y="62" width="240" height="66" rx="10"/>
+  <text class="title" x="748" y="91">Google Drive</text>
+  <text class="sub" x="748" y="112">Your account</text>
+
+  <rect class="card" x="730" y="142" width="240" height="66" rx="10"/>
+  <text class="title" x="748" y="171">Google Drive</text>
+  <text class="sub" x="748" y="192">A family member's account</text>
+
+  <rect class="card" x="730" y="222" width="240" height="66" rx="10"/>
+  <text class="title" x="748" y="251">S3, R2, B2, Wasabi</text>
+  <text class="sub" x="748" y="272">Any S3-compatible bucket</text>
+
+  <rect class="card" x="730" y="302" width="240" height="66" rx="10"/>
+  <text class="title" x="748" y="331">Local or USB disk</text>
+  <text class="sub" x="748" y="352">Any mounted folder</text>
+
+  <!-- Promise -->
+  <rect class="badge" x="190" y="404" width="620" height="44" rx="22"/>
+  <text class="btext" x="500" y="431" text-anchor="middle">Providers only ever see encrypted blocks · losing an account loses nothing</text>
+</svg>

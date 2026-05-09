@@ -208,7 +208,7 @@ describe("Pool", () => {
         ],
       },
       "GET /api/accounts": [account("a", { in_pool: true }), account("b", { in_pool: true, draining: true }), account("c")],
-      "GET /api/profiles": [profile("single", 1, true), profile("parity", 3, false)],
+      "GET /api/profiles": [profile("single", 1, true), { ...profile("mirror", 2, true), free_data: 3.39 * 1024 ** 4 }, profile("parity", 3, false)],
       "POST /api/pool/accounts/a/drain": undefined,
       "POST /api/pool/accounts": undefined,
       "POST /api/pool/snapshot": undefined,
@@ -224,6 +224,8 @@ describe("Pool", () => {
     expect(screen.getByText(/failed: boom/)).toBeInTheDocument();
     expect(screen.getByText("Draining b")).toBeInTheDocument();
     expect(screen.getByText("Needs 3 accounts")).toBeInTheDocument();
+    expect(screen.getByText("Room for any amount of data")).toBeInTheDocument(); // single: no known limit
+    expect(screen.getByText("Room for 3.39 TB of data")).toBeInTheDocument(); // units stay upper case
     expect(screen.getByText("Drained")).toBeInTheDocument();
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Drain" }));

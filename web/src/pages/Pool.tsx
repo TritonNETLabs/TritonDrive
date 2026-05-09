@@ -334,7 +334,7 @@ function Profiles({ profiles }: { profiles: Profile[] }) {
             </div>
             {pr.available && (
               <div className="faint small" style={{ marginTop: 6 }}>
-                Room for {formatFree(pr.free_data).toLowerCase()}
+                Room for {pr.free_data < 0 ? "any amount of data" : `${formatBytes(pr.free_data)} of data`}
               </div>
             )}
           </div>
