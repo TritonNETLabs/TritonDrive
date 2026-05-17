@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -47,14 +49,21 @@ func (a *API) Handler() http.Handler {
 		a.Log = slog.Default()
 	}
 	m := http.NewServeMux()
-	open := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, false)) }
-	auth := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, true)) }
+	open := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelOpen)) }
+	user := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelUser)) }
+	auth := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelAdmin)) }
 
 	open("GET /api/state", a.state)
 	open("POST /api/setup", a.setup)
 	open("POST /api/login", a.login)
 	open("POST /api/logout", a.logout)
-	auth("GET /api/me", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, userOf(r)) })
+	open("GET /api/auth/oidc/start", a.startSSO)
+	open("GET "+server.CallbackPath, a.finishSSO)
+	open("GET /api/auth/link", a.loginLink)
+
+	user("GET /api/me", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, userOf(r)) })
+	user("GET /api/me/shares", a.myShares)
+	user("POST /api/me/share-password", a.sharePassword)
 
 	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
 	auth("GET /api/accounts", a.accounts)
@@ -108,16 +117,22 @@ func (a *API) Handler() http.Handler {
 	return m
 }
 
-// guard applies the CSRF header check and, when signedIn is set, requires
-// an administrator's session.
-func (a *API) guard(h http.HandlerFunc, signedIn bool) http.Handler {
+// Access levels for routes.
+const (
+	levelOpen  = iota // anyone
+	levelUser         // anyone signed in
+	levelAdmin        // administrators
+)
+
+// guard applies the CSRF header check and the route's access level.
+func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-TritonDrive") != "1" {
 			fail(w, http.StatusForbidden, "csrf", "missing the X-TritonDrive request header")
 			return
 		}
-		if signedIn {
+		if level > levelOpen {
 			c, err := r.Cookie(CookieName)
 			if err != nil {
 				fail(w, http.StatusUnauthorized, "signed_out", "sign in first")
@@ -126,6 +141,10 @@ func (a *API) guard(h http.HandlerFunc, signedIn bool) http.Handler {
 			u, err := a.S.Session(r.Context(), c.Value)
 			if err != nil {
 				fail(w, http.StatusUnauthorized, "signed_out", "your session has ended; sign in again")
+				return
+			}
+			if level == levelAdmin && !u.Admin {
+				fail(w, http.StatusForbidden, "admin_only", "only administrators may do this")
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, u))
@@ -160,6 +179,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "no_pool"
 	case errors.Is(err, vfs.ErrNoSpace):
 		return http.StatusInsufficientStorage, "no_space"
+	case errors.Is(err, server.ErrReauth):
+		return http.StatusForbidden, "reauth"
 	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir):
 		return http.StatusBadRequest, "invalid"
 	case errors.Is(err, server.ErrDenied), errors.Is(err, fs.ErrPermission):
@@ -221,11 +242,12 @@ func (a *API) setCookie(w http.ResponseWriter, token string, maxAge int) {
 }
 
 type stateReply struct {
-	SetupNeeded bool         `json:"setup_needed"`
-	User        *server.User `json:"user"`
-	Pool        bool         `json:"pool"`
-	Version     string       `json:"version"`
-	SFTPPort    int          `json:"sftp_port"`
+	SetupNeeded bool          `json:"setup_needed"`
+	User        *server.User  `json:"user"`
+	Pool        bool          `json:"pool"`
+	Version     string        `json:"version"`
+	SFTPPort    int           `json:"sftp_port"`
+	SignIn      server.SignIn `json:"sign_in"`
 }
 
 func (a *API) state(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +256,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, SignIn: a.S.SignIn()}
 	if c, err := r.Cookie(CookieName); err == nil {
 		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
 			st.User = &u
@@ -262,6 +284,10 @@ func (a *API) setup(w http.ResponseWriter, r *http.Request) {
 func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	var c credentials
 	if !decode(w, r, &c) {
+		return
+	}
+	if si := a.S.SignIn(); !si.Password {
+		fail(w, http.StatusForbidden, "sso_only", "password sign-in is off; sign in with "+si.SSO)
 		return
 	}
 	tok, u, err := a.S.Login(r.Context(), c.Username, c.Password)
@@ -293,12 +319,121 @@ func (a *API) recoveryKey(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	key, err := a.S.RecoveryKey(r.Context(), userOf(r).Name, body.Password)
+	c, _ := r.Cookie(CookieName) // present: guard checked the session
+	key, err := a.S.RecoveryKey(r.Context(), c.Value, body.Password)
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
 	reply(w, http.StatusOK, map[string]string{"key": string(key)})
+}
+
+// ---- Sign-in through an identity provider -------------------------------------------
+
+// ssoCookie binds a sign-in at the identity provider to the browser that
+// started it, so a sign-in cannot be finished in another browser (login
+// CSRF).
+const ssoCookie = "td_sso"
+
+// page limits where the browser returns to: a page of the web application.
+var page = regexp.MustCompile(`^[a-z]{0,20}$`)
+
+func (a *API) setSSOCookie(w http.ResponseWriter, state string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: ssoCookie, Value: state, Path: "/api/auth/oidc/", HttpOnly: true, Secure: a.SecureCookies,
+		SameSite: http.SameSiteLaxMode, MaxAge: maxAge,
+	})
+}
+
+// back sends the browser to a page of the web application, with an error
+// or a flag in the page's query.
+func back(w http.ResponseWriter, r *http.Request, pg, query string) {
+	if !page.MatchString(pg) {
+		pg = ""
+	}
+	dest := "/#/" + pg
+	if query != "" {
+		dest += "?" + query
+	}
+	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+// startSSO sends the browser to the identity provider. reauth=1 asks the
+// person to sign in again; return names the page to come back to.
+func (a *API) startSSO(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	u, state, err := a.S.StartSSO(r.Context(), q.Get("reauth") == "1", q.Get("return"))
+	if err != nil {
+		if st, _ := status(err); st == http.StatusInternalServerError {
+			a.Log.Error("starting a sign-in failed", "err", err)
+		}
+		back(w, r, q.Get("return"), "error="+url.QueryEscape(err.Error()))
+		return
+	}
+	a.setSSOCookie(w, state, 600)
+	http.Redirect(w, r, u, http.StatusSeeOther)
+}
+
+// finishSSO is where the identity provider sends the browser back. It
+// always redirects to the web application, with any error in the page's
+// query.
+func (a *API) finishSSO(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	state := q.Get("state")
+	c, err := r.Cookie(ssoCookie)
+	a.setSSOCookie(w, "", -1)
+	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
+		back(w, r, "", "error="+url.QueryEscape("This sign-in was started in another browser, or took too long. Start again."))
+		return
+	}
+	if e := q.Get("error"); e != "" {
+		// The provider said no, or the person cancelled. Use up the
+		// attempt and go back where it started.
+		res, _ := a.S.FinishSSO(r.Context(), state, "")
+		msg := "Sign-in was not completed: " + e
+		if d := q.Get("error_description"); d != "" {
+			msg += " (" + d + ")"
+		}
+		back(w, r, res.Return, "error="+url.QueryEscape(msg))
+		return
+	}
+	res, err := a.S.FinishSSO(r.Context(), state, q.Get("code"))
+	if err != nil {
+		if st, _ := status(err); st == http.StatusInternalServerError {
+			a.Log.Error("finishing a sign-in failed", "err", err)
+		}
+		back(w, r, res.Return, "error="+url.QueryEscape(err.Error()))
+		return
+	}
+	a.setCookie(w, res.Token, 0)
+	if res.Reauth {
+		back(w, r, res.Return, "confirmed=1")
+		return
+	}
+	back(w, r, res.Return, "")
+}
+
+// loginLink signs in with a link printed by `tritond login-link`.
+func (a *API) loginLink(w http.ResponseWriter, r *http.Request) {
+	tok, _, err := a.S.UseLoginLink(r.Context(), r.URL.Query().Get("token"))
+	if err != nil {
+		back(w, r, "", "error="+url.QueryEscape(err.Error()))
+		return
+	}
+	a.setCookie(w, tok, 0)
+	back(w, r, "", "")
+}
+
+// ---- The signed-in user's own shares ------------------------------------------------
+
+func (a *API) myShares(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.SharesFor(r.Context(), userOf(r).Name)
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) sharePassword(w http.ResponseWriter, r *http.Request) {
+	pw, err := a.S.SetSharePassword(r.Context(), userOf(r).Name)
+	a.respond(w, r, http.StatusOK, map[string]string{"password": pw}, err)
 }
 
 // ---- Accounts ---------------------------------------------------------------------

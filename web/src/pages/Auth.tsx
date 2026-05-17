@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { Layers, Lock, Share2 } from "lucide-react";
-import { api } from "../api";
-import { Button, ErrorBanner, Logo, TextField, useAction } from "../components";
+import { Layers, Lock, LogIn, Share2 } from "lucide-react";
+import { api, type SignIn, ssoURL } from "../api";
+import { Alert, Button, ErrorBanner, LinkButton, Logo, TextField, useAction } from "../components";
 
 /** AuthLayout is the split screen used for setup and sign-in. */
 function AuthLayout({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
@@ -72,7 +72,10 @@ export function Setup({ onDone }: { onDone: () => void }) {
   );
 }
 
-export function Login({ onDone }: { onDone: () => void }) {
+/** Login signs in: through the identity provider when there is one, else
+ * with an administrator's password. error is a failed sign-in the server
+ * sent the browser back with. */
+export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: SignIn; error?: string | null }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
   const act = useAction();
@@ -80,12 +83,31 @@ export function Login({ onDone }: { onDone: () => void }) {
     e.preventDefault();
     if (await act.run(() => api.login(name.trim(), password))) onDone();
   };
+  if (signIn.sso) {
+    return (
+      <AuthLayout title="Sign in" intro={`Sign in with your ${signIn.sso} account to manage the NAS or see the shares you can use.`}>
+        {error && (
+          <Alert tone="bad" title="Sign-in didn't work.">
+            {error}
+          </Alert>
+        )}
+        <LinkButton href={ssoURL()} variant="primary" className="block" icon={LogIn}>
+          Sign in with {signIn.sso}
+        </LinkButton>
+        {signIn.admin_group && (
+          <p className="faint small" style={{ marginTop: 16, marginBottom: 0 }}>
+            Members of the <strong>{signIn.admin_group}</strong> group are administrators.
+          </p>
+        )}
+      </AuthLayout>
+    );
+  }
   return (
     <AuthLayout title="Sign in" intro="Sign in with an administrator account.">
       <form onSubmit={submit}>
         <TextField label="User name" value={name} onChange={setName} required autoFocus autoComplete="username" />
         <TextField label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />
-        <ErrorBanner error={act.error} />
+        <ErrorBanner error={act.error ?? error} />
         <Button variant="primary" className="block" loading={act.busy}>
           Sign in
         </Button>

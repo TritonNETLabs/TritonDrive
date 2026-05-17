@@ -13,7 +13,9 @@ docker compose -f deployments/compose.yaml up -d --build
 Or run a published image from Docker Hub (amd64 and arm64); how images are
 built and published is in [releasing.md](releasing.md).
 
-Open `http://localhost:8080`. The first visit creates the administrator.
+Open `http://localhost:8080`. The first visit creates the administrator,
+unless people sign in through an identity provider such as authentik (see
+[Sign in with authentik](#sign-in-with-authentik-or-another-openid-connect-provider)).
 Configuration is environment variables ([configs/tritond.env.example](../../configs/tritond.env.example));
 everything else is set up in the web application and kept in the
 `/var/lib/tritondrive` volume.
@@ -24,11 +26,89 @@ everything else is set up in the web application and kept in the
 | `TD_LISTEN` | `:8080` | Web application, API, WebDAV |
 | `TD_SFTP_LISTEN` | `:2222` | SFTP, or `off` |
 | `TD_SFTP_PUBLIC_PORT` | listening port | SFTP port shown in share addresses |
-| `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in |
+| `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
 | `TD_KEK` | key file in the data directory | `local:///path` or `env://VAR` |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
 | `TD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `TD_OIDC_ISSUER` | none | Sign in through this OpenID Connect provider; turns password sign-in off |
+| `TD_OIDC_CLIENT_ID` | none | The provider's client ID for TritonDrive |
+| `TD_OIDC_CLIENT_SECRET`, `TD_OIDC_CLIENT_SECRET_FILE` | none | Its client secret, or a file holding it |
+| `TD_OIDC_ADMIN_GROUP` | none, required | Members of this provider group are administrators |
+| `TD_OIDC_NAME` | `single sign-on` | Shown on the sign-in button, such as `authentik` |
+| `TD_OIDC_SCOPES` | `openid profile email` | Scopes to ask for |
+| `TD_OIDC_GROUPS_CLAIM` | `groups` | The claim that lists a person's groups |
+
+## Sign in with authentik (or another OpenID Connect provider)
+
+With a provider, people sign in to the web application there, and
+TritonDrive takes passwords only for shares (ADR-0015):
+
+- **Administrators** are the members of one group, checked every time they
+  sign in. There is no setup page: the first member to sign in is the first
+  administrator. Roles are changed in the provider, not here.
+- **Everyone else** the provider lets in signs in to *My shares*: the
+  shares they can use and how to connect. Who may sign in at all is set in
+  the provider (in authentik, the application's bindings).
+- **Shares still need a password**, because network drives and SFTP clients
+  cannot sign in through a browser. Each person makes their own *share
+  password* (on *My shares*, or *Settings* for administrators) and uses it
+  with their TritonDrive user name. Administrators can add local share-only
+  users for devices such as scanners.
+- Sessions last 12 hours; group changes apply at the next sign-in.
+
+### authentik
+
+1. **Group.** *Directory → Groups → Create*: `tritondrive-admins`. Add
+   yourself (and anyone else who should manage the NAS).
+2. **Application and provider.** *Applications → Applications → Create with
+   provider*:
+   - Application: name `TritonDrive`, slug `tritondrive`.
+   - Provider type: *OAuth2/OpenID Provider*.
+   - Authorization flow: the default explicit or implicit consent flow.
+   - Client type: *Confidential*. Note the **Client ID** and **Client
+     Secret**.
+   - Redirect URI: *Strict*, `https://nas.example.com/api/auth/oidc/callback`
+     (your `TD_PUBLIC_URL` followed by `/api/auth/oidc/callback`).
+   - **Signing key: choose one**, such as *authentik Self-signed
+     Certificate*. Without it authentik signs tokens with the client secret,
+     which TritonDrive does not accept.
+   - Scopes: keep the defaults (`openid`, `email`, `profile`); authentik's
+     *profile* scope carries the `groups` claim.
+   - Bindings: optionally limit the application to the people or groups who
+     should use the NAS.
+3. **Issuer.** Open the provider: *OpenID Configuration Issuer* is
+   `https://auth.example.com/application/o/tritondrive/`. Copy it exactly,
+   with the trailing slash.
+4. **TritonDrive.** Set, then restart:
+
+   ```bash
+   TD_PUBLIC_URL=https://nas.example.com
+   TD_OIDC_ISSUER=https://auth.example.com/application/o/tritondrive/
+   TD_OIDC_CLIENT_ID=<client ID>
+   TD_OIDC_CLIENT_SECRET=<client secret>     # or TD_OIDC_CLIENT_SECRET_FILE=/run/secrets/oidc
+   TD_OIDC_ADMIN_GROUP=tritondrive-admins
+   TD_OIDC_NAME=authentik
+   ```
+
+5. Open TritonDrive and choose *Sign in with authentik*.
+
+Other providers work the same way: Keycloak needs a *groups* mapper on the
+client (set `TD_OIDC_SCOPES` if it lives in its own scope), and the
+provider must sign ID tokens with a published key (RS256 or ES256).
+
+### When the provider is down
+
+Shares keep working. To reach the web application, make a one-time login
+link where the daemon runs and open it within 10 minutes:
+
+```bash
+docker exec tritondrive tritond login-link alice                              # docker run
+docker compose -f deployments/compose.yaml exec tritondrive tritond login-link alice   # compose
+```
+
+It works for any administrator, with or without a provider, so it also
+rescues a forgotten password.
 
 ## Setting up the NAS
 
@@ -64,14 +144,15 @@ node behind a TLS proxy (or set `TD_TLS_CERT`/`TD_TLS_KEY`) and set
 
 Everything — file contents, file names in snapshots, provider credentials —
 is sealed with the node's key-encryption key. *Settings → Recovery key*
-downloads it after you re-enter your password. Keep it away from the machine.
+downloads it after you re-enter your password (or, with an identity
+provider, sign in there again). Keep it away from the machine.
 Without it a pool cannot be imported anywhere, by anyone.
 
 ## Move to a new machine, or recover from a lost one
 
 1. Start a fresh node **with the old key**: `TD_KEK=local:///path/to/recovery.key`.
-2. Create an administrator, and register the pool's accounts under **the same
-   account names** as before.
+2. Create an administrator (or sign in through the identity provider), and
+   register the pool's accounts under **the same account names** as before.
 3. *Storage pool → Look for pools*, then *Import*. The node restores the
    newest metadata snapshot (taken every 15 minutes and at shutdown):
    volumes, files, shares and share users. Changes after that snapshot are

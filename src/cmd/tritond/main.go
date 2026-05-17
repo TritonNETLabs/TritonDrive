@@ -12,6 +12,23 @@
 //	TD_TLS_CERT,
 //	TD_TLS_KEY       serve HTTPS directly            (plain HTTP)
 //	TD_LOG_LEVEL     debug, info, warn, error        info
+//
+// Signing in through an OpenID Connect provider such as authentik (all
+// optional; setting TD_OIDC_ISSUER turns it on and password sign-in to the
+// web application off):
+//
+//	TD_OIDC_ISSUER              issuer URL, exactly as the provider states it
+//	TD_OIDC_CLIENT_ID           client ID
+//	TD_OIDC_CLIENT_SECRET       client secret, or
+//	TD_OIDC_CLIENT_SECRET_FILE  a file holding it (Docker secrets)
+//	TD_OIDC_ADMIN_GROUP         members of this group are administrators (required)
+//	TD_OIDC_NAME                shown on the sign-in button      single sign-on
+//	TD_OIDC_SCOPES              space-separated scopes           openid profile email
+//	TD_OIDC_GROUPS_CLAIM        claim listing groups             groups
+//
+// Subcommands: version; healthcheck; login-link <administrator>, which
+// prints a one-time sign-in link for when the provider is down or a
+// password is lost.
 package main
 
 import (
@@ -57,6 +74,12 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "login-link":
+			if err := loginLink(context.Background(), os.Getenv, os.Args[2:], os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, "tritond login-link:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -74,6 +97,7 @@ type options struct {
 	sftpPublicPort                              int
 	tlsCert, tlsKey                             string
 	logLevel                                    slog.Level
+	oidc                                        *server.OIDCConfig
 	// test tuning
 	crypto       crypto.Options
 	passwordCost int
@@ -116,7 +140,78 @@ func loadOptions(env func(string) string) (options, error) {
 	if (o.tlsCert == "") != (o.tlsKey == "") {
 		return o, errors.New("set both TD_TLS_CERT and TD_TLS_KEY, or neither")
 	}
+	if o.oidc, err = loadOIDC(get, o.publicURL); err != nil {
+		return o, err
+	}
 	return o, nil
+}
+
+// loadOIDC reads the TD_OIDC_* settings; nil when TD_OIDC_ISSUER is unset.
+func loadOIDC(get func(k, def string) string, publicURL string) (*server.OIDCConfig, error) {
+	iss := get("TD_OIDC_ISSUER", "")
+	if iss == "" {
+		return nil, nil
+	}
+	c := &server.OIDCConfig{
+		Issuer: iss, ClientID: get("TD_OIDC_CLIENT_ID", ""), ClientSecret: get("TD_OIDC_CLIENT_SECRET", ""),
+		AdminGroup: get("TD_OIDC_ADMIN_GROUP", ""), Name: get("TD_OIDC_NAME", "single sign-on"),
+		GroupsClaim: get("TD_OIDC_GROUPS_CLAIM", "groups"),
+	}
+	if sc := get("TD_OIDC_SCOPES", ""); sc != "" {
+		c.Scopes = strings.Fields(sc)
+	}
+	if f := get("TD_OIDC_CLIENT_SECRET_FILE", ""); f != "" {
+		if c.ClientSecret != "" {
+			return nil, errors.New("set TD_OIDC_CLIENT_SECRET or TD_OIDC_CLIENT_SECRET_FILE, not both")
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("TD_OIDC_CLIENT_SECRET_FILE: %w", err)
+		}
+		c.ClientSecret = strings.TrimSpace(string(raw))
+	}
+	if u, err := url.Parse(iss); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("TD_OIDC_ISSUER %q: want an http or https URL", iss)
+	}
+	switch {
+	case c.ClientID == "":
+		return nil, errors.New("TD_OIDC_ISSUER needs TD_OIDC_CLIENT_ID")
+	case c.AdminGroup == "":
+		return nil, errors.New("TD_OIDC_ISSUER needs TD_OIDC_ADMIN_GROUP: members of that group are administrators")
+	case publicURL == "":
+		return nil, errors.New("TD_OIDC_ISSUER needs TD_PUBLIC_URL: the provider sends people back to it")
+	}
+	return c, nil
+}
+
+// loginLink prints a one-time link that signs an administrator in to the
+// web application, for when the identity provider is down or a password
+// is lost. Run it where the daemon runs, for example
+// `docker exec tritondrive tritond login-link alice`.
+func loginLink(ctx context.Context, env func(string) string, args []string, out io.Writer) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return errors.New("usage: tritond login-link <administrator>")
+	}
+	o, err := loadOptions(env)
+	if err != nil {
+		return err
+	}
+	tok, err := server.CreateLoginLink(ctx, o.dataDir, args[0])
+	if err != nil {
+		return err
+	}
+	base := o.publicURL
+	if base == "" {
+		scheme := "http"
+		if o.tlsCert != "" {
+			scheme = "https"
+		}
+		_, port, _ := net.SplitHostPort(o.listen)
+		base = scheme + "://localhost:" + port
+	}
+	fmt.Fprintf(out, "Open this link within 10 minutes to sign in as %s. It works once.\n\n  %s/api/auth/link?token=%s\n",
+		strings.ToLower(args[0]), base, tok)
+	return nil
 }
 
 // parseSize reads "2GiB", "500MB", "1024" (bytes) or "0".
@@ -238,7 +333,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	}
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort,
-		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost,
+		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 	})
 	if err != nil {
 		return err
@@ -280,7 +375,11 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 		go func() { errs <- ss.Serve(ctx, sftpLn) }()
 		sftpAddr = sftpLn.Addr().String()
 	}
-	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir)
+	signIn := "password"
+	if o.oidc != nil {
+		signIn = "oidc " + o.oidc.Issuer
+	}
+	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir, "sign_in", signIn)
 	if ready != nil {
 		ready(httpLn.Addr().String(), sftpAddr)
 	}

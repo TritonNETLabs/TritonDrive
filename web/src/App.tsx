@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Cloud, Database, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
+import { Cloud, Database, FolderOpen, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
 import { api, type PoolStatus, type State } from "./api";
 import { Alert, Avatar, Button, Logo, healthToneOf, message } from "./components";
 import { formatAgo } from "./format";
@@ -12,6 +12,7 @@ import { Pool } from "./pages/Pool";
 import { Volumes } from "./pages/Volumes";
 import { Files } from "./pages/Files";
 import { Shares } from "./pages/Shares";
+import { MyShares } from "./pages/MyShares";
 import { Settings } from "./pages/Settings";
 
 const nav: { group: string; items: { page: string; label: string; icon: LucideIcon }[] }[] = [
@@ -25,6 +26,12 @@ const nav: { group: string; items: { page: string; label: string; icon: LucideIc
     ],
   },
   { group: "Sharing", items: [{ page: "shares", label: "Shares & users", icon: Share2 }] },
+  { group: "System", items: [{ page: "settings", label: "Settings", icon: SettingsIcon }] },
+];
+
+/** shareUserNav is the menu of people who are not administrators. */
+const shareUserNav: typeof nav = [
+  { group: "Sharing", items: [{ page: "", label: "My shares", icon: FolderOpen }] },
   { group: "System", items: [{ page: "settings", label: "Settings", icon: SettingsIcon }] },
 ];
 
@@ -72,7 +79,7 @@ export function App() {
     return <Setup onDone={refresh} />;
   }
   if (!state.user) {
-    return <Login onDone={refresh} />;
+    return <Login onDone={refresh} signIn={state.sign_in} error={route.query.get("error")} />;
   }
   return <Shell state={state} route={route} onChange={refresh} theme={theme} setTheme={setTheme} />;
 }
@@ -85,11 +92,15 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
   // The pool status in the sidebar follows navigation, and closes the drawer.
   useEffect(() => {
     setOpen(false);
-    api.pool().then(setPool, () => setPool(null));
-  }, [routeKey]);
+    if (state.user?.admin) api.pool().then(setPool, () => setPool(null));
+  }, [routeKey, state.user?.admin]);
 
+  const user = state.user!;
+  const settings = <Settings user={user} signIn={state.sign_in} query={route.query} onSignOut={onChange} theme={theme} setTheme={setTheme} />;
   let page;
-  switch (route.page) {
+  if (!user.admin) {
+    page = route.page === "settings" ? settings : <MyShares user={user} sftpPort={state.sftp_port} ssoName={state.sign_in.sso} />;
+  } else switch (route.page) {
     case "accounts":
       page = <Accounts query={route.query} />;
       break;
@@ -103,10 +114,10 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       page = <Files volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} />;
       break;
     case "shares":
-      page = <Shares sftpPort={state.sftp_port} />;
+      page = <Shares sftpPort={state.sftp_port} signIn={state.sign_in} />;
       break;
     case "settings":
-      page = <Settings user={state.user!} onSignOut={onChange} theme={theme} setTheme={setTheme} />;
+      page = settings;
       break;
     default:
       page = <Dashboard />;
@@ -130,7 +141,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
           </div>
         </div>
         <nav className="nav">
-          {nav.map((g) => (
+          {(user.admin ? nav : shareUserNav).map((g) => (
             <div key={g.group} style={{ display: "contents" }}>
               <div className="nav-label">{g.group}</div>
               {g.items.map((n) => (
@@ -143,7 +154,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
           ))}
         </nav>
         <div className="sidebar-foot">
-          {pool?.exists ? (
+          {!user.admin ? null : pool?.exists ? (
             <a className="pool-pill" href="#/pool">
               <span className={`dot ${healthToneOf(pool.health)}`} />
               <span style={{ minWidth: 0 }}>
@@ -160,12 +171,12 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
             </a>
           ) : null}
           <div className="me">
-            <Avatar name={state.user!.name} />
+            <Avatar name={user.name} />
             <div style={{ minWidth: 0, flex: 1 }}>
               <div className="truncate" style={{ fontWeight: 600, fontSize: 13 }}>
-                {state.user!.name}
+                {user.name}
               </div>
-              <div className="faint small">Administrator</div>
+              <div className="faint small">{user.admin ? "Administrator" : "Share user"}</div>
             </div>
             <Button variant="ghost" size="sm" icon={ThemeIcon} aria-label={`Theme: ${theme}. Switch to ${nextTheme}`} title={`Theme: ${theme}`} onClick={() => setTheme(nextTheme)} />
             <Button variant="ghost" size="sm" icon={LogOut} aria-label="Sign out" title="Sign out" onClick={signOut} />

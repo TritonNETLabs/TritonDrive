@@ -994,7 +994,16 @@ func (s *Server) mergeSystem(ctx context.Context, path string) (users, shares in
 		return 0, 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO users (name, hash, admin, created) SELECT name, hash, admin, created FROM imported.users`)
+	// Databases from before schema 2 have no identity provider links.
+	var version int
+	if err := tx.QueryRowContext(ctx, `PRAGMA imported.user_version`).Scan(&version); err != nil {
+		return 0, 0, err
+	}
+	copyUsers := `INSERT OR IGNORE INTO users (name, hash, admin, created) SELECT name, hash, admin, created FROM imported.users`
+	if version >= 2 {
+		copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject) SELECT name, hash, admin, created, issuer, subject FROM imported.users`
+	}
+	res, err := tx.ExecContext(ctx, copyUsers)
 	if err != nil {
 		return 0, 0, err
 	}

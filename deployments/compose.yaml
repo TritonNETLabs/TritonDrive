@@ -3,7 +3,8 @@
 #   docker compose -f deployments/compose.yaml up -d --build
 #
 # then open http://localhost:8080 and create the administrator. See
-# docs/operations/README.md for HTTPS, Google sign-in and backups of the key.
+# docs/operations/README.md for HTTPS, Google sign-in, signing in with
+# authentik, and backups of the key.
 
 name: tritondrive
 
@@ -23,6 +24,14 @@ services:
       # share addresses are shown with it. Use https:// behind a TLS proxy.
       TD_PUBLIC_URL: ${TD_PUBLIC_URL:-http://localhost:8080}
       TD_CACHE_SIZE: ${TD_CACHE_SIZE:-2GiB}
+      # Sign in through authentik or another OpenID Connect provider: set
+      # these in deployments/.env (left empty, people sign in with
+      # passwords). See docs/operations/README.md.
+      TD_OIDC_ISSUER: ${TD_OIDC_ISSUER:-}
+      TD_OIDC_CLIENT_ID: ${TD_OIDC_CLIENT_ID:-}
+      TD_OIDC_CLIENT_SECRET: ${TD_OIDC_CLIENT_SECRET:-}
+      TD_OIDC_ADMIN_GROUP: ${TD_OIDC_ADMIN_GROUP:-}
+      TD_OIDC_NAME: ${TD_OIDC_NAME:-}
     volumes:
       - data:/var/lib/tritondrive
       # Local disks to register as "folder" accounts, for example:

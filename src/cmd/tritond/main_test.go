@@ -22,6 +22,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/server"
 )
 
 func TestOptions(t *testing.T) {
@@ -56,6 +57,87 @@ func TestOptions(t *testing.T) {
 	}
 	if err := run(context.Background(), env(map[string]string{"TD_LOG_LEVEL": "nope"}), io.Discard, nil); err == nil {
 		t.Error("run with bad options")
+	}
+}
+
+func TestOIDCOptions(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	base := map[string]string{
+		"TD_PUBLIC_URL": "https://nas.example.com", "TD_OIDC_ISSUER": "https://auth.example.com/application/o/tritondrive/",
+		"TD_OIDC_CLIENT_ID": "td", "TD_OIDC_CLIENT_SECRET": "s3cret", "TD_OIDC_ADMIN_GROUP": "tritondrive-admins",
+	}
+	with := func(k, v string) map[string]string {
+		m := map[string]string{}
+		for a, b := range base {
+			m[a] = b
+		}
+		if v == "" {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+		return m
+	}
+	o, err := loadOptions(env(base))
+	if err != nil || o.oidc == nil || o.oidc.Issuer != base["TD_OIDC_ISSUER"] || o.oidc.ClientSecret != "s3cret" ||
+		o.oidc.AdminGroup != "tritondrive-admins" || o.oidc.Name != "single sign-on" || o.oidc.GroupsClaim != "groups" || o.oidc.Scopes != nil {
+		t.Fatalf("oidc = %+v, %v", o.oidc, err)
+	}
+	if o, _ := loadOptions(env(nil)); o.oidc != nil {
+		t.Fatal("OIDC on without an issuer")
+	}
+	secret := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(secret, []byte("from-a-file\n"), 0o600)
+	m := with("TD_OIDC_CLIENT_SECRET", "")
+	m["TD_OIDC_CLIENT_SECRET_FILE"], m["TD_OIDC_NAME"], m["TD_OIDC_SCOPES"] = secret, "authentik", "openid profile email groups"
+	if o, err := loadOptions(env(m)); err != nil || o.oidc.ClientSecret != "from-a-file" || o.oidc.Name != "authentik" || len(o.oidc.Scopes) != 4 {
+		t.Fatalf("oidc = %+v, %v", o.oidc, err)
+	}
+	both := with("TD_OIDC_CLIENT_SECRET_FILE", secret)
+	missingFile := with("TD_OIDC_CLIENT_SECRET", "")
+	missingFile["TD_OIDC_CLIENT_SECRET_FILE"] = filepath.Join(t.TempDir(), "nope")
+	for name, m := range map[string]map[string]string{
+		"no client":      with("TD_OIDC_CLIENT_ID", ""),
+		"no admin group": with("TD_OIDC_ADMIN_GROUP", ""),
+		"no public URL":  with("TD_PUBLIC_URL", ""),
+		"bad issuer":     with("TD_OIDC_ISSUER", "auth.example.com"),
+		"two secrets":    both,
+		"missing secret": missingFile,
+	} {
+		if _, err := loadOptions(env(m)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestLoginLinkCommand(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := keys.NewLocal("test", bytes.Repeat([]byte{7}, 32))
+	ring, _ := keys.NewRing(key)
+	s, err := server.Open(context.Background(), server.Config{DataDir: dir, Keys: ring, PasswordCost: bcrypt.MinCost,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Setup(context.Background(), "admin", "correct horse")
+	s.Close()
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	var out bytes.Buffer
+	if err := loginLink(context.Background(), env(map[string]string{"TD_DATA_DIR": dir}), []string{"admin"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "http://localhost:8080/api/auth/link?token=") {
+		t.Fatalf("output = %q", out.String())
+	}
+	out.Reset()
+	if err := loginLink(context.Background(), env(map[string]string{"TD_DATA_DIR": dir, "TD_PUBLIC_URL": "https://nas.example.com"}), []string{"admin"}, &out); err != nil ||
+		!strings.Contains(out.String(), "https://nas.example.com/api/auth/link?token=") {
+		t.Fatalf("output = %q, %v", out.String(), err)
+	}
+	for _, args := range [][]string{nil, {"a", "b"}, {"--help"}, {"nobody"}} {
+		if err := loginLink(context.Background(), env(map[string]string{"TD_DATA_DIR": dir}), args, io.Discard); err == nil {
+			t.Errorf("login-link %v: accepted", args)
+		}
 	}
 }
 

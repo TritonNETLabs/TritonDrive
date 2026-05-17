@@ -1,8 +1,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
 import { Cloud, KeyRound, LogOut, Monitor, Moon, Palette, Sun } from "lucide-react";
-import { api, type User } from "../api";
+import { ApiError, api, browser, type SignIn, ssoURL, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
+import { SharePassword } from "./MyShares";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -22,12 +23,28 @@ function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud
   );
 }
 
-/** Settings: appearance, the Google OAuth client, the recovery key and
- * the session. */
-export function Settings({ user, onSignOut, theme, setTheme }: { user: User; onSignOut: () => void; theme?: Theme; setTheme?: (t: Theme) => void }) {
+/** Settings: appearance, the share password (for people signed in through
+ * the identity provider), the Google OAuth client and the recovery key
+ * (administrators), and the session. query carries the outcome of a
+ * confirming sign-in at the identity provider. */
+export function Settings({
+  user,
+  signIn = { password: true },
+  query,
+  onSignOut,
+  theme,
+  setTheme,
+}: {
+  user: User;
+  signIn?: SignIn;
+  query?: URLSearchParams;
+  onSignOut: () => void;
+  theme?: Theme;
+  setTheme?: (t: Theme) => void;
+}) {
   return (
     <>
-      <PageHeader title="Settings" subtitle="Appearance, Google sign-in, the recovery key, and your session." />
+      <PageHeader title="Settings" subtitle={user.admin ? "Appearance, Google sign-in, the recovery key, and your session." : "Appearance, your share password, and your session."} />
       <div className="stack" style={{ maxWidth: 820 }}>
         {theme && setTheme && (
           <Section icon={Palette} title="Appearance" subtitle="Follow your system, or choose light or dark.">
@@ -47,9 +64,10 @@ export function Settings({ user, onSignOut, theme, setTheme }: { user: User; onS
             </div>
           </Section>
         )}
-        <GoogleClient />
-        <RecoveryKey user={user} />
-        <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}.`}>
+        {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}
+        {user.admin && <GoogleClient />}
+        {user.admin && <RecoveryKey user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />}
+        <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}${user.sso && signIn.sso ? ` through ${signIn.sso}` : ""}.`}>
           <Button
             icon={LogOut}
             onClick={async () => {
@@ -115,28 +133,62 @@ function GoogleClient() {
   );
 }
 
-function RecoveryKey({ user }: { user: User }) {
+function save(key: string) {
+  const url = URL.createObjectURL(new Blob([key], { type: "application/octet-stream" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "tritondrive-recovery.key";
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** RecoveryKey downloads the key after proof: the password, or with an
+ * identity provider a fresh sign-in there (the server says when one is
+ * needed, and the browser goes to sign in and comes back confirmed). */
+function RecoveryKey({ user, signIn, confirmed, error }: { user: User; signIn: SignIn; confirmed?: boolean; error?: string | null }) {
   const [password, setPassword] = useState("");
   const act = useAction();
   const download = async (e: FormEvent) => {
     e.preventDefault();
     await act.run(async () => {
-      const { key } = await api.recoveryKey(password);
-      const url = URL.createObjectURL(new Blob([key], { type: "application/octet-stream" }));
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "tritondrive-recovery.key";
-      a.click();
-      URL.revokeObjectURL(url);
+      if (signIn.sso) {
+        try {
+          save((await api.recoveryKey()).key);
+        } catch (err) {
+          if (err instanceof ApiError && err.code === "reauth") {
+            browser.go(ssoURL({ reauth: true, page: "settings" }));
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+      save((await api.recoveryKey(password)).key);
       setPassword("");
     });
   };
+  const subtitle = "Everything in the pool is encrypted with this key. Keep a copy somewhere safe and away from this machine: without it, nobody can import the pool on new hardware.";
+  if (signIn.sso) {
+    return (
+      <Section icon={KeyRound} title="Recovery key" subtitle={subtitle}>
+        <form onSubmit={download}>
+          {confirmed && !act.error ? (
+            <Alert tone="ok">Confirmed. You can download the key for the next five minutes.</Alert>
+          ) : (
+            <p className="muted small" style={{ marginTop: 0 }}>
+              To confirm it's you, {signIn.sso} asks you to sign in again first.
+            </p>
+          )}
+          <ErrorBanner error={act.error ?? error} />
+          <Button icon={KeyRound} loading={act.busy}>
+            Download recovery key
+          </Button>
+        </form>
+      </Section>
+    );
+  }
   return (
-    <Section
-      icon={KeyRound}
-      title="Recovery key"
-      subtitle="Everything in the pool is encrypted with this key. Keep a copy somewhere safe and away from this machine: without it, nobody can import the pool on new hardware."
-    >
+    <Section icon={KeyRound} title="Recovery key" subtitle={subtitle}>
       <form onSubmit={download}>
         <div style={{ maxWidth: 380 }}>
           <TextField label={`Password for ${user.name}`} type="password" value={password} onChange={setPassword} required autoComplete="current-password" />

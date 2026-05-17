@@ -152,9 +152,23 @@ export function Button({
 }
 
 /** LinkButton is an anchor styled as a button. */
-export function LinkButton({ href, icon: Icon, children, variant = "secondary", size }: { href: string; icon?: LucideIcon; children: ReactNode; variant?: Variant; size?: "sm" }) {
+export function LinkButton({
+  href,
+  icon: Icon,
+  children,
+  variant = "secondary",
+  size,
+  className,
+}: {
+  href: string;
+  icon?: LucideIcon;
+  children: ReactNode;
+  variant?: Variant;
+  size?: "sm";
+  className?: string;
+}) {
   return (
-    <a href={href} className={["btn", variant !== "secondary" && variant, size].filter(Boolean).join(" ")}>
+    <a href={href} className={["btn", variant !== "secondary" && variant, size, className].filter(Boolean).join(" ")}>
       {Icon && <Icon size={size === "sm" ? 14 : 16} aria-hidden />}
       {children}
     </a>

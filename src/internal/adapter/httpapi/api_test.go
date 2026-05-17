@@ -109,7 +109,7 @@ func TestSessionFlow(t *testing.T) {
 	e := newEnv(t)
 	var st stateReply
 	e.call("GET", "/api/state", nil, http.StatusOK, &st)
-	if !st.SetupNeeded || st.User != nil || st.Pool || st.Version != "test" || st.SFTPPort != 2222 {
+	if !st.SetupNeeded || st.User != nil || st.Pool || st.Version != "test" || st.SFTPPort != 2222 || !st.SignIn.Password || st.SignIn.SSO != "" {
 		t.Fatalf("state = %+v", st)
 	}
 	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)

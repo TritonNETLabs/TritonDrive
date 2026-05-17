@@ -15,6 +15,7 @@ its REST API, and the React web application served from it.
 | L4-R6 | **File browser.** List, upload, download, create folders, rename and delete files in a volume from the browser. |
 | L4-R7 | **Recovery.** Download the recovery key (local KEK) after re-entering the password; the pool's metadata snapshots include the control-plane database, sealed. |
 | L4-R8 | **One container.** The daemon serves the API, the web application, WebDAV and SFTP; state lives in one data directory volume. |
+| L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; the recovery key needs a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
 
 ## Design
 
@@ -34,9 +35,17 @@ its REST API, and the React web application served from it.
   immutable caching of hashed assets, a placeholder page when not built).
   Hash routing, no client-side router dependency; a small `fetch` client
   with typed calls.
+- **`internal/auth`** is the OpenID Connect client (discovery, PKCE, ID
+  token checks, profile and groups claims); `server` turns an identity into
+  a user, a role and a session. Sessions record their kind (`password`,
+  `sso`, `link`) and when the person last authenticated. Routes are open,
+  for any signed-in user (`/api/me…`), or for administrators (the rest);
+  a user who is not an administrator gets `403 admin_only`. A recovery key
+  request without a fresh enough sign-in gets `403 reauth`.
 - **`cmd/tritond`** reads `TD_*` environment variables, creates the KEK file
   on first start, and serves HTTP (or HTTPS with `TD_TLS_CERT`/`TD_TLS_KEY`)
-  and SFTP; `tritond healthcheck` serves the image's health check.
+  and SFTP; `tritond healthcheck` serves the image's health check and
+  `tritond login-link <administrator>` prints a one-time sign-in link.
 
 ### Web design system
 
@@ -59,7 +68,9 @@ its REST API, and the React web application served from it.
 
 | Area | Endpoints |
 | --- | --- |
-| Session | `GET /api/state`, `POST /api/setup`, `POST /api/login`, `POST /api/logout`, `GET /api/me` |
+| Session | `GET /api/state` (includes how people sign in), `POST /api/setup`, `POST /api/login`, `POST /api/logout`, `GET /api/me` |
+| Provider sign-in | `GET /api/auth/oidc/start?reauth=1&return=<page>`, `GET /api/auth/oidc/callback`, `GET /api/auth/link?token=` (all redirect back to the web application, with `error=` or `confirmed=1` in the page's query) |
+| Own shares | `GET /api/me/shares`, `POST /api/me/share-password` (any signed-in user) |
 | Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
 | Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` |
@@ -95,6 +106,14 @@ its REST API, and the React web application served from it.
 | Scheduled snapshots and purges run | `server.TestMaintenanceSnapshotsAndPurges` |
 | API: CSRF header, routing, every endpoint, error statuses | `httpapi.TestCSRFAndRouting`, `TestNASWorkflow`, `TestStatusMapping` |
 | Embedded UI, placeholder, security headers | `webui.TestBuiltApplication`, `TestPlaceholderWithoutBuild` |
+| Provider sign-in: no setup page; administrators from the group, live; share users; 12-hour sessions; names from the provider, unique, never linked by name | `server.TestSSOAdministratorsComeFromTheGroup`, `TestSSONamesAndLinks`, `httpapi.TestSSOSignIn` |
+| Provider sign-in refuses another sign-in's nonce, another client or issuer, expired or forged tokens, wrong codes, reused or stale states, and sign-ins finished in another browser | `server.TestSSORejectsBadAnswers`, `httpapi.TestSSOCallbackChecks` |
+| Groups from UserInfo; no groups claim means no administrators | `server.TestSSOGroupsFromUserInfo` |
+| With a provider: passwords and role changes off, local share-only users allowed | `server.TestSSOPasswordsAndRolesAreOff` |
+| Recovery key needs a fresh sign-in at the provider (`prompt=login`, `auth_time`) | `server.TestSSORecoveryKeyNeedsAFreshSignIn`, `httpapi.TestSSORecoveryKey` |
+| Share passwords: made by the person, shown once, replace the old one; own shares only | `server.TestSharePasswords` |
+| Login links: administrators only, once, 10 minutes; work with the provider down | `server.TestLoginLinks`, `TestSSOLoginLinkWhenTheProviderIsDown`, `httpapi.TestLoginLinkRoute`, `tritond.TestLoginLinkCommand` |
+| Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
 | Daemon options, keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
-| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in, every page's main flow | `web/src/*.test.ts(x)` (vitest) |
+| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow | `web/src/*.test.ts(x)` (vitest) |

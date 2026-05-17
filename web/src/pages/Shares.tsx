@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Database, FolderOpen, KeyRound, Monitor, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users } from "lucide-react";
-import { api, type Access, type Share, type User, type Volume } from "../api";
+import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users } from "lucide-react";
+import { api, type Access, type Share, type SignIn, type User, type Volume } from "../api";
 import {
   Alert,
   Avatar,
@@ -25,12 +25,12 @@ import {
 } from "../components";
 
 /** absolute turns a server-relative address into one for this browser. */
-function absolute(addr: string) {
+export function absolute(addr: string) {
   return addr.startsWith("/") ? window.location.origin + addr : addr;
 }
 
 /** Shares manages share users and the shares they can reach. */
-export function Shares({ sftpPort }: { sftpPort: number }) {
+export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: number; signIn?: SignIn }) {
   const shares = useLoad(() => api.shares());
   const users = useLoad(() => api.users());
   const volumes = useLoad(() => api.volumes());
@@ -110,7 +110,7 @@ export function Shares({ sftpPort }: { sftpPort: number }) {
         </div>
       )}
       <div style={{ marginTop: 24 }}>
-        <UsersSection users={users} />
+        <UsersSection users={users} signIn={signIn} />
       </div>
       {editing && volumes.data && users.data && (
         <ShareDialog
@@ -248,7 +248,8 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   );
 }
 
-function UsersSection({ users }: { users: ReturnType<typeof useLoad<User[]>> }) {
+function UsersSection({ users, signIn }: { users: ReturnType<typeof useLoad<User[]>>; signIn: SignIn }) {
+  const sso = signIn.sso;
   const [adding, setAdding] = useState(false);
   const [password, setPassword] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
@@ -269,7 +270,15 @@ function UsersSection({ users }: { users: ReturnType<typeof useLoad<User[]>> }) 
           Users
         </span>
       }
-      subtitle="People who sign in to shares. Administrators can also sign in here to manage the NAS."
+      subtitle={
+        sso ? (
+          <>
+            People appear here when they first sign in with {sso}; members of <strong>{signIn.admin_group}</strong> are administrators. Each makes their own share password. Add local users for devices and services that only use shares.
+          </>
+        ) : (
+          "People who sign in to shares. Administrators can also sign in here to manage the NAS."
+        )
+      }
       actions={
         <Button icon={UserPlus} onClick={() => setAdding(true)}>
           Add user
@@ -287,15 +296,26 @@ function UsersSection({ users }: { users: ReturnType<typeof useLoad<User[]>> }) 
                 <span className="row">
                   <Avatar name={u.name} />
                   <span style={{ fontWeight: 600 }}>{u.name}</span>
+                  {u.sso && sso && (
+                    <Badge title={`Signs in with ${sso}`}>
+                      <Link2 size={12} aria-hidden />
+                      {sso}
+                    </Badge>
+                  )}
                 </span>
               </td>
-              <td>{u.admin ? <Badge tone="accent">Administrator</Badge> : <Badge>Share user</Badge>}</td>
+              <td>
+                <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                  {u.admin ? <Badge tone="accent">Administrator</Badge> : <Badge>Share user</Badge>}
+                  {u.sso && !u.share_password && <Badge tone="warn">No share password</Badge>}
+                </span>
+              </td>
               <td className="actions-cell">
                 <Menu
                   label={`Actions for ${u.name}`}
                   items={[
-                    { label: "Set password", icon: KeyRound, onSelect: () => setPassword(u) },
-                    { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
+                    { label: sso ? "Set share password" : "Set password", icon: KeyRound, onSelect: () => setPassword(u) },
+                    !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
                     { label: "Delete user", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
                   ]}
                 />
@@ -306,6 +326,7 @@ function UsersSection({ users }: { users: ReturnType<typeof useLoad<User[]>> }) 
       </table>
       {adding && (
         <UserDialog
+          allowAdmin={!sso}
           onClose={() => setAdding(false)}
           onSaved={(name) => {
             toast("ok", `User ${name} added`);
@@ -332,7 +353,7 @@ function UsersSection({ users }: { users: ReturnType<typeof useLoad<User[]>> }) 
   );
 }
 
-function UserDialog({ user, onClose, onSaved }: { user?: User; onClose: () => void; onSaved: (name: string) => void }) {
+function UserDialog({ user, allowAdmin = true, onClose, onSaved }: { user?: User; allowAdmin?: boolean; onClose: () => void; onSaved: (name: string) => void }) {
   const [name, setName] = useState("");
   const [pw, setPw] = useState("");
   const [admin, setAdmin] = useState(false);
@@ -354,8 +375,8 @@ function UserDialog({ user, onClose, onSaved }: { user?: User; onClose: () => vo
         <div className="modal-body">
           {!user && <TextField label="User name" value={name} onChange={setName} required autoFocus help="Lower-case letters, digits, dots, hyphens, and underscores." />}
           <TextField label="Password" type="password" value={pw} onChange={setPw} required autoComplete="new-password" help="At least 8 characters." />
-          {!user && <Checkbox label="Administrator" checked={admin} onChange={setAdmin} help="can sign in here and manage everything" />}
-          {done && <Alert tone="ok">Password changed. The user's existing sessions were signed out.</Alert>}
+          {!user && allowAdmin && <Checkbox label="Administrator" checked={admin} onChange={setAdmin} help="can sign in here and manage everything" />}
+          {done && <Alert tone="ok">{user?.sso ? "Share password changed." : "Password changed. The user's existing sessions were signed out."}</Alert>}
           <ErrorBanner error={act.error} />
         </div>
         <div className="modal-foot">

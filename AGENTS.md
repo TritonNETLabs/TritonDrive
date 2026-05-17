@@ -34,7 +34,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
   L3-R1–R7: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R8: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`.
+  L4-R1–R9: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  optional sign-in through an OpenID Connect provider such as authentik
+  (`auth`, `auth/oidctest`; ADR-0015).
 - Not done yet, in rough priority order:
   - **SMB and NFS** shares, via a FUSE mount with Samba / an NFS server on
     top (ADR-0011).
@@ -42,8 +44,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     ownership/ACLs, byte-range locks.
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
-    metrics (`observability`), OIDC sign-in (`auth`). `config` is unused:
-    the daemon reads `TD_*` environment variables.
+    metrics (`observability`), provider logout (RP-initiated). `config` is
+    unused: the daemon reads `TD_*` environment variables.
 
 ## Building and testing
 

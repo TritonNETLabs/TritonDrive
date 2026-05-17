@@ -763,16 +763,19 @@ func TestImportPool(t *testing.T) {
 
 func TestRecoveryKey(t *testing.T) {
 	x := newFixture(t)
-	x.admin()
-	if _, err := x.s.RecoveryKey(ctx, "admin", "correct horse"); !errors.Is(err, ErrNotFound) {
+	tok := x.admin()
+	if _, err := x.s.RecoveryKey(ctx, tok, "correct horse"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no key source: %v", err)
 	}
 	y := newFixture(t, func(c *Config) { c.RecoveryKey = func() ([]byte, error) { return []byte("KEY"), nil } })
-	y.admin()
-	if _, err := y.s.RecoveryKey(ctx, "admin", "wrong one!"); !errors.Is(err, ErrDenied) {
+	tok = y.admin()
+	if _, err := y.s.RecoveryKey(ctx, tok, "wrong one!"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("wrong password: %v", err)
 	}
-	if k, err := y.s.RecoveryKey(ctx, "admin", "correct horse"); err != nil || string(k) != "KEY" {
+	if _, err := y.s.RecoveryKey(ctx, "made-up", "correct horse"); !errors.Is(err, ErrDenied) {
+		t.Fatalf("no session: %v", err)
+	}
+	if k, err := y.s.RecoveryKey(ctx, tok, "correct horse"); err != nil || string(k) != "KEY" {
 		t.Fatalf("RecoveryKey = %q, %v", k, err)
 	}
 }

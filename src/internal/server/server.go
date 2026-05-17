@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/auth"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
@@ -41,6 +42,9 @@ var (
 	ErrNoPool = errors.New("no storage pool yet")
 	// ErrUnavailable means a provider could not be reached or refused.
 	ErrUnavailable = errors.New("provider unavailable")
+	// ErrReauth means the action needs a recent sign-in: sign in at the
+	// identity provider again, then repeat it.
+	ErrReauth = errors.New("confirm it's you")
 )
 
 func invalid(format string, args ...any) error {
@@ -61,9 +65,14 @@ type Config struct {
 	RecoveryKey func() ([]byte, error)
 
 	// PublicURL is how people reach the web application, such as
-	// "https://nas.example.com". It forms the Google sign-in redirect and
-	// the addresses shown for shares.
+	// "https://nas.example.com". It forms the Google and OIDC sign-in
+	// redirects and the addresses shown for shares.
 	PublicURL string
+
+	// OIDC, if set, signs people in to the web application through an
+	// OpenID Connect provider such as authentik, and password sign-in to
+	// the web application is off. Shares keep using passwords.
+	OIDC *OIDCConfig
 
 	// SFTPPort is shown in share addresses; 0 hides SFTP.
 	SFTPPort int
@@ -113,6 +122,7 @@ type Server struct {
 	log    *slog.Logger
 
 	providers map[string]Provider
+	oidc      *auth.OIDC // nil when sign-in uses passwords
 
 	bg     context.Context // lives as long as the server
 	cancel context.CancelFunc
@@ -145,6 +155,10 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	oc, err := newOIDC(cfg)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
@@ -160,7 +174,11 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		db.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	s := &Server{cfg: cfg, db: db, sealer: sealer, log: cfg.Logger, authCache: map[string]authEntry{}, jobs: map[string]*Job{}}
+	s := &Server{cfg: cfg, db: db, sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{}, jobs: map[string]*Job{}}
+	if err := s.endOtherSessions(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	s.providers = builtinProviders()
 	for _, p := range cfg.ExtraProviders {
 		s.providers[p.ID] = p

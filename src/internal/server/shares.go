@@ -261,14 +261,28 @@ func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, erro
 	return out, rows.Err()
 }
 
-// RecoveryKey returns the key material needed to recover the pool on
-// another machine, after checking the administrator's password again.
-func (s *Server) RecoveryKey(ctx context.Context, admin, password string) ([]byte, error) {
-	if err := s.VerifyPassword(ctx, admin, password); err != nil {
+// SharesFor lists the shares a user may use, as they see them: the
+// addresses and their own access, but not the volume and folder behind
+// each or who else has access.
+func (s *Server) SharesFor(ctx context.Context, user string) ([]Share, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.name, s.created, a.writable FROM shares s
+		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`, user)
+	if err != nil {
 		return nil, err
 	}
-	if s.cfg.RecoveryKey == nil {
-		return nil, fmt.Errorf("%w: this node's key is managed outside TritonDrive", ErrNotFound)
+	defer rows.Close()
+	out := []Share{}
+	for rows.Next() {
+		var sh Share
+		var created int64
+		var writable bool
+		if err := rows.Scan(&sh.Name, &created, &writable); err != nil {
+			return nil, err
+		}
+		sh.Created = time.Unix(0, created).UTC()
+		sh.Access = []Access{{User: user, Writable: writable}}
+		s.addresses(&sh)
+		out = append(out, sh)
 	}
-	return s.cfg.RecoveryKey()
+	return out, rows.Err()
 }

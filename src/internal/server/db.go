@@ -57,4 +57,28 @@ var migrations = []string{
 		quota   INTEGER NOT NULL,
 		expires INTEGER NOT NULL
 	) WITHOUT ROWID;`,
+
+	// 2: sign-in through an OpenID Connect provider (ADR-0015). Users
+	// linked to the provider carry its issuer and subject; their hash is
+	// the share password, empty until they make one. Sessions record how
+	// they were made and when the person last proved who they are.
+	`ALTER TABLE users ADD COLUMN issuer TEXT;
+	ALTER TABLE users ADD COLUMN subject TEXT;
+	CREATE UNIQUE INDEX users_identity ON users (issuer, subject) WHERE issuer IS NOT NULL;
+	ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'password';
+	ALTER TABLE sessions ADD COLUMN authed INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE sso_states (
+		state     TEXT    PRIMARY KEY,
+		nonce     TEXT    NOT NULL,
+		verifier  TEXT    NOT NULL,
+		reauth    INTEGER NOT NULL,
+		return_to TEXT    NOT NULL,
+		created   INTEGER NOT NULL,
+		expires   INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE login_links (
+		token   BLOB    PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		expires INTEGER NOT NULL
+	) WITHOUT ROWID;`,
 }

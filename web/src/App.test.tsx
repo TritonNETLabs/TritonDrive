@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 import { apiError, fakeServer } from "./test/fakeServer";
 
-const admin = { name: "admin", admin: true, created: "" };
-const signedIn = { setup_needed: false, user: admin, pool: false, version: "test", sftp_port: 2222 };
+const admin = { name: "admin", admin: true, created: "", sso: false, share_password: true };
+const passwords = { password: true };
+const signedIn = { setup_needed: false, user: admin, pool: false, version: "test", sftp_port: 2222, sign_in: passwords };
 const emptyNAS = {
   "GET /api/accounts": [],
   "GET /api/pool": { exists: false },
@@ -15,7 +16,7 @@ const emptyNAS = {
 
 describe("App", () => {
   it("asks for the first administrator on a new node", async () => {
-    let state: object = { setup_needed: true, user: null, pool: false, version: "test", sftp_port: 0 };
+    let state: object = { setup_needed: true, user: null, pool: false, version: "test", sftp_port: 0, sign_in: passwords };
     const calls = fakeServer({
       "GET /api/state": () => state,
       "POST /api/setup": () => {
@@ -131,5 +132,45 @@ describe("App", () => {
 
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     expect(await screen.findByRole("heading", { name: "Sign in" })).toBeInTheDocument();
+  });
+
+  it("signs in through the identity provider, showing why the last try failed", async () => {
+    window.location.hash = "#/?error=" + encodeURIComponent("Sign-in was not completed: access_denied");
+    const sso = { password: false, sso: "authentik", admin_group: "tritondrive-admins" };
+    fakeServer({ "GET /api/state": { ...signedIn, user: null, sign_in: sso } });
+    render(<App />);
+    const button = await screen.findByRole("link", { name: "Sign in with authentik" });
+    expect(button).toHaveAttribute("href", "/api/auth/oidc/start");
+    expect(screen.getByRole("alert")).toHaveTextContent("access_denied");
+    expect(screen.getByText("tritondrive-admins")).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Password/)).not.toBeInTheDocument();
+    window.location.hash = "";
+  });
+
+  it("shows share users only their shares and share password", async () => {
+    window.location.hash = "";
+    const bob = { name: "bob", admin: false, created: "", sso: true, share_password: false };
+    const calls = fakeServer({
+      "GET /api/state": { ...signedIn, user: bob, sign_in: { password: false, sso: "authentik" } },
+      "GET /api/me/shares": [{ name: "photos", volume: "", path: "", access: [{ user: "bob", writable: false }], created: "", webdav: "/dav/photos/" }],
+      "POST /api/me/share-password": { password: "abcde-fghjk-mnpqr-stuvw" },
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "My shares" })).toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary", { name: "Main" });
+    expect(within(sidebar).getByText("Share user")).toBeInTheDocument();
+    expect(within(sidebar).queryByRole("link", { name: "Cloud accounts" })).not.toBeInTheDocument();
+    expect(within(sidebar).getByRole("link", { name: "Settings" })).toBeInTheDocument();
+    const card = await screen.findByRole("article", { name: "photos" });
+    expect(within(card).getByText("Read only")).toBeInTheDocument();
+    expect(within(card).getByText(`${window.location.origin}/dav/photos/`)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Make a share password" }));
+    expect(await screen.findByText("abcde-fghjk-mnpqr-stuvw")).toBeInTheDocument();
+    expect(screen.getByText(/won't be shown again/)).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "How to connect" }));
+    expect(screen.getByRole("dialog", { name: "Connect to photos" })).toBeInTheDocument();
+    expect(calls.some((c) => c.path.startsWith("/api/pool"))).toBe(false);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { Account, Profile, Provider } from "../api";
+import { type Account, type Profile, type Provider, type SignIn, type User, browser } from "../api";
 import { fakeServer, apiError } from "../test/fakeServer";
 import { Accounts } from "./Accounts";
 import { Pool } from "./Pool";
@@ -12,6 +12,9 @@ import { Settings } from "./Settings";
 import { Dashboard } from "./Dashboard";
 
 const GB = 1024 ** 3;
+const localAdmin: User = { name: "admin", admin: true, created: "", sso: false, share_password: true };
+const ssoAdmin: User = { name: "alice", admin: true, created: "", sso: true, share_password: false };
+const authentik: SignIn = { password: false, sso: "authentik", admin_group: "tritondrive-admins" };
 const folder: Provider = {
   id: "folder",
   label: "Local or mounted folder",
@@ -523,6 +526,35 @@ describe("Shares", () => {
     await user.click(screen.getByRole("button", { name: "Delete user" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("last administrator");
   });
+
+  it("leaves roles to the identity provider", async () => {
+    const calls = fakeServer({
+      "GET /api/shares": [],
+      "GET /api/users": [ssoAdmin, { name: "bob", admin: false, created: "", sso: true, share_password: true }, { ...localAdmin, name: "scanner", admin: false }],
+      "GET /api/volumes": [],
+      "POST /api/users": (b: unknown) => ({ ...(b as object), created: "" }),
+      "PATCH /api/users/bob": undefined,
+    });
+    render(<Shares sftpPort={0} signIn={authentik} />);
+    expect(await screen.findByText(/members of/)).toHaveTextContent("tritondrive-admins");
+    expect(screen.getAllByTitle("Signs in with authentik")).toHaveLength(2);
+    expect(screen.getAllByText("No share password")).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for bob" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.queryByRole("menuitem", { name: /administrator/i })).not.toBeInTheDocument();
+    await user.click(menu.getByRole("menuitem", { name: "Set share password" }));
+    await user.type(screen.getByLabelText(/Password/), "password2");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Share password changed.")).toBeInTheDocument();
+    await user.click(screen.getAllByRole("button", { name: "Close" }).at(-1)!);
+    await user.click(screen.getByRole("button", { name: "Add user" }));
+    expect(screen.queryByRole("checkbox", { name: /Administrator/ })).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText(/User name/), "printer");
+    await user.type(screen.getByLabelText(/Password/), "password1");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "printer", password: "password1", admin: false }));
+  });
 });
 
 describe("Settings and Dashboard", () => {
@@ -536,7 +568,7 @@ describe("Settings and Dashboard", () => {
     URL.revokeObjectURL = vi.fn();
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const setTheme = vi.fn();
-    render(<Settings user={{ name: "admin", admin: true, created: "" }} onSignOut={() => {}} theme="system" setTheme={setTheme} />);
+    render(<Settings user={localAdmin} onSignOut={() => {}} theme="system" setTheme={setTheme} />);
     expect(await screen.findByText("https://nas/api/oauth/google/callback")).toBeInTheDocument();
     expect(screen.getByText(/A client is configured \(old-id\)/)).toBeInTheDocument();
     const user = userEvent.setup();
@@ -558,10 +590,54 @@ describe("Settings and Dashboard", () => {
     expect(URL.createObjectURL).toHaveBeenCalled();
   });
 
+  it("confirms with the identity provider before downloading the recovery key", async () => {
+    let fresh = false;
+    fakeServer({
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/google/callback" },
+      "POST /api/recovery-key": (b: unknown) => {
+        expect(b).toEqual({});
+        return fresh ? { key: "KEY" } : apiError(403, "confirm it's you: sign in with authentik again", "reauth");
+      },
+    });
+    const go = vi.spyOn(browser, "go").mockImplementation(() => {});
+    URL.createObjectURL = vi.fn(() => "blob:key");
+    URL.revokeObjectURL = vi.fn();
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams()} onSignOut={() => {}} />);
+    expect(screen.queryByLabelText(/Password for/)).not.toBeInTheDocument();
+    expect(screen.getByText(/authentik asks you to sign in again first/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Make a share password" })).toBeInTheDocument();
+    expect(screen.getByText(/Signed in as alice through authentik/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
+    await waitFor(() => expect(go).toHaveBeenCalledWith("/api/auth/oidc/start?reauth=1&return=settings"));
+    expect(click).not.toHaveBeenCalled();
+    unmount();
+
+    // Back from signing in again: confirmed, and the download works.
+    fresh = true;
+    render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("confirmed=1")} onSignOut={() => {}} />);
+    expect(screen.getByText(/Confirmed. You can download the key/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    go.mockRestore();
+  });
+
+  it("shows a failed confirmation, and hides administrator settings from share users", async () => {
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" } });
+    const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
+    unmount();
+    render(<Settings user={{ ...ssoAdmin, admin: false }} signIn={authentik} onSignOut={() => {}} />);
+    expect(screen.queryByText("Recovery key")).not.toBeInTheDocument();
+    expect(screen.queryByText("Google Drive sign-in")).not.toBeInTheDocument();
+    expect(screen.getByText("Share password")).toBeInTheDocument();
+  });
+
   it("warns when there is no public URL, and signs out", async () => {
     const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "POST /api/logout": undefined });
     const onSignOut = vi.fn();
-    render(<Settings user={{ name: "admin", admin: true, created: "" }} onSignOut={onSignOut} />);
+    render(<Settings user={localAdmin} onSignOut={onSignOut} />);
     expect(await screen.findByText(/Set the server's public URL/)).toBeInTheDocument();
     expect(screen.queryByText("Appearance")).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));

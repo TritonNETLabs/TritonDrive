@@ -6,6 +6,18 @@ export interface User {
   name: string;
   admin: boolean;
   created: string;
+  /** Linked to the identity provider: signs in there; their password is for shares only. */
+  sso: boolean;
+  share_password: boolean;
+}
+
+/** How people sign in to the web application. */
+export interface SignIn {
+  password: boolean;
+  /** The identity provider's name, when sign-in goes through one. */
+  sso?: string;
+  admin_group?: string;
+  redirect_url?: string;
 }
 
 export interface State {
@@ -14,6 +26,7 @@ export interface State {
   pool: boolean;
   version: string;
   sftp_port: number;
+  sign_in: SignIn;
 }
 
 export interface Field {
@@ -269,5 +282,25 @@ export const api = {
       xhr.send(file);
     }),
 
-  recoveryKey: (password: string) => request<{ key: string }>("POST", "/api/recovery-key", { password }),
+  recoveryKey: (password?: string) => request<{ key: string }>("POST", "/api/recovery-key", password === undefined ? {} : { password }),
+
+  myShares: () => request<Share[]>("GET", "/api/me/shares"),
+  sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
 };
+
+/** browser leaves the app for another address; tests replace go. */
+export const browser = {
+  go(url: string) {
+    window.location.href = url;
+  },
+};
+
+/** ssoURL starts a sign-in at the identity provider. With reauth the person
+ * signs in again to confirm an action; page is where to come back to. */
+export function ssoURL(opts: { reauth?: boolean; page?: string } = {}): string {
+  const q = new URLSearchParams();
+  if (opts.reauth) q.set("reauth", "1");
+  if (opts.page) q.set("return", opts.page);
+  const s = q.toString();
+  return "/api/auth/oidc/start" + (s ? "?" + s : "");
+}

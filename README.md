@@ -36,7 +36,8 @@ how to use.
   by regular checks and repaired automatically.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write
   shares. Map a share as a network drive on Windows, macOS or Linux over
-  WebDAV, or use any SFTP client. Manage everything from a clean web app.
+  WebDAV, or use any SFTP client. Manage everything from a clean web app,
+  and sign in with authentik or any OpenID Connect provider if you run one.
 - **Use storage you already pay for, or get free.** Mix Google Drive, any
   S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
   local or USB disks. Add accounts as you grow; drain one to retire it.
@@ -114,9 +115,12 @@ Before you rely on it:
   Windows only maps WebDAV drives with a password over HTTPS.
 - **Google Drive** accounts need a free Google OAuth client; the web app's
   *Settings* page walks you through it.
+- **Single sign-on (optional):** to sign in with authentik or another OpenID
+  Connect provider, set the `TD_OIDC_*` options. Members of the group you
+  name are administrators, so there is no administrator to create.
 
-All options, HTTPS, Google sign-in, and moving to new hardware are covered in
-the [operations guide](docs/operations/README.md).
+All options, HTTPS, Google sign-in, authentik, and moving to new hardware are
+covered in the [operations guide](docs/operations/README.md).
 
 ## Status
 
