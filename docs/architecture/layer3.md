@@ -24,7 +24,11 @@ volumes, small-file packing, symlinks and hard links, POSIX ACLs, ownership.
 
 ### The namespace database (`vfs/meta`)
 
-SQLite `metadata.db`, one connection, WAL:
+`meta.Store` is an interface with drivers chosen by name (ADR-0016); every
+driver passes the `metatest` suite. The built-in driver (`sqlitemeta`) is
+SQLite `metadata.db` in WAL mode, with parallel read connections for lookups
+and listings and one writer for changes. Its schema is also the snapshot
+format every driver writes:
 
 | Table | Holds |
 | --- | --- |
@@ -99,7 +103,7 @@ forgets it when the password changes.
 | --- | --- |
 | Volumes: names, profiles, quotas, free space from quota and pool, delete releases blocks | `vfs.TestVolumeLifecycle` |
 | Namespace operations and every error, as `*fs.PathError` that `os.Is*` understands | `vfs.TestNamespace`, `TestRemoveAllRoot` |
-| Rename: replace file, replace empty dir, refuse non-empty, cycles, type mismatches | `vfs.TestRename`, `meta.TestRename` |
+| Rename: replace file, replace empty dir, refuse non-empty, cycles, type mismatches | `vfs.TestRename`, `metatest` Rename |
 | Round trips at block boundaries | `vfs.TestWriteReadRoundTrip` |
 | A small write re-encrypts one block | `vfs.TestPartialWriteRewritesOneBlock` |
 | Random writes, truncates, syncs and reopens against a byte model | `vfs.TestRandomOperationsMatchModel` |
@@ -109,14 +113,17 @@ forgets it when the password changes.
 | Handle API: seek, read loop, closed handles, abort, mtime | `vfs.TestHandleBasics` |
 | Two handles on one file; concurrent readers and writers | `vfs.TestConcurrentHandles`, `TestParallelIO` |
 | Large writes publish in stages | `vfs.TestDirtyLimitCommitsInStages` |
-| Quota refused before upload; rechecked at publish | `vfs.TestQuota`, `TestQuotaCheckedAgainAtPublish`, `meta.TestContentAndQuota` |
+| Quota refused before upload; rechecked at publish | `vfs.TestQuota`, `TestQuotaCheckedAgainAtPublish`, `metatest` ContentAndQuota |
 | Pool full and store failures: nothing changes, writes stay buffered, retry succeeds | `vfs.TestPoolFullAndStoreFailures`, `TestWriteAfterLimitFailureReportsError` |
 | Deleted while open; lost blocks; corrupt metadata | `vfs.TestDeletedWhileOpen`, `TestReadAndLoadFailures`, `TestCorruptContentRefusedAtOpen` |
 | Profile travels with writes | `vfs.TestProfileTravelsWithWrites` |
-| Purge after grace; reconcile deletes orphans and expired pins only | `vfs.TestPurgeAndReconcile`, `meta.TestPinsAndDiscard`, `meta.TestBlockReferences` |
+| Purge after grace; reconcile deletes orphans and expired pins only | `vfs.TestPurgeAndReconcile`, `metatest` PinsAndDiscard, BlockReferences |
 | Bookkeeping invariant after every vfs test: refs equal references, everything stored is known | `vfs` fixture `checkInvariants` |
-| Snapshot is a complete namespace | `vfs.TestSnapshotTo`, `meta.TestSnapshotTo` |
-| Deletes release in-transaction, including undecodable content | `meta.TestDelete`, `TestDeleteUndecodableContent`, `TestDropVolume` |
+| Snapshot is a complete namespace, in the SQLite format whatever the driver | `vfs.TestSnapshotTo`, `metatest` Snapshot |
+| Deletes release in-transaction, including undecodable content | `metatest` Delete, DeleteUndecodableContent, DropVolume |
+| Many writers creating, filling, moving and deleting files while readers list them: bookkeeping adds up exactly; concurrent updates of one file retry on conflict and release every superseded version once | `metatest` ConcurrentTreeChanges, ConcurrentContentUpdates |
+| Every namespace driver passes the suite; drivers by name; set aside, install, remove | `sqlitemeta.TestConformance`, `TestDriver` |
+| Parallel lookups, listings and writes; lookups during writes | `vfs.BenchmarkStatParallel`, `BenchmarkListParallel`, `BenchmarkStatDuringWrites`, `BenchmarkWriteFileParallel` |
 | WebDAV: auth, read-write and read-only shares, range GET, MOVE/COPY/LOCK, confinement | `webdav.TestAuthenticationAndShares`, `TestReadWriteShare`, `TestReadOnlyShare`, `TestShareIsConfinedToItsFolder`, `TestFileSystemDirect` |
 | SFTP: sign-in, share listing, every operation, read-only, confinement, revocation, quota errors, shutdown | `sftp.TestSignIn`, `TestTopDirectoryListsShares`, `TestFileOperations`, `TestReadOnlyShareAndConfinement`, `TestQuotaErrorReachesClient`, `TestServerLifecycle` |
 | The whole system through WebDAV and SFTP across a restart | `tritond.TestNASEndToEnd` |

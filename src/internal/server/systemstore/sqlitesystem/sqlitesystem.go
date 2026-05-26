@@ -1,0 +1,724 @@
+// Package sqlitesystem is the SQLite driver of the system store (package
+// systemstore), registered as "sqlite". Views run on the database's
+// parallel readers; updates are transactions on its single writer. Its
+// database file is also the portable snapshot format every system store
+// driver exports and merges.
+package sqlitesystem
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+)
+
+func init() {
+	systemstore.Register("sqlite", systemstore.Driver{Open: func(ctx context.Context, path string) (systemstore.Store, error) {
+		return Open(ctx, path)
+	}})
+}
+
+// migrations is the system database's schema history. Append only once a
+// release has shipped.
+var migrations = []string{
+	`CREATE TABLE settings (key TEXT PRIMARY KEY, value BLOB NOT NULL) WITHOUT ROWID;
+	CREATE TABLE users (
+		id      INTEGER PRIMARY KEY,
+		name    TEXT    NOT NULL UNIQUE,
+		hash    BLOB    NOT NULL,
+		admin   INTEGER NOT NULL,
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE sessions (
+		token   BLOB    PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		expires INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE accounts (
+		id       INTEGER PRIMARY KEY,
+		name     TEXT    NOT NULL UNIQUE,
+		provider TEXT    NOT NULL,
+		domain   TEXT    NOT NULL UNIQUE,
+		settings BLOB    NOT NULL,
+		quota    INTEGER NOT NULL DEFAULT 0,
+		in_pool  INTEGER NOT NULL DEFAULT 0,
+		draining INTEGER NOT NULL DEFAULT 0,
+		created  INTEGER NOT NULL,
+		total    INTEGER NOT NULL DEFAULT 0,
+		used     INTEGER NOT NULL DEFAULT 0,
+		checked  INTEGER NOT NULL DEFAULT 0,
+		error    TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE TABLE pool (
+		id      INTEGER PRIMARY KEY CHECK (id = 1),
+		name    TEXT    NOT NULL,
+		pool_id TEXT    NOT NULL,
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE shares (
+		id      INTEGER PRIMARY KEY,
+		name    TEXT    NOT NULL UNIQUE,
+		volume  TEXT    NOT NULL,
+		path    TEXT    NOT NULL,
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE share_access (
+		share_id INTEGER NOT NULL REFERENCES shares(id) ON DELETE CASCADE,
+		user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		writable INTEGER NOT NULL,
+		PRIMARY KEY (share_id, user_id)
+	) WITHOUT ROWID;
+	CREATE TABLE oauth_states (
+		state   TEXT    PRIMARY KEY,
+		user_id INTEGER NOT NULL,
+		name    TEXT    NOT NULL,
+		quota   INTEGER NOT NULL,
+		expires INTEGER NOT NULL
+	) WITHOUT ROWID;`,
+
+	// 2: sign-in through an OpenID Connect provider (ADR-0015). Users
+	// linked to the provider carry its issuer and subject; their hash is
+	// the share password, empty until they make one. Sessions record how
+	// they were made and when the person last proved who they are.
+	`ALTER TABLE users ADD COLUMN issuer TEXT;
+	ALTER TABLE users ADD COLUMN subject TEXT;
+	CREATE UNIQUE INDEX users_identity ON users (issuer, subject) WHERE issuer IS NOT NULL;
+	ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'password';
+	ALTER TABLE sessions ADD COLUMN authed INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE sso_states (
+		state     TEXT    PRIMARY KEY,
+		nonce     TEXT    NOT NULL,
+		verifier  TEXT    NOT NULL,
+		reauth    INTEGER NOT NULL,
+		return_to TEXT    NOT NULL,
+		created   INTEGER NOT NULL,
+		expires   INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE TABLE login_links (
+		token   BLOB    PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		expires INTEGER NOT NULL
+	) WITHOUT ROWID;`,
+}
+
+// Store is the SQLite system store.
+type Store struct {
+	db *sqlitedb.DB
+}
+
+var _ systemstore.Store = (*Store)(nil)
+
+// Open opens or creates the database at path.
+func Open(ctx context.Context, path string) (*Store, error) {
+	db, err := sqlitedb.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := sqlitedb.Migrate(ctx, db, migrations); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// Every request checks its session, and share sign-ins look users and
+	// grants up: prepare those once (ADR-0016).
+	if err := db.Prepare(ctx, true, sessionQuery, userByNameQuery, grantsQuery); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// View implements systemstore.Store.
+func (s *Store) View(ctx context.Context, fn func(systemstore.Tx) error) error {
+	return s.db.Read(ctx, func(tx *sql.Tx) error { return fn(&txn{ctx: ctx, tx: tx, db: s.db, readOnly: true}) })
+}
+
+// Update implements systemstore.Store.
+func (s *Store) Update(ctx context.Context, fn func(systemstore.Tx) error) error {
+	return s.db.Write(ctx, func(tx *sql.Tx) error { return fn(&txn{ctx: ctx, tx: tx, db: s.db}) })
+}
+
+// Export implements systemstore.Store.
+func (s *Store) Export(ctx context.Context, path string) error {
+	if err := s.db.SnapshotTo(ctx, path); err != nil {
+		return fmt.Errorf("systemstore: %w", err)
+	}
+	return nil
+}
+
+// Merge implements systemstore.Store. The snapshot is attached to the
+// writer connection, which is the only one, so the transaction sees it.
+func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err error) {
+	w := s.db.Writer()
+	if _, err := w.ExecContext(ctx, `ATTACH DATABASE ? AS imported`, path); err != nil {
+		return 0, 0, err
+	}
+	defer w.ExecContext(context.WithoutCancel(ctx), `DETACH DATABASE imported`)
+	err = s.db.Write(ctx, func(tx *sql.Tx) error {
+		// Snapshots from before schema 2 have no identity provider links.
+		var version int
+		if err := tx.QueryRowContext(ctx, `PRAGMA imported.user_version`).Scan(&version); err != nil {
+			return err
+		}
+		copyUsers := `INSERT OR IGNORE INTO users (name, hash, admin, created) SELECT name, hash, admin, created FROM imported.users`
+		if version >= 2 {
+			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject) SELECT name, hash, admin, created, issuer, subject FROM imported.users`
+		}
+		res, err := tx.ExecContext(ctx, copyUsers)
+		if err != nil {
+			return err
+		}
+		n, _ := res.RowsAffected()
+		users = int(n)
+		res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO shares (name, volume, path, created) SELECT name, volume, path, created FROM imported.shares`)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		shares = int(n)
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO share_access (share_id, user_id, writable)
+			SELECT s.id, u.id, a.writable FROM imported.share_access a
+			JOIN imported.shares os ON os.id = a.share_id JOIN imported.users ou ON ou.id = a.user_id
+			JOIN shares s ON s.name = os.name JOIN users u ON u.name = ou.name`); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) SELECT key, value FROM imported.settings`)
+		return err
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	return users, shares, nil
+}
+
+// Close implements systemstore.Store.
+func (s *Store) Close() error { return s.db.Close() }
+
+// ---- Transactions ---------------------------------------------------------------
+
+type txn struct {
+	ctx      context.Context
+	tx       *sql.Tx
+	db       *sqlitedb.DB
+	readOnly bool
+}
+
+func ns(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixNano()
+}
+
+func fromNS(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n).UTC()
+}
+
+func isUnique(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+func notFound(err error, format string, args ...any) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", systemstore.ErrNotFound, fmt.Sprintf(format, args...))
+	}
+	return err
+}
+
+// mustAffect turns "no row changed" into ErrNotFound.
+func mustAffect(res sql.Result, err error, format string, args ...any) error {
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: %s", systemstore.ErrNotFound, fmt.Sprintf(format, args...))
+	}
+	return nil
+}
+
+func (t *txn) exec(query string, args ...any) (sql.Result, error) {
+	return t.tx.ExecContext(t.ctx, query, args...)
+}
+
+// row and rows use the statement prepared ahead for query, if there is one.
+func (t *txn) row(query string, args ...any) *sql.Row {
+	if st := t.db.Stmt(t.ctx, t.tx, t.readOnly, query); st != nil {
+		return st.QueryRowContext(t.ctx, args...)
+	}
+	return t.tx.QueryRowContext(t.ctx, query, args...)
+}
+
+func (t *txn) rows(query string, args ...any) (*sql.Rows, error) {
+	if st := t.db.Stmt(t.ctx, t.tx, t.readOnly, query); st != nil {
+		return st.QueryContext(t.ctx, args...)
+	}
+	return t.tx.QueryContext(t.ctx, query, args...)
+}
+
+// Hot read queries, prepared when the store opens.
+const (
+	sessionQuery    = `SELECT ` + userCols + `, s.user_id, s.expires, s.kind, s.authed FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
+	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
+	grantsQuery     = `SELECT s.name, s.volume, s.path, a.writable, s.created FROM shares s
+		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
+)
+
+// ---- Settings ---------------------------------------------------------------------
+
+func (t *txn) Setting(key string) ([]byte, bool, error) {
+	var v []byte
+	err := t.row(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	return v, err == nil, err
+}
+
+func (t *txn) SetSetting(key string, value []byte) error {
+	_, err := t.exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// ---- Users ------------------------------------------------------------------------
+
+const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, '')`
+
+type scanner interface{ Scan(...any) error }
+
+func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
+	var u systemstore.User
+	var created int64
+	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject}, extra...)...)
+	u.Created = fromNS(created)
+	return u, err
+}
+
+func (t *txn) Users() ([]systemstore.User, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT `+userCols+` FROM users u ORDER BY u.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) UserByName(name string) (systemstore.User, error) {
+	u, err := scanUser(t.row(userByNameQuery, name))
+	return u, notFound(err, "user %s", name)
+}
+
+func (t *txn) UserByID(id int64) (systemstore.User, error) {
+	u, err := scanUser(t.row(`SELECT `+userCols+` FROM users u WHERE u.id = ?`, id))
+	return u, notFound(err, "user %d", id)
+}
+
+func (t *txn) UserByIdentity(issuer, subject string) (systemstore.User, error) {
+	u, err := scanUser(t.row(`SELECT `+userCols+` FROM users u WHERE u.issuer = ? AND u.subject = ?`, issuer, subject))
+	return u, notFound(err, "identity %s", subject)
+}
+
+func (t *txn) CountUsers() (int, error) {
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+func (t *txn) CountAdmins() (int, error) {
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM users WHERE admin = 1`).Scan(&n)
+	return n, err
+}
+
+func (t *txn) CreateUser(u systemstore.User) (int64, error) {
+	var issuer, subject any
+	if u.Issuer != "" {
+		issuer, subject = u.Issuer, u.Subject
+	}
+	hash := u.Hash
+	if hash == nil {
+		hash = []byte{}
+	}
+	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject) VALUES (?, ?, ?, ?, ?, ?)`,
+		u.Name, hash, u.Admin, ns(u.Created), issuer, subject)
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: user %s", systemstore.ErrExists, u.Name)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (t *txn) SetUserHash(id int64, hash []byte) error {
+	if hash == nil {
+		hash = []byte{}
+	}
+	res, err := t.exec(`UPDATE users SET hash = ? WHERE id = ?`, hash, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) SetUserAdmin(id int64, admin bool) error {
+	res, err := t.exec(`UPDATE users SET admin = ? WHERE id = ?`, admin, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) DeleteUser(id int64) error {
+	res, err := t.exec(`DELETE FROM users WHERE id = ?`, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+// ---- Sessions ---------------------------------------------------------------------
+
+func (t *txn) CreateSession(s systemstore.Session) error {
+	_, err := t.exec(`INSERT INTO sessions (token, user_id, expires, kind, authed) VALUES (?, ?, ?, ?, ?)`,
+		s.TokenHash, s.UserID, ns(s.Expires), s.Kind, ns(s.Authed))
+	if isUnique(err) {
+		return fmt.Errorf("%w: session", systemstore.ErrExists)
+	}
+	return err
+}
+
+func (t *txn) Session(tokenHash []byte) (systemstore.Session, systemstore.User, error) {
+	s := systemstore.Session{TokenHash: tokenHash}
+	var expires, authed int64
+	u, err := scanUser(t.row(sessionQuery, tokenHash), &s.UserID, &expires, &s.Kind, &authed)
+	if err != nil {
+		return systemstore.Session{}, systemstore.User{}, notFound(err, "session")
+	}
+	s.Expires, s.Authed = fromNS(expires), fromNS(authed)
+	return s, u, nil
+}
+
+func (t *txn) SetSessionExpiry(tokenHash []byte, expires time.Time) error {
+	res, err := t.exec(`UPDATE sessions SET expires = ? WHERE token = ?`, ns(expires), tokenHash)
+	return mustAffect(res, err, "session")
+}
+
+func (t *txn) DeleteSession(tokenHash []byte) error {
+	_, err := t.exec(`DELETE FROM sessions WHERE token = ?`, tokenHash)
+	return err
+}
+
+func (t *txn) DeleteSessions(f systemstore.SessionFilter) error {
+	var where []string
+	var args []any
+	if f.UserID != 0 {
+		where, args = append(where, "user_id = ?"), append(args, f.UserID)
+	}
+	if f.Kind != "" {
+		where, args = append(where, "kind = ?"), append(args, f.Kind)
+	}
+	if !f.ExpiredBefore.IsZero() {
+		where, args = append(where, "expires < ?"), append(args, ns(f.ExpiredBefore))
+	}
+	if len(where) == 0 {
+		return errors.New("systemstore: refusing to delete every session")
+	}
+	_, err := t.exec(`DELETE FROM sessions WHERE `+strings.Join(where, " AND "), args...)
+	return err
+}
+
+// ---- Accounts ---------------------------------------------------------------------
+
+const accountCols = `name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error`
+
+func scanAccount(sc scanner) (systemstore.Account, error) {
+	var a systemstore.Account
+	var created, checked int64
+	err := sc.Scan(&a.Name, &a.Provider, &a.Domain, &a.Settings, &a.Quota, &a.InPool, &a.Draining, &created, &a.Total, &a.Used, &checked, &a.Error)
+	a.Created, a.Checked = fromNS(created), fromNS(checked)
+	return a, err
+}
+
+func (t *txn) Accounts(f systemstore.AccountFilter) ([]systemstore.Account, error) {
+	var where []string
+	var args []any
+	if f.InPool {
+		where = append(where, "in_pool = 1")
+	}
+	if f.NotDraining {
+		where = append(where, "draining = 0")
+	}
+	if f.Except != "" {
+		where, args = append(where, "name <> ?"), append(args, f.Except)
+	}
+	q := `SELECT ` + accountCols + ` FROM accounts`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Account
+	for rows.Next() {
+		a, err := scanAccount(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) Account(name string) (systemstore.Account, error) {
+	a, err := scanAccount(t.row(`SELECT `+accountCols+` FROM accounts WHERE name = ?`, name))
+	return a, notFound(err, "account %s", name)
+}
+
+func (t *txn) AccountNamedOrAt(name, domain string) (systemstore.Account, error) {
+	a, err := scanAccount(t.row(`SELECT `+accountCols+` FROM accounts WHERE name = ? OR domain = ? ORDER BY name = ? DESC LIMIT 1`, name, domain, name))
+	return a, notFound(err, "account %s", name)
+}
+
+func (t *txn) CreateAccount(a systemstore.Account) error {
+	_, err := t.exec(`INSERT INTO accounts (name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.Name, a.Provider, a.Domain, a.Settings, a.Quota, a.InPool, a.Draining, ns(a.Created), a.Total, a.Used, ns(a.Checked), a.Error)
+	if isUnique(err) {
+		return fmt.Errorf("%w: account %s", systemstore.ErrExists, a.Name)
+	}
+	return err
+}
+
+func (t *txn) RecordAccountUsage(name string, checked time.Time, total, used int64) error {
+	res, err := t.exec(`UPDATE accounts SET checked = ?, error = '', total = ?, used = ? WHERE name = ?`, ns(checked), total, used, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+func (t *txn) RecordAccountError(name string, checked time.Time, msg string) error {
+	res, err := t.exec(`UPDATE accounts SET checked = ?, error = ? WHERE name = ?`, ns(checked), msg, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+func (t *txn) SetAccountQuota(name string, quota int64) error {
+	res, err := t.exec(`UPDATE accounts SET quota = ? WHERE name = ?`, quota, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+func (t *txn) SetAccountPool(name string, inPool, draining bool) error {
+	res, err := t.exec(`UPDATE accounts SET in_pool = ?, draining = ? WHERE name = ?`, inPool, draining, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+func (t *txn) DeleteAccount(name string) error {
+	res, err := t.exec(`DELETE FROM accounts WHERE name = ?`, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+// ---- Pool -------------------------------------------------------------------------
+
+func (t *txn) Pool() (systemstore.Pool, bool, error) {
+	var p systemstore.Pool
+	var created int64
+	err := t.row(`SELECT name, pool_id, created FROM pool WHERE id = 1`).Scan(&p.Name, &p.PoolID, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p, false, nil
+	}
+	p.Created = fromNS(created)
+	return p, err == nil, err
+}
+
+func (t *txn) CreatePool(p systemstore.Pool) error {
+	_, err := t.exec(`INSERT INTO pool (id, name, pool_id, created) VALUES (1, ?, ?, ?)`, p.Name, p.PoolID, ns(p.Created))
+	if err != nil && strings.Contains(err.Error(), "constraint failed") {
+		return fmt.Errorf("%w: a pool", systemstore.ErrExists)
+	}
+	return err
+}
+
+func (t *txn) DeletePool() error {
+	_, err := t.exec(`DELETE FROM pool`)
+	return err
+}
+
+// ---- Shares -----------------------------------------------------------------------
+
+func (t *txn) Shares() ([]systemstore.Share, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created FROM shares ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []systemstore.Share
+	for rows.Next() {
+		var sh systemstore.Share
+		var created int64
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		sh.Created = fromNS(created)
+		sh.Access = []systemstore.Access{}
+		out = append(out, sh)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		acc, err := t.tx.QueryContext(t.ctx, `SELECT u.name, a.writable FROM share_access a JOIN users u ON u.id = a.user_id WHERE a.share_id = ? ORDER BY u.name`, out[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		for acc.Next() {
+			var a systemstore.Access
+			if err := acc.Scan(&a.User, &a.Writable); err != nil {
+				acc.Close()
+				return nil, err
+			}
+			out[i].Access = append(out[i].Access, a)
+		}
+		acc.Close()
+		if err := acc.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (t *txn) setAccess(shareID int64, access []systemstore.Access) error {
+	if _, err := t.exec(`DELETE FROM share_access WHERE share_id = ?`, shareID); err != nil {
+		return err
+	}
+	for _, a := range access {
+		res, err := t.exec(`INSERT INTO share_access (share_id, user_id, writable) SELECT ?, id, ? FROM users WHERE name = ?`,
+			shareID, a.Writable, a.User)
+		if err := mustAffect(res, err, "user %s", a.User); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created) VALUES (?, ?, ?, ?)`, sh.Name, sh.Volume, sh.Path, ns(sh.Created))
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
+	}
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	return id, t.setAccess(id, sh.Access)
+}
+
+func (t *txn) UpdateShare(sh systemstore.Share) error {
+	var id int64
+	if err := t.row(`SELECT id FROM shares WHERE name = ?`, sh.Name).Scan(&id); err != nil {
+		return notFound(err, "share %s", sh.Name)
+	}
+	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ? WHERE id = ?`, sh.Volume, sh.Path, id); err != nil {
+		return err
+	}
+	return t.setAccess(id, sh.Access)
+}
+
+func (t *txn) DeleteShare(name string) error {
+	res, err := t.exec(`DELETE FROM shares WHERE name = ?`, name)
+	return mustAffect(res, err, "share %s", name)
+}
+
+func (t *txn) CountSharesOn(volume string) (int, error) {
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM shares WHERE volume = ?`, volume).Scan(&n)
+	return n, err
+}
+
+func (t *txn) GrantsFor(user string) ([]systemstore.Grant, error) {
+	rows, err := t.rows(grantsQuery, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Grant
+	for rows.Next() {
+		var g systemstore.Grant
+		var created int64
+		if err := rows.Scan(&g.Share, &g.Volume, &g.Path, &g.Writable, &created); err != nil {
+			return nil, err
+		}
+		g.Created = fromNS(created)
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// ---- Short-lived states -------------------------------------------------------------
+
+func (t *txn) PutOAuthState(st systemstore.OAuthState, now time.Time) error {
+	if _, err := t.exec(`DELETE FROM oauth_states WHERE expires < ?`, ns(now)); err != nil {
+		return err
+	}
+	_, err := t.exec(`INSERT INTO oauth_states (state, user_id, name, quota, expires) VALUES (?, ?, ?, ?, ?)`,
+		st.State, st.UserID, st.Name, st.Quota, ns(st.Expires))
+	return err
+}
+
+func (t *txn) TakeOAuthState(state string) (systemstore.OAuthState, error) {
+	st := systemstore.OAuthState{State: state}
+	var expires int64
+	err := t.row(`SELECT o.user_id, COALESCE(u.name, ''), o.name, o.quota, o.expires FROM oauth_states o LEFT JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
+		state).Scan(&st.UserID, &st.Owner, &st.Name, &st.Quota, &expires)
+	if err != nil {
+		return systemstore.OAuthState{}, notFound(err, "sign-in state")
+	}
+	st.Expires = fromNS(expires)
+	_, err = t.exec(`DELETE FROM oauth_states WHERE state = ?`, state)
+	return st, err
+}
+
+func (t *txn) PutSSOState(st systemstore.SSOState, now time.Time) error {
+	if _, err := t.exec(`DELETE FROM sso_states WHERE expires < ?`, ns(now)); err != nil {
+		return err
+	}
+	_, err := t.exec(`INSERT INTO sso_states (state, nonce, verifier, reauth, return_to, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		st.State, st.Nonce, st.Verifier, st.Reauth, st.ReturnTo, ns(st.Created), ns(st.Expires))
+	return err
+}
+
+func (t *txn) TakeSSOState(state string) (systemstore.SSOState, error) {
+	st := systemstore.SSOState{State: state}
+	var created, expires int64
+	err := t.row(`DELETE FROM sso_states WHERE state = ? RETURNING nonce, verifier, reauth, return_to, created, expires`, state).
+		Scan(&st.Nonce, &st.Verifier, &st.Reauth, &st.ReturnTo, &created, &expires)
+	if err != nil {
+		return systemstore.SSOState{}, notFound(err, "sign-in state")
+	}
+	st.Created, st.Expires = fromNS(created), fromNS(expires)
+	return st, nil
+}
+
+func (t *txn) PutLoginLink(l systemstore.LoginLink, now time.Time) error {
+	if _, err := t.exec(`DELETE FROM login_links WHERE expires < ?`, ns(now)); err != nil {
+		return err
+	}
+	_, err := t.exec(`INSERT INTO login_links (token, user_id, expires) VALUES (?, ?, ?)`, l.TokenHash, l.UserID, ns(l.Expires))
+	return err
+}
+
+func (t *txn) TakeLoginLink(tokenHash []byte) (systemstore.LoginLink, error) {
+	l := systemstore.LoginLink{TokenHash: tokenHash}
+	var expires int64
+	err := t.row(`DELETE FROM login_links WHERE token = ? RETURNING user_id, expires`, tokenHash).Scan(&l.UserID, &expires)
+	if err != nil {
+		return systemstore.LoginLink{}, notFound(err, "login link")
+	}
+	l.Expires = fromNS(expires)
+	return l, nil
+}

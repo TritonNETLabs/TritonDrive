@@ -42,6 +42,7 @@ func TestOptions(t *testing.T) {
 		"half tls":   {"TD_TLS_CERT": "/c.pem"},
 		"ftp scheme": {"TD_PUBLIC_URL": "ftp://x"},
 		"bad port":   {"TD_SFTP_PUBLIC_PORT": "70000"},
+		"sqlite url": {"TD_DATABASE_URL": "postgres://db/tritondrive"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)

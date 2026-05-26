@@ -105,12 +105,17 @@ type Cache struct {
 	dirtyFreed   chan struct{} // closed and replaced whenever dirty bytes drop
 	flushPending map[blockstore.BlockID]bool
 	closed       bool
+	// discards are evicted entries whose file and index row are still to
+	// be deleted; the discard worker does it off the hot path.
+	discards []blockstore.BlockID
 
-	flushSignal chan struct{}
-	stop        chan struct{}
-	runCtx      context.Context
-	cancelRun   context.CancelFunc
-	wg          sync.WaitGroup
+	discardMu     sync.Mutex // one discard pass at a time
+	discardSignal chan struct{}
+	flushSignal   chan struct{}
+	stop          chan struct{}
+	runCtx        context.Context
+	cancelRun     context.CancelFunc
+	wg            sync.WaitGroup
 
 	stats counters
 }
@@ -129,17 +134,18 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		return nil, err
 	}
 	c := &Cache{
-		next:         next,
-		opts:         opts,
-		blocksDir:    filepath.Join(opts.Dir, "blocks"),
-		tmpDir:       filepath.Join(opts.Dir, "tmp"),
-		entries:      map[blockstore.BlockID]*entry{},
-		lists:        [2]*list.List{list.New(), list.New()},
-		protectedCap: int64(float64(opts.MaxBytes) * opts.ProtectedFraction),
-		dirtyFreed:   make(chan struct{}),
-		flushPending: map[blockstore.BlockID]bool{},
-		flushSignal:  make(chan struct{}, 1),
-		stop:         make(chan struct{}),
+		next:          next,
+		opts:          opts,
+		blocksDir:     filepath.Join(opts.Dir, "blocks"),
+		tmpDir:        filepath.Join(opts.Dir, "tmp"),
+		entries:       map[blockstore.BlockID]*entry{},
+		lists:         [2]*list.List{list.New(), list.New()},
+		protectedCap:  int64(float64(opts.MaxBytes) * opts.ProtectedFraction),
+		dirtyFreed:    make(chan struct{}),
+		flushPending:  map[blockstore.BlockID]bool{},
+		flushSignal:   make(chan struct{}, 1),
+		discardSignal: make(chan struct{}, 1),
+		stop:          make(chan struct{}),
 	}
 	for _, d := range []string{c.blocksDir, c.tmpDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -163,12 +169,15 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		idx.close()
 		return nil, fmt.Errorf("cache: recover state: %w", err)
 	}
+	c.discardPending() // whatever loading evicted, before anyone else runs
 
 	c.runCtx, c.cancelRun = context.WithCancel(context.Background())
 	for i := 0; i < opts.FlushWorkers; i++ {
 		c.wg.Add(1)
 		go c.flushWorker()
 	}
+	c.wg.Add(1)
+	go c.discardWorker()
 	c.signalFlush()
 	return c, nil
 }
@@ -534,19 +543,67 @@ func (c *Cache) move(e *entry, to segment) {
 
 // evictLocked removes clean entries, least recently used probationary ones
 // first, until the cache fits. Dirty entries are pinned.
+//
+// It only updates the in-memory index, under c.mu. Deleting the file and
+// the index row -- disk work and a synced commit -- is left to the discard
+// worker, so hits and misses on other blocks never wait behind it
+// (ADR-0016).
 func (c *Cache) evictLocked() {
+	evicted := false
 	for c.used > c.opts.MaxBytes {
 		victim := c.oldestClean(probation)
 		if victim == nil {
 			victim = c.oldestClean(protected)
 		}
 		if victim == nil {
-			return // only dirty blocks left; the dirty cap bounds this
+			break // only dirty blocks left; the dirty cap bounds this
 		}
 		c.removeLocked(victim)
-		c.removeBlock(victim.id)
-		c.idx.remove(context.Background(), victim.id)
+		c.discards = append(c.discards, victim.id)
 		c.stats.evictions.Add(1)
+		evicted = true
+	}
+	if evicted {
+		select {
+		case c.discardSignal <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *Cache) discardWorker() {
+	defer c.wg.Done()
+	for {
+		select {
+		case <-c.discardSignal:
+			c.discardPending()
+		case <-c.stop:
+			return
+		}
+	}
+}
+
+// discardPending deletes the files and index rows of evicted entries. Each
+// is deleted under the block's own lock, and skipped if the block was
+// admitted again meanwhile, so a newer copy -- possibly an unflushed write
+// -- is never deleted. It returns once every eviction so far is done.
+func (c *Cache) discardPending() {
+	c.discardMu.Lock()
+	defer c.discardMu.Unlock()
+	c.mu.Lock()
+	ids := c.discards
+	c.discards = nil
+	c.mu.Unlock()
+	for _, id := range ids {
+		unlock := c.locks.Lock(id)
+		c.mu.Lock()
+		back := c.entries[id] != nil
+		c.mu.Unlock()
+		if !back {
+			c.removeBlock(id)
+			c.idx.remove(context.Background(), id)
+		}
+		unlock()
 	}
 }
 
@@ -822,6 +879,7 @@ func (c *Cache) Close() error {
 	close(c.stop)
 	c.cancelRun()
 	c.wg.Wait()
+	c.discardPending()
 
 	c.mu.Lock()
 	var rows []indexRow

@@ -37,12 +37,22 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   L4-R1–R9: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
+- **Databases** (ADR-0016): the system records (`server/systemstore`), the
+  namespace (`vfs/meta`) and the placements (`redundancy`) are interfaces
+  with drivers chosen by name (`dbdriver`, `TD_DATABASE`); SQLite is the
+  only driver, with parallel readers and one writer (`sqlitedb`). A new
+  driver must pass `systemtest`, `metatest` and `placementtest`. Snapshots
+  are SQLite files whatever the driver.
 - Not done yet, in rough priority order:
   - **SMB and NFS** shares, via a FUSE mount with Samba / an NFS server on
     top (ADR-0011).
   - **Volume snapshots**, **small-file packing** (ADR-0009), symlinks,
     ownership/ACLs, byte-range locks.
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
+  - A **server database driver** (PostgreSQL) and what multi-node needs
+    beyond it: shared per-file locks, cache coherence, one maintenance
+    leader (ADR-0016). Prepared statements cover autocommit queries and the
+    hot reads inside transactions; write transactions still parse theirs.
   - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
     metrics (`observability`), provider logout (RP-initiated). `config` is
     unused: the daemon reads `TD_*` environment variables.

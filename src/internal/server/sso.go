@@ -4,19 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/auth"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 )
 
 // OIDCConfig signs people in to the web application through an OpenID
@@ -123,12 +121,9 @@ func (s *Server) StartSSO(ctx context.Context, reauth bool, returnTo string) (ur
 		return "", "", fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	now := s.now()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sso_states WHERE expires < ?`, now.UnixNano()); err != nil {
-		return "", "", err
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO sso_states (state, nonce, verifier, reauth, return_to, created, expires) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		a.State, a.Nonce, a.Verifier, reauth, returnTo, now.UnixNano(), now.Add(ssoStateTTL).UnixNano())
-	if err != nil {
+	st := systemstore.SSOState{State: a.State, Nonce: a.Nonce, Verifier: a.Verifier, Reauth: reauth, ReturnTo: returnTo,
+		Created: now, Expires: now.Add(ssoStateTTL)}
+	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.PutSSOState(st, now) }); err != nil {
 		return "", "", err
 	}
 	return a.URL, a.State, nil
@@ -153,22 +148,24 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 	if s.oidc == nil {
 		return SSOResult{}, fmt.Errorf("%w: sign-in through an identity provider is not configured", ErrNotFound)
 	}
-	var res SSOResult
-	var nonce, verifier string
-	var created, expires int64
-	// Each state is used once, whatever the outcome.
-	err := s.db.QueryRowContext(ctx, `DELETE FROM sso_states WHERE state = ? RETURNING nonce, verifier, reauth, return_to, created, expires`, state).
-		Scan(&nonce, &verifier, &res.Reauth, &res.Return, &created, &expires)
-	if errors.Is(err, sql.ErrNoRows) || state == "" {
+	// Each state is used once, whatever the outcome: taking it commits on
+	// its own.
+	var st systemstore.SSOState
+	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+		st, err = tx.TakeSSOState(state)
+		return err
+	})
+	if errors.Is(err, systemstore.ErrNotFound) || state == "" {
 		return SSOResult{}, invalid("this sign-in is unknown or was already used; start again")
 	}
 	if err != nil {
 		return SSOResult{}, err
 	}
-	if s.now().UnixNano() > expires {
+	res := SSOResult{Reauth: st.Reauth, Return: st.ReturnTo}
+	if s.now().After(st.Expires) {
 		return res, invalid("the sign-in took too long; start again")
 	}
-	id, err := s.oidc.Finish(ctx, code, verifier, nonce)
+	id, err := s.oidc.Finish(ctx, code, st.Verifier, st.Nonce)
 	switch {
 	case errors.Is(err, auth.ErrRejected):
 		s.log.Warn("sign-in through the identity provider was rejected", "err", err)
@@ -179,7 +176,7 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 	if res.Reauth {
 		// The provider was asked to make the person sign in again; check
 		// that it did, after this attempt began.
-		if id.AuthTime.IsZero() || id.AuthTime.Before(time.Unix(0, created).Add(-authSkew)) {
+		if id.AuthTime.IsZero() || id.AuthTime.Before(st.Created.Add(-authSkew)) {
 			return res, fmt.Errorf("%w: %s did not ask you to sign in again; try once more", ErrDenied, s.cfg.OIDC.Name)
 		}
 	}
@@ -199,30 +196,34 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 	if res.Token, err = s.newSession(ctx, uid, kindSSO, authed); err != nil {
 		return res, err
 	}
-	res.User, err = scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users u WHERE u.id = ?`, uid))
+	err = s.view(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByID(uid)
+		res.User = toUser(u)
+		return err
+	})
 	return res, err
 }
 
 // provision finds the user linked to an identity, or creates one, and sets
 // their role from the provider's groups.
 func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (int64, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
 	var uid int64
 	var name string
-	err = tx.QueryRowContext(ctx, `SELECT id, name FROM users WHERE issuer = ? AND subject = ?`, id.Issuer, id.Subject).Scan(&uid, &name)
-	switch {
-	case err == nil:
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET admin = ? WHERE id = ?`, admin, uid); err != nil {
-			return 0, err
+	created := false
+	err := s.update(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByIdentity(id.Issuer, id.Subject)
+		if err == nil {
+			uid, name = u.ID, u.Name
+			return tx.SetUserAdmin(u.ID, admin)
 		}
-	case errors.Is(err, sql.ErrNoRows):
+		if !errors.Is(err, systemstore.ErrNotFound) {
+			return err
+		}
 		// A new person. Their name comes from the provider, made unique;
-		// an existing user with the same name is someone else as far as
-		// we can tell, so they are never linked by name.
+		// an existing user with the same name is someone else as far as we
+		// can tell, so they are never linked by name. Names are checked
+		// before inserting, since some databases abort a transaction on a
+		// failed insert.
 		base := nameFrom(id)
 		for i := 1; ; i++ {
 			name = base
@@ -230,23 +231,24 @@ func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (i
 				suffix := fmt.Sprintf("-%d", i)
 				name = strings.TrimRight(base[:min(len(base), 32-len(suffix))], ".-_") + suffix
 			}
-			res, err := tx.ExecContext(ctx, `INSERT INTO users (name, hash, admin, created, issuer, subject) VALUES (?, x'', ?, ?, ?, ?)`,
-				name, admin, s.now().UnixNano(), id.Issuer, id.Subject)
-			if isUnique(err) && i < 100 {
-				continue
+			if _, err := tx.UserByName(name); errors.Is(err, systemstore.ErrNotFound) {
+				break
+			} else if err != nil {
+				return err
 			}
-			if err != nil {
-				return 0, err
+			if i >= 100 {
+				return fmt.Errorf("%w: no free user name for %s", ErrConflict, base)
 			}
-			uid, _ = res.LastInsertId()
-			break
 		}
-		s.log.Info("added a user from the identity provider", "user", name, "admin", admin)
-	default:
+		uid, err = tx.CreateUser(systemstore.User{Name: name, Admin: admin, Created: s.now(), Issuer: id.Issuer, Subject: id.Subject})
+		created = true
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
+	if created {
+		s.log.Info("added a user from the identity provider", "user", name, "admin", admin)
 	}
 	s.forget(name)
 	return uid, nil
@@ -276,23 +278,22 @@ func nameFrom(id auth.Identity) string {
 // to the identity provider and returns it; it is shown once. Users who
 // sign in with a password change it as before.
 func (s *Server) SetSharePassword(ctx context.Context, user string) (string, error) {
-	var sso bool
-	err := s.db.QueryRowContext(ctx, `SELECT issuer IS NOT NULL FROM users WHERE name = ?`, user).Scan(&sso)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("%w: user %s", ErrNotFound, user)
-	}
-	if err != nil {
-		return "", err
-	}
-	if !sso {
-		return "", fmt.Errorf("%w: %s signs in with a password; an administrator sets it under Users", ErrConflict, user)
-	}
 	pw := sharePassword()
 	h, err := s.hash(pw)
 	if err != nil {
 		return "", err
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE users SET hash = ? WHERE name = ?`, h, user); err != nil {
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByName(user)
+		if err != nil {
+			return err
+		}
+		if u.Issuer == "" {
+			return fmt.Errorf("%w: %s signs in with a password; an administrator sets it under Users", ErrConflict, user)
+		}
+		return tx.SetUserHash(u.ID, h)
+	})
+	if err != nil {
 		return "", err
 	}
 	s.forget(user)
@@ -340,84 +341,97 @@ func (s *Server) RecoveryKey(ctx context.Context, token, password string) ([]byt
 	return s.cfg.RecoveryKey()
 }
 
+// LinkTarget says where a node's system store is, for CreateLoginLink.
+type LinkTarget struct {
+	DataDir, Database, DatabaseURL string
+}
+
 // CreateLoginLink makes a one-time link that signs an administrator in to
 // the web application without a password or the identity provider: the
-// way in when the provider is down or a password is lost. It works on the
-// node's data directory directly, so `tritond login-link` can run beside a
+// way in when the provider is down or a password is lost. It opens the
+// node's system store directly, so `tritond login-link` can run beside a
 // running daemon. It returns the token for /api/auth/link.
-func CreateLoginLink(ctx context.Context, dataDir, user string) (string, error) {
-	path := filepath.Join(dataDir, "system.db")
-	if _, err := os.Stat(path); err != nil {
-		return "", fmt.Errorf("no TritonDrive node in %s: %w", dataDir, err)
+func CreateLoginLink(ctx context.Context, at LinkTarget, user string) (string, error) {
+	loc := Location(at.DataDir, at.DatabaseURL, "system")
+	if at.DatabaseURL == "" {
+		// A SQLite store would be created by opening it; refuse instead.
+		if _, err := os.Stat(loc); err != nil {
+			return "", fmt.Errorf("no TritonDrive node in %s: %w", at.DataDir, err)
+		}
 	}
-	db, err := sqlitedb.Open(path)
+	sys, err := systemstore.Open(ctx, at.Database, loc)
 	if err != nil {
 		return "", err
 	}
-	defer db.Close()
-	if err := sqlitedb.Migrate(ctx, db, migrations); err != nil {
-		return "", err
-	}
-	var uid int64
-	var admin bool
-	err = db.QueryRowContext(ctx, `SELECT id, admin FROM users WHERE name = ?`, strings.ToLower(user)).Scan(&uid, &admin)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && !admin) {
-		var names []string
-		rows, qerr := db.QueryContext(ctx, `SELECT name FROM users WHERE admin = 1 ORDER BY name`)
-		if qerr == nil {
-			for rows.Next() {
-				var n string
-				rows.Scan(&n)
-				names = append(names, n)
-			}
-			rows.Close()
-		}
-		if len(names) == 0 {
-			return "", fmt.Errorf("%s is not an administrator, and there are none yet", user)
-		}
-		return "", fmt.Errorf("%s is not an administrator; administrators: %s", user, strings.Join(names, ", "))
-	}
-	if err != nil {
-		return "", err
-	}
+	defer sys.Close()
 	tok, sum, err := newToken()
 	if err != nil {
 		return "", err
 	}
-	now := time.Now()
-	if _, err := db.ExecContext(ctx, `DELETE FROM login_links WHERE expires < ?`, now.UnixNano()); err != nil {
+	err = sys.Update(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByName(strings.ToLower(user))
+		if err != nil && !errors.Is(err, systemstore.ErrNotFound) {
+			return err
+		}
+		if err != nil || !u.Admin {
+			return notAdmin(tx, user)
+		}
+		now := time.Now()
+		return tx.PutLoginLink(systemstore.LoginLink{TokenHash: sum, UserID: u.ID, Expires: now.Add(loginLinkTTL)}, now)
+	})
+	if err != nil {
 		return "", err
 	}
-	_, err = db.ExecContext(ctx, `INSERT INTO login_links (token, user_id, expires) VALUES (?, ?, ?)`, sum, uid, now.Add(loginLinkTTL).UnixNano())
-	return tok, err
+	return tok, nil
+}
+
+// notAdmin explains a login link for someone who is not an administrator.
+func notAdmin(tx systemstore.Tx, user string) error {
+	all, err := tx.Users()
+	if err != nil {
+		return err
+	}
+	var names []string
+	for _, u := range all {
+		if u.Admin {
+			names = append(names, u.Name)
+		}
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%s is not an administrator, and there are none yet", user)
+	}
+	return fmt.Errorf("%s is not an administrator; administrators: %s", user, strings.Join(names, ", "))
 }
 
 // UseLoginLink signs in with a link from CreateLoginLink. Each link works
 // once.
 func (s *Server) UseLoginLink(ctx context.Context, token string) (string, User, error) {
 	sum := sha256.Sum256([]byte(token))
-	var uid, expires int64
-	err := s.db.QueryRowContext(ctx, `DELETE FROM login_links WHERE token = ? RETURNING user_id, expires`, sum[:]).Scan(&uid, &expires)
-	if errors.Is(err, sql.ErrNoRows) {
+	var link systemstore.LoginLink
+	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+		link, err = tx.TakeLoginLink(sum[:])
+		return err
+	})
+	if errors.Is(err, systemstore.ErrNotFound) {
 		return "", User{}, fmt.Errorf("%w: this login link is unknown or was already used", ErrDenied)
 	}
 	if err != nil {
 		return "", User{}, err
 	}
-	if s.now().UnixNano() > expires {
+	if s.now().After(link.Expires) {
 		return "", User{}, fmt.Errorf("%w: this login link has expired; make a new one", ErrDenied)
 	}
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users u WHERE u.id = ?`, uid))
-	if err != nil {
+	var u systemstore.User
+	if err := s.view(ctx, func(tx systemstore.Tx) (err error) { u, err = tx.UserByID(link.UserID); return err }); err != nil {
 		return "", User{}, err
 	}
 	if !u.Admin {
 		return "", User{}, fmt.Errorf("%w: %s is no longer an administrator", ErrDenied, u.Name)
 	}
-	tok, err := s.newSession(ctx, uid, kindLink, s.now())
+	tok, err := s.newSession(ctx, u.ID, kindLink, s.now())
 	if err != nil {
 		return "", User{}, err
 	}
 	s.log.Warn("signed in with a login link", "user", u.Name)
-	return tok, u, nil
+	return tok, toUser(u), nil
 }

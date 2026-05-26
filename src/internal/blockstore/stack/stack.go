@@ -42,8 +42,17 @@ type Config struct {
 	Profiles       []redundancy.Profile
 	DefaultProfile string
 
-	// PlacementDB is the path of the placement database. Required.
+	// PlacementDB is where the placement records live, in the placement
+	// driver's terms: for the default SQLite driver, a file path. Required.
 	PlacementDB string
+
+	// PlacementDriver names the placement store driver
+	// (redundancy.PlacementDriverNamed); default "sqlite".
+	PlacementDriver string
+
+	// WorkDir is a local directory for temporary files, such as snapshots
+	// on their way to the cloud. Default: the directory of PlacementDB.
+	WorkDir string
 
 	// VerifyRangeReads, see redundancy.Options.
 	VerifyRangeReads bool
@@ -83,8 +92,28 @@ type Stack struct {
 	cfg        Config
 	profiles   []redundancy.Profile
 	defaultPr  string
-	placements *redundancy.SQLitePlacements
+	placements redundancy.DurablePlacementStore
 	snapMu     sync.Mutex
+}
+
+// placementDriver returns the configured placement driver.
+func placementDriver(cfg Config) (redundancy.PlacementDriver, error) {
+	if cfg.PlacementDB == "" {
+		return redundancy.PlacementDriver{}, fmt.Errorf("layer 1: no placement database location")
+	}
+	d, err := redundancy.PlacementDriverNamed(cfg.PlacementDriver)
+	if err != nil {
+		return d, fmt.Errorf("layer 1: %w", err)
+	}
+	return d, nil
+}
+
+// workDir is where temporary files go.
+func (c Config) workDir() string {
+	if c.WorkDir != "" {
+		return c.WorkDir
+	}
+	return filepath.Dir(c.PlacementDB)
 }
 
 // OpenBackends opens every configured backend through the provider registry
@@ -105,13 +134,15 @@ func OpenBackends(ctx context.Context, cfg Config) ([]backend.Backend, error) {
 // database, and a superblock on every backend. It refuses a placement
 // database that already belongs to a pool.
 func Create(ctx context.Context, cfg Config, backends []backend.Backend) (*Stack, error) {
-	if cfg.PlacementDB == "" {
-		return nil, fmt.Errorf("layer 1: no placement database path")
+	drv, err := placementDriver(cfg)
+	if err != nil {
+		return nil, err
 	}
-	pl, err := redundancy.OpenSQLitePlacements(ctx, cfg.PlacementDB)
+	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, fmt.Errorf("layer 1: %w", err)
 	}
+	removeDB := func(string) { drv.Remove(ctx, cfg.PlacementDB) }
 	if id, ok, _ := pl.GetMeta(ctx, metaPoolID); ok {
 		pl.Close()
 		return nil, fmt.Errorf("layer 1: %s already holds pool %s; use Open", cfg.PlacementDB, id)
@@ -142,24 +173,19 @@ func Create(ctx context.Context, cfg Config, backends []backend.Backend) (*Stack
 	return s, nil
 }
 
-func removeDB(path string) {
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		os.Remove(path + suffix)
-	}
-}
-
 // Open opens an existing pool from its placement database. If the
 // configuration's backends or profiles differ from the superblock, a new
 // superblock is written; that is best effort, so Open works while providers
 // are unreachable.
 func Open(ctx context.Context, cfg Config, backends []backend.Backend) (*Stack, error) {
-	if cfg.PlacementDB == "" {
-		return nil, fmt.Errorf("layer 1: no placement database path")
+	drv, err := placementDriver(cfg)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := os.Stat(cfg.PlacementDB); err != nil {
-		return nil, fmt.Errorf("layer 1: no placement database at %s; use Create or Import: %w", cfg.PlacementDB, err)
+	if ok, err := drv.Exists(ctx, cfg.PlacementDB); err != nil || !ok {
+		return nil, fmt.Errorf("layer 1: no placement database at %s; use Create or Import (%v)", cfg.PlacementDB, err)
 	}
-	pl, err := redundancy.OpenSQLitePlacements(ctx, cfg.PlacementDB)
+	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, fmt.Errorf("layer 1: %w", err)
 	}
@@ -199,11 +225,12 @@ type ImportReport struct {
 // the superblock.
 func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID string) (*Stack, ImportReport, error) {
 	var rep ImportReport
-	if cfg.PlacementDB == "" {
-		return nil, rep, fmt.Errorf("layer 1: no placement database path")
+	drv, err := placementDriver(cfg)
+	if err != nil {
+		return nil, rep, err
 	}
-	if _, err := os.Stat(cfg.PlacementDB); err == nil {
-		return nil, rep, fmt.Errorf("layer 1: %s already exists; Import only fills an empty location", cfg.PlacementDB)
+	if ok, err := drv.Exists(ctx, cfg.PlacementDB); err != nil || ok {
+		return nil, rep, fmt.Errorf("layer 1: %s already exists; Import only fills an empty location (%v)", cfg.PlacementDB, err)
 	}
 	if poolID == "" {
 		ids, err := pool.Discover(ctx, backends)
@@ -223,12 +250,16 @@ func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID 
 	rep.PoolID, rep.Name = poolID, sb.Name
 
 	if sb.Snapshot != nil {
-		tmp := cfg.PlacementDB + ".restoring"
-		os.Remove(tmp)
+		dir, err := os.MkdirTemp(cfg.workDir(), ".restoring-")
+		if err != nil {
+			return nil, rep, fmt.Errorf("layer 1: import: %w", err)
+		}
+		defer os.RemoveAll(dir)
+		tmp := filepath.Join(dir, "placements.db")
 		if err := vault.RestorePart(ctx, *sb.Snapshot, "placements", tmp); err != nil {
 			return nil, rep, fmt.Errorf("layer 1: import: %w", err)
 		}
-		if err := os.Rename(tmp, cfg.PlacementDB); err != nil {
+		if err := drv.Install(ctx, cfg.PlacementDB, tmp); err != nil {
 			return nil, rep, fmt.Errorf("layer 1: import: %w", err)
 		}
 		rep.Snapshot = sb.Snapshot
@@ -238,7 +269,7 @@ func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID 
 			}
 		}
 	}
-	pl, err := redundancy.OpenSQLitePlacements(ctx, cfg.PlacementDB)
+	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, rep, fmt.Errorf("layer 1: %w", err)
 	}
@@ -274,7 +305,7 @@ func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID 
 	return s, rep, nil
 }
 
-func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl *redundancy.SQLitePlacements,
+func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl redundancy.DurablePlacementStore,
 	poolID string, profiles []redundancy.Profile, def string) (*Stack, error) {
 	quotas := map[string]int64{}
 	var draining []string
@@ -412,7 +443,7 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 	if _, clash := attachments["placements"]; clash {
 		return pool.SnapshotRef{}, fmt.Errorf("layer 1: attachment name %q is reserved", "placements")
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(s.cfg.PlacementDB), ".snapshot-")
+	dir, err := os.MkdirTemp(s.cfg.workDir(), ".snapshot-")
 	if err != nil {
 		return pool.SnapshotRef{}, err
 	}

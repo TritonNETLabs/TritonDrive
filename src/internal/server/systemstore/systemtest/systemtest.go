@@ -1,0 +1,654 @@
+// Package systemtest is the conformance suite every system store driver
+// (package systemstore) must pass: the records and their lookups, errors,
+// transactions that are all or nothing, read-only views, concurrent use,
+// and exporting and merging in the portable snapshot format.
+package systemtest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+)
+
+// Opener opens a fresh, empty store for one test. The suite closes it.
+type Opener func(t *testing.T) systemstore.Store
+
+var (
+	ctx = context.Background()
+	t0  = time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+)
+
+// Run runs the suite.
+func Run(t *testing.T, open Opener) {
+	store := func(t *testing.T) systemstore.Store {
+		s := open(t)
+		t.Cleanup(func() { s.Close() })
+		return s
+	}
+	t.Run("Users", func(t *testing.T) { users(t, store(t)) })
+	t.Run("Sessions", func(t *testing.T) { sessions(t, store(t)) })
+	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
+	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
+	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
+	t.Run("States", func(t *testing.T) { states(t, store(t)) })
+	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
+	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
+	t.Run("ExportAndMerge", func(t *testing.T) { exportAndMerge(t, store(t), store(t)) })
+}
+
+func update(t *testing.T, s systemstore.Store, fn func(systemstore.Tx) error) {
+	t.Helper()
+	if err := s.Update(ctx, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func view(t *testing.T, s systemstore.Store, fn func(systemstore.Tx) error) {
+	t.Helper()
+	if err := s.View(ctx, fn); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustUser(t *testing.T, s systemstore.Store, u systemstore.User) int64 {
+	t.Helper()
+	var id int64
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		id, err = tx.CreateUser(u)
+		return err
+	})
+	return id
+}
+
+func users(t *testing.T, s systemstore.Store) {
+	admin := mustUser(t, s, systemstore.User{Name: "admin", Hash: []byte("h1"), Admin: true, Created: t0})
+	alice := mustUser(t, s, systemstore.User{Name: "alice", Created: t0, Issuer: "https://idp", Subject: "s-alice"})
+	err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateUser(systemstore.User{Name: "admin", Created: t0})
+		return err
+	})
+	if !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	err = s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateUser(systemstore.User{Name: "other", Created: t0, Issuer: "https://idp", Subject: "s-alice"})
+		return err
+	})
+	if !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("duplicate identity: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		u, err := tx.UserByName("admin")
+		if err != nil || u.ID != admin || string(u.Hash) != "h1" || !u.Admin || !u.Created.Equal(t0) || u.Issuer != "" {
+			t.Errorf("UserByName = %+v, %v", u, err)
+		}
+		u, err = tx.UserByIdentity("https://idp", "s-alice")
+		if err != nil || u.ID != alice || u.Name != "alice" || len(u.Hash) != 0 || u.Subject != "s-alice" {
+			t.Errorf("UserByIdentity = %+v, %v", u, err)
+		}
+		if u, err := tx.UserByID(alice); err != nil || u.Name != "alice" {
+			t.Errorf("UserByID = %+v, %v", u, err)
+		}
+		for name, err := range map[string]error{
+			"by name":     func() error { _, err := tx.UserByName("ghost"); return err }(),
+			"by id":       func() error { _, err := tx.UserByID(999); return err }(),
+			"by identity": func() error { _, err := tx.UserByIdentity("https://idp", "nobody"); return err }(),
+		} {
+			if !errors.Is(err, systemstore.ErrNotFound) {
+				t.Errorf("missing user %s: %v", name, err)
+			}
+		}
+		all, _ := tx.Users()
+		if len(all) != 2 || all[0].Name != "admin" || all[1].Name != "alice" {
+			t.Errorf("Users = %+v", all)
+		}
+		if n, _ := tx.CountUsers(); n != 2 {
+			t.Errorf("CountUsers = %d", n)
+		}
+		if n, _ := tx.CountAdmins(); n != 1 {
+			t.Errorf("CountAdmins = %d", n)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.SetUserHash(alice, []byte("share")); err != nil {
+			return err
+		}
+		return tx.SetUserAdmin(alice, true)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if u, _ := tx.UserByID(alice); string(u.Hash) != "share" || !u.Admin {
+			t.Errorf("after updates: %+v", u)
+		}
+		return nil
+	})
+	for name, fn := range map[string]func(systemstore.Tx) error{
+		"SetUserHash":  func(tx systemstore.Tx) error { return tx.SetUserHash(999, nil) },
+		"SetUserAdmin": func(tx systemstore.Tx) error { return tx.SetUserAdmin(999, true) },
+		"DeleteUser":   func(tx systemstore.Tx) error { return tx.DeleteUser(999) },
+	} {
+		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("%s on a missing user: %v", name, err)
+		}
+	}
+	// Deleting a user takes their sessions, share access and links along.
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.CreateSession(systemstore.Session{TokenHash: []byte("tok-a"), UserID: alice, Expires: t0.Add(time.Hour), Kind: "sso"}); err != nil {
+			return err
+		}
+		if _, err := tx.CreateShare(systemstore.Share{Name: "s", Volume: "v", Path: "/", Created: t0, Access: []systemstore.Access{{User: "alice", Writable: true}}}); err != nil {
+			return err
+		}
+		if err := tx.PutLoginLink(systemstore.LoginLink{TokenHash: []byte("link-a"), UserID: alice, Expires: t0.Add(time.Hour)}, t0); err != nil {
+			return err
+		}
+		return tx.DeleteUser(alice)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if _, _, err := tx.Session([]byte("tok-a")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("session outlived its user: %v", err)
+		}
+		if g, _ := tx.GrantsFor("alice"); len(g) != 0 {
+			t.Errorf("access outlived its user: %+v", g)
+		}
+		sh, _ := tx.Shares()
+		if len(sh) != 1 || len(sh[0].Access) != 0 {
+			t.Errorf("shares = %+v", sh)
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { _, err := tx.TakeLoginLink([]byte("link-a")); return err }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("login link outlived its user: %v", err)
+	}
+}
+
+func sessions(t *testing.T, s systemstore.Store) {
+	a := mustUser(t, s, systemstore.User{Name: "a", Hash: []byte("h"), Admin: true, Created: t0})
+	b := mustUser(t, s, systemstore.User{Name: "b", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		for _, sess := range []systemstore.Session{
+			{TokenHash: []byte("a1"), UserID: a, Expires: t0.Add(time.Hour), Kind: "password", Authed: t0},
+			{TokenHash: []byte("a2"), UserID: a, Expires: t0.Add(time.Minute), Kind: "sso"},
+			{TokenHash: []byte("b1"), UserID: b, Expires: t0.Add(-time.Minute), Kind: "password"},
+		} {
+			if err := tx.CreateSession(sess); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		return tx.CreateSession(systemstore.Session{TokenHash: []byte("a1"), UserID: a, Expires: t0, Kind: "password"})
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("duplicate token: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		sess, u, err := tx.Session([]byte("a1"))
+		if err != nil || sess.UserID != a || u.Name != "a" || !u.Admin || sess.Kind != "password" ||
+			!sess.Expires.Equal(t0.Add(time.Hour)) || !sess.Authed.Equal(t0) {
+			t.Errorf("Session = %+v %+v, %v", sess, u, err)
+		}
+		if sess, _, _ := tx.Session([]byte("a2")); !sess.Authed.IsZero() {
+			t.Errorf("unknown authentication time = %v; want zero", sess.Authed)
+		}
+		if _, _, err := tx.Session([]byte("nope")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("missing session: %v", err)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetSessionExpiry([]byte("a2"), t0.Add(2*time.Hour)) })
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetSessionExpiry([]byte("nope"), t0) }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("extending a missing session: %v", err)
+	}
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSessions(systemstore.SessionFilter{}) }); err == nil {
+		t.Error("an empty filter deleted every session")
+	}
+	// Filters: expired ones; then one user's of one kind; then by kind.
+	exists := func(tok string) bool {
+		var ok bool
+		view(t, s, func(tx systemstore.Tx) error {
+			_, _, err := tx.Session([]byte(tok))
+			ok = err == nil
+			return nil
+		})
+		return ok
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteSessions(systemstore.SessionFilter{ExpiredBefore: t0}) })
+	if exists("b1") || !exists("a1") || !exists("a2") {
+		t.Fatal("expiry filter")
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.DeleteSessions(systemstore.SessionFilter{UserID: a, Kind: "password"})
+	})
+	if exists("a1") || !exists("a2") {
+		t.Fatal("user and kind filter")
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteSession([]byte("a2")) })
+	if exists("a2") {
+		t.Fatal("DeleteSession")
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteSession([]byte("a2")) }) // already gone: fine
+}
+
+func accounts(t *testing.T, s systemstore.Store) {
+	mk := func(name, domain string, inPool, draining bool) systemstore.Account {
+		return systemstore.Account{Name: name, Provider: "folder", Domain: domain, Settings: []byte("sealed-" + name),
+			Quota: 10, InPool: inPool, Draining: draining, Created: t0, Total: 100, Used: 40}
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		for _, a := range []systemstore.Account{mk("c", "d/c", false, false), mk("a", "d/a", true, false), mk("b", "d/b", true, true)} {
+			if err := tx.CreateAccount(a); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	for name, a := range map[string]systemstore.Account{"name": mk("a", "d/new", false, false), "domain": mk("new", "d/a", false, false)} {
+		if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.CreateAccount(a) }); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("duplicate %s: %v", name, err)
+		}
+	}
+	names := func(f systemstore.AccountFilter) string {
+		var out string
+		view(t, s, func(tx systemstore.Tx) error {
+			all, err := tx.Accounts(f)
+			for _, a := range all {
+				out += a.Name
+			}
+			return err
+		})
+		return out
+	}
+	for f, want := range map[systemstore.AccountFilter]string{
+		{}:                                "abc",
+		{InPool: true}:                    "ab",
+		{InPool: true, NotDraining: true}: "a",
+		{InPool: true, Except: "a"}:       "b",
+		{NotDraining: true, Except: "c"}:  "a",
+	} {
+		if got := names(f); got != want {
+			t.Errorf("Accounts(%+v) = %q, want %q", f, got, want)
+		}
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		a, err := tx.Account("a")
+		if err != nil || string(a.Settings) != "sealed-a" || a.Quota != 10 || !a.InPool || a.Total != 100 || !a.Checked.IsZero() {
+			t.Errorf("Account = %+v, %v", a, err)
+		}
+		if _, err := tx.Account("zz"); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("missing account: %v", err)
+		}
+		if a, err := tx.AccountNamedOrAt("x", "d/b"); err != nil || a.Name != "b" {
+			t.Errorf("by domain = %+v, %v", a, err)
+		}
+		if a, err := tx.AccountNamedOrAt("c", "d/b"); err != nil || a.Name != "c" {
+			t.Errorf("the name wins over the domain: %+v, %v", a, err)
+		}
+		if _, err := tx.AccountNamedOrAt("x", "d/x"); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("neither: %v", err)
+		}
+		return nil
+	})
+	t1 := t0.Add(time.Hour)
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.RecordAccountError("a", t1, "unreachable"); err != nil {
+			return err
+		}
+		if err := tx.RecordAccountUsage("b", t1, 500, 50); err != nil {
+			return err
+		}
+		if err := tx.SetAccountQuota("c", 77); err != nil {
+			return err
+		}
+		return tx.SetAccountPool("c", true, true)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if a, _ := tx.Account("a"); a.Error != "unreachable" || !a.Checked.Equal(t1) || a.Total != 100 {
+			t.Errorf("after an error: %+v", a)
+		}
+		if b, _ := tx.Account("b"); b.Error != "" || b.Total != 500 || b.Used != 50 {
+			t.Errorf("after usage: %+v", b)
+		}
+		if c, _ := tx.Account("c"); c.Quota != 77 || !c.InPool || !c.Draining {
+			t.Errorf("after quota and membership: %+v", c)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.RecordAccountUsage("a", t1, 1, 1) })
+	view(t, s, func(tx systemstore.Tx) error {
+		if a, _ := tx.Account("a"); a.Error != "" {
+			t.Errorf("a good check left the error: %+v", a)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteAccount("c") })
+	for name, fn := range map[string]func(systemstore.Tx) error{
+		"DeleteAccount":      func(tx systemstore.Tx) error { return tx.DeleteAccount("c") },
+		"SetAccountQuota":    func(tx systemstore.Tx) error { return tx.SetAccountQuota("c", 1) },
+		"SetAccountPool":     func(tx systemstore.Tx) error { return tx.SetAccountPool("c", true, false) },
+		"RecordAccountUsage": func(tx systemstore.Tx) error { return tx.RecordAccountUsage("c", t1, 1, 1) },
+		"RecordAccountError": func(tx systemstore.Tx) error { return tx.RecordAccountError("c", t1, "x") },
+	} {
+		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("%s on a missing account: %v", name, err)
+		}
+	}
+}
+
+func poolAndSettings(t *testing.T, s systemstore.Store) {
+	view(t, s, func(tx systemstore.Tx) error {
+		if _, ok, err := tx.Pool(); ok || err != nil {
+			t.Errorf("Pool before creation: %v, %v", ok, err)
+		}
+		if _, ok, err := tx.Setting("k"); ok || err != nil {
+			t.Errorf("unset setting: %v, %v", ok, err)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.SetSetting("k", []byte("v1")); err != nil {
+			return err
+		}
+		if err := tx.SetSetting("k", []byte("v2")); err != nil {
+			return err
+		}
+		return tx.CreatePool(systemstore.Pool{Name: "home", PoolID: "p1", Created: t0})
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		return tx.CreatePool(systemstore.Pool{Name: "again", PoolID: "p2", Created: t0})
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("a second pool: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		if p, ok, err := tx.Pool(); !ok || err != nil || p.Name != "home" || p.PoolID != "p1" || !p.Created.Equal(t0) {
+			t.Errorf("Pool = %+v %v %v", p, ok, err)
+		}
+		if v, ok, _ := tx.Setting("k"); !ok || string(v) != "v2" {
+			t.Errorf("Setting = %q %v", v, ok)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeletePool() })
+	view(t, s, func(tx systemstore.Tx) error {
+		if _, ok, _ := tx.Pool(); ok {
+			t.Error("pool survived DeletePool")
+		}
+		return nil
+	})
+}
+
+func shares(t *testing.T, s systemstore.Store) {
+	mustUser(t, s, systemstore.User{Name: "bob", Hash: []byte("h"), Created: t0})
+	mustUser(t, s, systemstore.User{Name: "amy", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/photos", Created: t0,
+			Access: []systemstore.Access{{User: "bob", Writable: false}, {User: "amy", Writable: true}}}); err != nil {
+			return err
+		}
+		_, err := tx.CreateShare(systemstore.Share{Name: "docs", Volume: "office", Path: "/", Created: t0})
+		return err
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "x", Path: "/", Created: t0})
+		return err
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("duplicate share: %v", err)
+	}
+	// An unknown user fails the whole update.
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateShare(systemstore.Share{Name: "new", Volume: "v", Path: "/", Created: t0, Access: []systemstore.Access{{User: "ghost"}}})
+		return err
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Fatalf("access for an unknown user: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		all, err := tx.Shares()
+		if err != nil || len(all) != 2 || all[0].Name != "docs" || all[1].Name != "photos" || len(all[0].Access) != 0 {
+			t.Fatalf("Shares = %+v, %v; the failed share must not exist", all, err)
+		}
+		if acc := all[1].Access; len(acc) != 2 || acc[0] != (systemstore.Access{User: "amy", Writable: true}) || acc[1].User != "bob" {
+			t.Errorf("access = %+v", acc)
+		}
+		if p := all[1]; p.Volume != "media" || p.Path != "/photos" || !p.Created.Equal(t0) || p.ID == 0 {
+			t.Errorf("share = %+v", p)
+		}
+		if n, _ := tx.CountSharesOn("media"); n != 1 {
+			t.Errorf("CountSharesOn = %d", n)
+		}
+		g, _ := tx.GrantsFor("amy")
+		if len(g) != 1 || g[0].Share != "photos" || g[0].Volume != "media" || g[0].Path != "/photos" || !g[0].Writable || !g[0].Created.Equal(t0) {
+			t.Errorf("GrantsFor = %+v", g)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}}})
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		all, _ := tx.Shares()
+		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable {
+			t.Errorf("after update: %+v", p)
+		}
+		if g, _ := tx.GrantsFor("amy"); len(g) != 0 {
+			t.Errorf("amy kept access: %+v", g)
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "ghost", Volume: "v", Path: "/"})
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("updating a missing share: %v", err)
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteShare("photos") })
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.DeleteShare("photos") }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("deleting a missing share: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		if g, _ := tx.GrantsFor("bob"); len(g) != 0 {
+			t.Errorf("access outlived its share: %+v", g)
+		}
+		return nil
+	})
+}
+
+func states(t *testing.T, s systemstore.Store) {
+	uid := mustUser(t, s, systemstore.User{Name: "admin", Hash: []byte("h"), Admin: true, Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.PutOAuthState(systemstore.OAuthState{State: "old", UserID: uid, Name: "x", Expires: t0.Add(-time.Minute)}, t0.Add(-time.Hour)); err != nil {
+			return err
+		}
+		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o1", UserID: uid, Name: "drive", Quota: 5, Expires: t0.Add(time.Minute)}, t0); err != nil {
+			return err
+		}
+		if err := tx.PutSSOState(systemstore.SSOState{State: "s1", Nonce: "n", Verifier: "v", Reauth: true, ReturnTo: "settings", Created: t0, Expires: t0.Add(time.Minute)}, t0); err != nil {
+			return err
+		}
+		return tx.PutLoginLink(systemstore.LoginLink{TokenHash: []byte("l1"), UserID: uid, Expires: t0.Add(time.Minute)}, t0)
+	})
+	var o systemstore.OAuthState
+	var sso systemstore.SSOState
+	var l systemstore.LoginLink
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		if o, err = tx.TakeOAuthState("o1"); err != nil {
+			return err
+		}
+		if sso, err = tx.TakeSSOState("s1"); err != nil {
+			return err
+		}
+		l, err = tx.TakeLoginLink([]byte("l1"))
+		return err
+	})
+	if o.Owner != "admin" || o.UserID != uid || o.Name != "drive" || o.Quota != 5 || !o.Expires.Equal(t0.Add(time.Minute)) {
+		t.Errorf("OAuth state = %+v", o)
+	}
+	if sso.Nonce != "n" || sso.Verifier != "v" || !sso.Reauth || sso.ReturnTo != "settings" || !sso.Created.Equal(t0) {
+		t.Errorf("SSO state = %+v", sso)
+	}
+	if l.UserID != uid || !l.Expires.Equal(t0.Add(time.Minute)) {
+		t.Errorf("login link = %+v", l)
+	}
+	// Each is taken once; the expired OAuth state was cleaned up by Put.
+	for name, fn := range map[string]func(systemstore.Tx) error{
+		"OAuth again":   func(tx systemstore.Tx) error { _, err := tx.TakeOAuthState("o1"); return err },
+		"OAuth expired": func(tx systemstore.Tx) error { _, err := tx.TakeOAuthState("old"); return err },
+		"SSO again":     func(tx systemstore.Tx) error { _, err := tx.TakeSSOState("s1"); return err },
+		"link again":    func(tx systemstore.Tx) error { _, err := tx.TakeLoginLink([]byte("l1")); return err },
+	} {
+		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func transactions(t *testing.T, s systemstore.Store) {
+	// An update that fails leaves nothing behind.
+	boom := errors.New("boom")
+	err := s.Update(ctx, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateUser(systemstore.User{Name: "temp", Created: t0}); err != nil {
+			return err
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("Update hid the error: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		if n, _ := tx.CountUsers(); n != 0 {
+			t.Errorf("a failed update was committed: %d users", n)
+		}
+		return nil
+	})
+	// A view cannot change anything.
+	err = s.View(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateUser(systemstore.User{Name: "sneaky", Created: t0})
+		return err
+	})
+	if err == nil {
+		t.Fatal("a view wrote")
+	}
+	// A view sees one snapshot even while an update commits.
+	mustUser(t, s, systemstore.User{Name: "first", Created: t0})
+	view(t, s, func(tx systemstore.Tx) error {
+		before, _ := tx.CountUsers()
+		mustUser(t, s, systemstore.User{Name: "second", Created: t0})
+		after, _ := tx.CountUsers()
+		if before != after {
+			t.Errorf("the view's snapshot moved: %d then %d", before, after)
+		}
+		return nil
+	})
+	var cancelled context.Context
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := s.Update(cancelled, func(tx systemstore.Tx) error { return tx.SetSetting("k", nil) }); err == nil {
+		t.Error("an update with a cancelled context succeeded")
+	}
+}
+
+// concurrent has many sessions looked up in parallel while others are
+// created and users change, as a busy web application would.
+func concurrent(t *testing.T, s systemstore.Store) {
+	const users, perUser = 8, 20
+	ids := make([]int64, users)
+	for i := range users {
+		ids[i] = mustUser(t, s, systemstore.User{Name: fmt.Sprintf("u%d", i), Hash: []byte("h"), Created: t0})
+	}
+	var wg sync.WaitGroup
+	for i := range users {
+		wg.Add(2)
+		go func() { // a writer: new sessions
+			defer wg.Done()
+			for j := range perUser {
+				err := s.Update(ctx, func(tx systemstore.Tx) error {
+					return tx.CreateSession(systemstore.Session{TokenHash: []byte(fmt.Sprintf("t-%d-%d", i, j)), UserID: ids[i], Expires: t0.Add(time.Hour), Kind: "password"})
+				})
+				if err != nil {
+					t.Errorf("CreateSession: %v", err)
+					return
+				}
+			}
+		}()
+		go func() { // a reader: looks sessions and shares up
+			defer wg.Done()
+			for j := range perUser * 3 {
+				err := s.View(ctx, func(tx systemstore.Tx) error {
+					_, u, err := tx.Session([]byte(fmt.Sprintf("t-%d-%d", i, j%perUser)))
+					if err == nil && u.ID != ids[i] {
+						return fmt.Errorf("session of user %d belongs to %d", ids[i], u.ID)
+					}
+					if err != nil && !errors.Is(err, systemstore.ErrNotFound) {
+						return err
+					}
+					_, err = tx.GrantsFor(u.Name)
+					return err
+				})
+				if err != nil {
+					t.Errorf("view: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	view(t, s, func(tx systemstore.Tx) error {
+		for i := range users {
+			for j := range perUser {
+				if _, _, err := tx.Session([]byte(fmt.Sprintf("t-%d-%d", i, j))); err != nil {
+					t.Errorf("session %d-%d lost: %v", i, j, err)
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// exportAndMerge checks the portable snapshot: one store's export merges
+// into another, adding only what is missing there.
+func exportAndMerge(t *testing.T, from, into systemstore.Store) {
+	mustUser(t, from, systemstore.User{Name: "alice", Hash: []byte("pw"), Admin: true, Created: t0, Issuer: "https://idp", Subject: "s1"})
+	mustUser(t, from, systemstore.User{Name: "bob", Hash: []byte("pw"), Created: t0})
+	update(t, from, func(tx systemstore.Tx) error {
+		if err := tx.SetSetting("google.client", []byte("sealed")); err != nil {
+			return err
+		}
+		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}}})
+		return err
+	})
+	snap := filepath.Join(t.TempDir(), "system.db")
+	if err := from.Export(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	if err := from.Export(ctx, snap); err == nil {
+		t.Fatal("exported over an existing file")
+	}
+	mustUser(t, into, systemstore.User{Name: "bob", Hash: []byte("local"), Created: t0}) // already here: kept
+	users, shares, err := into.Merge(ctx, snap)
+	if err != nil || users != 1 || shares != 1 {
+		t.Fatalf("Merge = %d users, %d shares, %v", users, shares, err)
+	}
+	view(t, into, func(tx systemstore.Tx) error {
+		a, err := tx.UserByIdentity("https://idp", "s1")
+		if err != nil || a.Name != "alice" || !a.Admin {
+			t.Errorf("merged identity link = %+v, %v", a, err)
+		}
+		if b, _ := tx.UserByName("bob"); string(b.Hash) != "local" {
+			t.Errorf("an existing user was overwritten: %+v", b)
+		}
+		if g, _ := tx.GrantsFor("bob"); len(g) != 1 || !g[0].Writable {
+			t.Errorf("merged access = %+v", g)
+		}
+		if v, ok, _ := tx.Setting("google.client"); !ok || string(v) != "sealed" {
+			t.Errorf("merged setting = %q %v", v, ok)
+		}
+		return nil
+	})
+	if users, shares, err := into.Merge(ctx, snap); err != nil || users != 0 || shares != 0 {
+		t.Fatalf("merging twice = %d, %d, %v; want nothing new", users, shares, err)
+	}
+}

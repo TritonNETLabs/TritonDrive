@@ -19,11 +19,17 @@ its REST API, and the React web application served from it.
 
 ## Design
 
-- **`internal/server`** is the control plane (ADR-0012): `system.db`, the
-  pool lifecycle over a swappable Layer 1, the profile catalogue, background
-  jobs (drain, scrubs), maintenance (snapshots with sealed `metadata` and
-  `system` attachments, purging released blocks), and `adapter.Directory`
-  for the shares.
+- **`internal/server`** is the control plane (ADR-0012): the pool lifecycle
+  over a swappable Layer 1, the profile catalogue, background jobs (drain,
+  scrubs), maintenance (snapshots with sealed `metadata` and `system`
+  attachments, purging released blocks), and `adapter.Directory` for the
+  shares. Its records live in **`server/systemstore`** (ADR-0016): an
+  interface of units of work -- `View` for reads, which run in parallel,
+  `Update` for changes -- with a SQLite driver (`sqlitesystem`,
+  `system.db`) and a conformance suite (`systemtest`) for any other. The
+  server never touches database files: drivers create, install, set aside
+  and remove them, and `TD_DATABASE` chooses the driver for all three
+  stores.
 - **`adapter/httpapi`** maps HTTP to the server. JSON in and out; errors are
   `{"error": "...", "code": "..."}` with a meaningful status (`no_pool` 409,
   `no_space` 507, `invalid` 400, `not_found` 404, `conflict` 409, `denied`
@@ -114,6 +120,7 @@ its REST API, and the React web application served from it.
 | Share passwords: made by the person, shown once, replace the old one; own shares only | `server.TestSharePasswords` |
 | Login links: administrators only, once, 10 minutes; work with the provider down | `server.TestLoginLinks`, `TestSSOLoginLinkWhenTheProviderIsDown`, `httpapi.TestLoginLinkRoute`, `tritond.TestLoginLinkCommand` |
 | Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
+| System store: every record and lookup, errors, all-or-nothing updates, read-only views with a stable snapshot, concurrent sessions, export and merge (identity links, older schemas) | `sqlitesystem.TestConformance` (`systemtest`), `TestDriver` |
 | Daemon options, keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
 | Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow | `web/src/*.test.ts(x)` (vitest) |

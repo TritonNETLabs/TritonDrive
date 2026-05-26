@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
@@ -44,10 +43,17 @@ var placementMigrations = []string{
 	CREATE INDEX shards_missing    ON shards (block_id)          WHERE missing = 1;`,
 }
 
+// The lookup every block read makes, prepared once (ADR-0016).
+const (
+	getPlacement = `SELECT size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at
+		FROM placements WHERE id = ?`
+	getShards = `SELECT idx, backend, object_id, checksum, missing FROM shards WHERE block_id = ? ORDER BY idx`
+)
+
 // SQLitePlacements is the durable PlacementStore: Layer 1's own SQLite
 // database, separate from the Layer 3 metadata store.
 type SQLitePlacements struct {
-	db *sql.DB
+	db *sqlitedb.DB
 }
 
 // OpenSQLitePlacements opens or creates the placement database at path.
@@ -60,14 +66,20 @@ func OpenSQLitePlacements(ctx context.Context, path string) (*SQLitePlacements, 
 		db.Close()
 		return nil, err
 	}
+	if err := db.Prepare(ctx, true, getPlacement, getShards); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &SQLitePlacements{db: db}, nil
 }
 
 // Get implements PlacementStore.
 func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Placement, error) {
-	// One transaction, so the block row and its shard rows are read from the
-	// same snapshot even if a Put of the same block commits in between.
-	tx, err := s.db.BeginTx(ctx, nil)
+	// One read transaction, so the block row and its shard rows come from
+	// the same snapshot even if a Put of the same block commits in between.
+	// It runs on a reader: block reads proceed in parallel, and during
+	// writes.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Placement{}, err
 	}
@@ -75,10 +87,13 @@ func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Plac
 
 	p := Placement{ID: id}
 	var created int64
-	err = tx.QueryRowContext(ctx,
-		`SELECT size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at
-		   FROM placements WHERE id = ?`, id[:]).
-		Scan(&p.Size, &p.Profile, &p.Scheme, &p.DataShards, &p.ParityShards, &p.ShardSize, &p.Generation, &created)
+	var row *sql.Row
+	if st := s.db.Stmt(ctx, tx, true, getPlacement); st != nil {
+		row = st.QueryRowContext(ctx, id[:])
+	} else {
+		row = tx.QueryRowContext(ctx, getPlacement, id[:])
+	}
+	err = row.Scan(&p.Size, &p.Profile, &p.Scheme, &p.DataShards, &p.ParityShards, &p.ShardSize, &p.Generation, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, fmt.Errorf("placement %s: %w", id, blockstore.ErrNotFound)
 	}
@@ -87,8 +102,12 @@ func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Plac
 	}
 	p.CreatedAt = time.Unix(0, created).UTC()
 
-	rows, err := tx.QueryContext(ctx,
-		`SELECT idx, backend, object_id, checksum, missing FROM shards WHERE block_id = ? ORDER BY idx`, id[:])
+	var rows *sql.Rows
+	if st := s.db.Stmt(ctx, tx, true, getShards); st != nil {
+		rows, err = st.QueryContext(ctx, id[:])
+	} else {
+		rows, err = tx.QueryContext(ctx, getShards, id[:])
+	}
 	if err != nil {
 		return Placement{}, fmt.Errorf("placement %s shards: %w", id, err)
 	}
@@ -270,12 +289,9 @@ func (s *SQLitePlacements) SetMeta(ctx context.Context, key, value string) error
 }
 
 // SnapshotTo writes a consistent copy of the database to path, which must
-// not exist. Writers are not blocked for longer than SQLite's own copy.
+// not exist. It copies from a read snapshot, so writers are not blocked.
 func (s *SQLitePlacements) SnapshotTo(ctx context.Context, path string) error {
-	if _, err := os.Stat(path); err == nil {
-		return fmt.Errorf("snapshot target %s already exists", path)
-	}
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, path); err != nil {
+	if err := s.db.SnapshotTo(ctx, path); err != nil {
 		return fmt.Errorf("snapshot placements: %w", err)
 	}
 	return nil

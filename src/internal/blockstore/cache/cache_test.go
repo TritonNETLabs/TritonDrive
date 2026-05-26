@@ -260,6 +260,7 @@ func TestEvictionKeepsWithinMaxBytes(t *testing.T) {
 	if st.UsedBytes > 10*blk || st.Blocks != 10 || st.Evictions != 5 {
 		t.Fatalf("stats = %+v", st)
 	}
+	c.discardPending() // files go in the background; wait for them
 	for i, id := range ids {
 		cached, _ := c.Contains(id)
 		if want := i >= 5; cached != want {
@@ -268,6 +269,42 @@ func TestEvictionKeepsWithinMaxBytes(t *testing.T) {
 		if _, err := os.Stat(c.blockPath(id)); (err == nil) != (i >= 5) {
 			t.Fatalf("block %d file presence wrong: %v", i, err)
 		}
+	}
+}
+
+// An evicted block written again before its file is discarded keeps the new
+// copy: here an unflushed write, whose loss would lose acknowledged data.
+func TestEvictionNeverDeletesAReadmittedBlock(t *testing.T) {
+	dir := t.TempDir()
+	below := newFakeBelow()
+	c := open(t, dir, below, func(o *Options) { o.MaxBytes = 10 * blk; o.WritePolicy = WriteBack })
+	id, data := block(42)
+	if err := c.Put(ctx, id, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Evict it as the cache would, leaving the file for the discard worker.
+	c.mu.Lock()
+	c.removeLocked(c.entries[id])
+	c.discards = append(c.discards, id)
+	c.mu.Unlock()
+	// It is written again (dirty) before the discard runs.
+	below.Delete(ctx, id)
+	if err := c.Put(ctx, id, data); err != nil {
+		t.Fatal(err)
+	}
+	c.discardPending()
+	if _, err := os.Stat(c.blockPath(id)); err != nil {
+		t.Fatalf("the discard deleted the new copy: %v", err)
+	}
+	mustGet(t, c, id, data)
+	if err := c.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := below.Get(ctx, id, 0, -1); err != nil {
+		t.Fatalf("the rewritten block never reached the layer below: %v", err)
 	}
 }
 

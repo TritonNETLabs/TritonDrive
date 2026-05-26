@@ -31,6 +31,10 @@ func TestOpenValidation(t *testing.T) {
 	if _, err := Open(ctx, Config{DataDir: dir, Keys: vfstest.Keys(t)}); err == nil {
 		t.Fatal("opened over a corrupt system database")
 	}
+	_, err := Open(ctx, Config{DataDir: t.TempDir(), Keys: vfstest.Keys(t), Database: "nosuch"})
+	if err == nil || !strings.Contains(err.Error(), "available: sqlite") {
+		t.Fatalf("an unknown database driver: %v", err)
+	}
 }
 
 func TestSetupAndSessions(t *testing.T) {

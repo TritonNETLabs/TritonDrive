@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -19,7 +18,10 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 )
 
 // ---- Durability profiles ---------------------------------------------------------
@@ -92,7 +94,7 @@ func layerProfiles(domains int) []redundancy.Profile {
 
 // Profiles lists every durability profile, marking those the pool can use.
 func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
-	members, err := s.accountRows(ctx, "WHERE in_pool = 1")
+	members, err := s.accountRows(ctx, inPool)
 	if err != nil {
 		return nil, err
 	}
@@ -174,30 +176,29 @@ func (w *switchStore) swap(fn func(old *stack.Stack) *stack.Stack) {
 
 // ---- Pool records -------------------------------------------------------------------
 
-type poolRecord struct {
-	Name, PoolID string
-	Created      time.Time
+type poolRecord = systemstore.Pool
+
+func (s *Server) poolRecord(ctx context.Context) (r poolRecord, ok bool, err error) {
+	err = s.view(ctx, func(tx systemstore.Tx) error {
+		r, ok, err = tx.Pool()
+		return err
+	})
+	return r, ok, err
 }
 
-func (s *Server) poolRecord(ctx context.Context) (poolRecord, bool, error) {
-	var r poolRecord
-	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT name, pool_id, created FROM pool WHERE id = 1`).Scan(&r.Name, &r.PoolID, &created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return r, false, nil
-	}
-	r.Created = time.Unix(0, created).UTC()
-	return r, err == nil, err
-}
+// inPool is the filter for the pool's member accounts.
+var inPool = systemstore.AccountFilter{InPool: true}
 
 func (s *Server) stackConfig(ctx context.Context, name string, members []accountRow) (stack.Config, error) {
 	cfg := stack.Config{
-		PoolName:       name,
-		PlacementDB:    s.path("placements.db"),
-		Profiles:       layerProfiles(len(members)),
-		DefaultProfile: defaultProfile,
-		Retry:          s.cfg.Retry,
-		KeepSnapshots:  3,
+		PoolName:        name,
+		PlacementDB:     s.location("placements"),
+		PlacementDriver: s.cfg.Database,
+		WorkDir:         s.cfg.DataDir,
+		Profiles:        layerProfiles(len(members)),
+		DefaultProfile:  defaultProfile,
+		Retry:           s.cfg.Retry,
+		KeepSnapshots:   3,
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
@@ -220,7 +221,7 @@ func (s *Server) openPool(ctx context.Context) error {
 	if err != nil || !ok {
 		return err
 	}
-	members, err := s.accountRows(ctx, "WHERE in_pool = 1")
+	members, err := s.accountRows(ctx, inPool)
 	if err != nil {
 		return err
 	}
@@ -247,7 +248,8 @@ func (s *Server) openPool(ctx context.Context) error {
 func (s *Server) openFS(ctx context.Context) error {
 	grace := max(time.Hour, 3*s.cfg.SnapshotEvery)
 	f, err := vfs.Open(ctx, vfs.Options{
-		MetaPath:    s.path("metadata.db"),
+		MetaPath:    s.location("metadata"),
+		MetaDriver:  s.cfg.Database,
 		Blocks:      &s.store,
 		Keys:        s.cfg.Keys,
 		Crypto:      s.cfg.Crypto,
@@ -297,7 +299,7 @@ func (s *Server) reload(ctx context.Context) error {
 	if err != nil || !ok {
 		return err
 	}
-	members, err := s.accountRows(ctx, "WHERE in_pool = 1")
+	members, err := s.accountRows(ctx, inPool)
 	if err != nil {
 		return err
 	}
@@ -417,7 +419,7 @@ func (s *Server) attachments(ctx context.Context) (map[string]string, func(), er
 	out := map[string]string{"metadata": filepath.Join(dir, "metadata.sealed"), "system": filepath.Join(dir, "system.sealed")}
 	err = f.SnapshotTo(ctx, plain)
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, `VACUUM INTO ?`, sys)
+		err = s.sys.Export(ctx, sys)
 	}
 	if err == nil {
 		err = s.sealer.SealFile(ctx, plain, out["metadata"])
@@ -465,14 +467,33 @@ func validPoolName(name string) error {
 	return nil
 }
 
-// moveAside renames a leftover local file so a new pool starts clean.
-func (s *Server) moveAside(name string) {
-	p := s.path(name)
-	if _, err := os.Stat(p); err == nil {
-		dst := fmt.Sprintf("%s.old-%d", p, s.now().Unix())
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			os.Rename(p+suffix, dst+suffix)
-		}
+// lifecycles returns the drivers that manage where the placements and the
+// namespace live.
+func (s *Server) lifecycles() (placements, namespace dbdriver.Lifecycle, err error) {
+	pd, err := redundancy.PlacementDriverNamed(s.cfg.Database)
+	if err != nil {
+		return nil, nil, err
+	}
+	md, err := meta.DriverNamed(s.cfg.Database)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pd.Lifecycle, md.Lifecycle, nil
+}
+
+// setAside moves a leftover placement store and namespace out of the way,
+// keeping them, so a new or imported pool starts clean.
+func (s *Server) setAside(ctx context.Context) {
+	pl, ns, err := s.lifecycles()
+	if err != nil {
+		return
+	}
+	tag := fmt.Sprintf("old-%d", s.now().Unix())
+	if err := pl.Retire(ctx, s.location("placements"), tag); err != nil {
+		s.log.Warn("setting aside the old placement store failed", "err", err)
+	}
+	if err := ns.Retire(ctx, s.location("metadata"), tag); err != nil {
+		s.log.Warn("setting aside the old namespace failed", "err", err)
 	}
 }
 
@@ -521,8 +542,7 @@ func (s *Server) CreatePool(ctx context.Context, name string, accounts []string)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	s.moveAside("placements.db")
-	s.moveAside("metadata.db")
+	s.setAside(ctx)
 	st, err := stack.Create(ctx, cfg, backends)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, err)
@@ -539,28 +559,28 @@ func (s *Server) CreatePool(ctx context.Context, name string, accounts []string)
 
 // adopt records a new or imported pool and puts it in service.
 func (s *Server) adopt(ctx context.Context, st *stack.Stack, name string, rows []accountRow) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		st.Close()
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO pool (id, name, pool_id, created) VALUES (1, ?, ?, ?)`, name, st.PoolID, s.now().UnixNano()); err != nil {
-		st.Close()
-		return err
-	}
-	for _, r := range rows {
-		if _, err := tx.ExecContext(ctx, `UPDATE accounts SET in_pool = 1, draining = 0 WHERE name = ?`, r.Name); err != nil {
-			st.Close()
+	err := s.update(ctx, func(tx systemstore.Tx) error {
+		if err := tx.CreatePool(systemstore.Pool{Name: name, PoolID: st.PoolID, Created: s.now()}); err != nil {
 			return err
 		}
-	}
-	if err := tx.Commit(); err != nil {
+		for _, r := range rows {
+			if err := tx.SetAccountPool(r.Name, true, false); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		st.Close()
 		return err
 	}
 	s.start(st)
 	return nil
+}
+
+// setMembership records an account's pool membership and draining state.
+func (s *Server) setMembership(ctx context.Context, name string, inPool, draining bool) error {
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.SetAccountPool(name, inPool, draining) })
 }
 
 // AddToPool adds a registered account to the pool.
@@ -579,11 +599,11 @@ func (s *Server) AddToPool(ctx context.Context, name string) error {
 	if r.InPool {
 		return fmt.Errorf("%w: %s is already in the pool", ErrConflict, name)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE accounts SET in_pool = 1, draining = 0 WHERE name = ?`, name); err != nil {
+	if err := s.setMembership(ctx, name, true, false); err != nil {
 		return err
 	}
 	if err := s.reload(ctx); err != nil {
-		s.db.ExecContext(ctx, `UPDATE accounts SET in_pool = 0 WHERE name = ?`, name)
+		s.setMembership(ctx, name, false, false)
 		return err
 	}
 	return nil
@@ -625,7 +645,7 @@ func (s *Server) SetDraining(ctx context.Context, name string, draining bool) er
 		return ErrNoPool
 	}
 	if draining {
-		members, err := s.accountRows(ctx, "WHERE in_pool = 1 AND draining = 0 AND name <> ?", name)
+		members, err := s.accountRows(ctx, systemstore.AccountFilter{InPool: true, NotDraining: true, Except: name})
 		if err != nil {
 			return err
 		}
@@ -637,7 +657,7 @@ func (s *Server) SetDraining(ctx context.Context, name string, draining bool) er
 			return fmt.Errorf("%w: volume %s needs %d accounts; only %d would remain", ErrConflict, vol, max(needs, 1), len(members))
 		}
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE accounts SET draining = ? WHERE name = ?`, draining, name); err != nil {
+	if err := s.setMembership(ctx, name, true, draining); err != nil {
 		return err
 	}
 	if err := st.Redundancy.SetDraining(name, draining); err != nil {
@@ -669,11 +689,11 @@ func (s *Server) RemoveFromPool(ctx context.Context, name string) error {
 	if b, ok := s.backendStatus(ctx)[name]; !ok || b.Shards > 0 {
 		return fmt.Errorf("%w: %s still holds %d shards; wait for the drain to finish", ErrConflict, name, b.Shards)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE accounts SET in_pool = 0, draining = 0 WHERE name = ?`, name); err != nil {
+	if err := s.setMembership(ctx, name, false, false); err != nil {
 		return err
 	}
 	if err := s.reload(ctx); err != nil {
-		s.db.ExecContext(ctx, `UPDATE accounts SET in_pool = 1, draining = 1 WHERE name = ?`, name)
+		s.setMembership(ctx, name, true, true)
 		return err
 	}
 	return nil
@@ -915,11 +935,14 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		return rep, err
 	}
 	cfg.Profiles, cfg.DefaultProfile = nil, "" // adopt the superblock's
-	s.moveAside("placements.db")
-	s.moveAside("metadata.db")
+	plDriver, nsDriver, err := s.lifecycles()
+	if err != nil {
+		return rep, err
+	}
+	s.setAside(ctx)
 	st, ir, err := stack.Import(ctx, cfg, backends, poolID)
 	if err != nil {
-		os.Remove(s.path("placements.db"))
+		plDriver.Remove(ctx, s.location("placements"))
 		return rep, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	rep.Name, rep.ID = ir.Name, ir.PoolID
@@ -929,30 +952,38 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 	}
 	fail := func(err error) (ImportReport, error) {
 		st.Close()
-		s.moveAside("placements.db")
-		s.moveAside("metadata.db")
+		s.setAside(ctx)
 		return rep, err
 	}
-	restore := func(part, dst string) (bool, error) {
-		if !slices.Contains(ir.Attachments, part) {
-			return false, nil
-		}
-		sealed := dst + ".sealed"
-		defer os.Remove(sealed)
-		if err := st.RestoreAttachment(ctx, part, sealed); err != nil {
-			return false, fmt.Errorf("%w: restore %s: %v", ErrUnavailable, part, err)
-		}
-		if err := s.sealer.OpenFile(ctx, sealed, dst); err != nil {
-			return false, fmt.Errorf("%w: the pool's metadata is sealed with a different key; install the pool's recovery key first: %v", ErrDenied, err)
-		}
-		return true, nil
-	}
-	if _, err := restore("metadata", s.path("metadata.db")); err != nil {
+	// Snapshot parts arrive sealed; they are opened into the portable
+	// snapshot format in a scratch directory, then installed or merged.
+	scratch, err := os.MkdirTemp(s.cfg.DataDir, ".import-")
+	if err != nil {
 		return fail(err)
 	}
-	sysPath := s.path("import-system.db")
-	defer os.Remove(sysPath)
-	gotSystem, err := restore("system", sysPath)
+	defer os.RemoveAll(scratch)
+	restore := func(part string) (string, bool, error) {
+		if !slices.Contains(ir.Attachments, part) {
+			return "", false, nil
+		}
+		dst := filepath.Join(scratch, part+".db")
+		sealed := dst + ".sealed"
+		if err := st.RestoreAttachment(ctx, part, sealed); err != nil {
+			return "", false, fmt.Errorf("%w: restore %s: %v", ErrUnavailable, part, err)
+		}
+		if err := s.sealer.OpenFile(ctx, sealed, dst); err != nil {
+			return "", false, fmt.Errorf("%w: the pool's metadata is sealed with a different key; install the pool's recovery key first: %v", ErrDenied, err)
+		}
+		return dst, true, nil
+	}
+	if snap, ok, err := restore("metadata"); err != nil {
+		return fail(err)
+	} else if ok {
+		if err := nsDriver.Install(ctx, s.location("metadata"), snap); err != nil {
+			return fail(err)
+		}
+	}
+	sysPath, gotSystem, err := restore("system")
 	if err != nil {
 		return fail(err)
 	}
@@ -961,7 +992,7 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 	}
 	if err := s.openFS(ctx); err != nil {
 		s.stopPool()
-		s.db.ExecContext(ctx, `DELETE FROM pool`)
+		s.update(ctx, func(tx systemstore.Tx) error { return tx.DeletePool() })
 		return rep, err
 	}
 	f, _ := s.FS()
@@ -974,55 +1005,10 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		rep.Volumes = len(vols)
 	}
 	if gotSystem {
-		rep.Users, rep.Shares, err = s.mergeSystem(ctx, sysPath)
+		rep.Users, rep.Shares, err = s.sys.Merge(ctx, sysPath)
 		if err != nil {
 			s.log.Warn("restoring shares from the imported pool failed", "err", err)
 		}
 	}
 	return rep, nil
-}
-
-// mergeSystem copies users, shares and share access from an imported
-// system database, keeping anything that already exists here.
-func (s *Server) mergeSystem(ctx context.Context, path string) (users, shares int, err error) {
-	if _, err := s.db.ExecContext(ctx, `ATTACH DATABASE ? AS imported`, path); err != nil {
-		return 0, 0, err
-	}
-	defer s.db.ExecContext(context.WithoutCancel(ctx), `DETACH DATABASE imported`)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, 0, err
-	}
-	defer tx.Rollback()
-	// Databases from before schema 2 have no identity provider links.
-	var version int
-	if err := tx.QueryRowContext(ctx, `PRAGMA imported.user_version`).Scan(&version); err != nil {
-		return 0, 0, err
-	}
-	copyUsers := `INSERT OR IGNORE INTO users (name, hash, admin, created) SELECT name, hash, admin, created FROM imported.users`
-	if version >= 2 {
-		copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject) SELECT name, hash, admin, created, issuer, subject FROM imported.users`
-	}
-	res, err := tx.ExecContext(ctx, copyUsers)
-	if err != nil {
-		return 0, 0, err
-	}
-	n, _ := res.RowsAffected()
-	users = int(n)
-	res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO shares (name, volume, path, created) SELECT name, volume, path, created FROM imported.shares`)
-	if err != nil {
-		return 0, 0, err
-	}
-	n, _ = res.RowsAffected()
-	shares = int(n)
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO share_access (share_id, user_id, writable)
-		SELECT s.id, u.id, a.writable FROM imported.share_access a
-		JOIN imported.shares os ON os.id = a.share_id JOIN imported.users ou ON ou.id = a.user_id
-		JOIN shares s ON s.name = os.name JOIN users u ON u.name = ou.name`); err != nil {
-		return 0, 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO settings (key, value) SELECT key, value FROM imported.settings`); err != nil {
-		return 0, 0, err
-	}
-	return users, shares, tx.Commit()
 }

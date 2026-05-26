@@ -45,6 +45,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/keylock"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	_ "github.com/TritonNET/TritonDrive/src/internal/vfs/meta/sqlitemeta" // the default namespace driver
 )
 
 // Errors. Path operations return *fs.PathError wrapping these or the io/fs
@@ -60,8 +61,13 @@ var (
 
 // Options configures a filesystem.
 type Options struct {
-	// MetaPath is the namespace database. Required.
+	// MetaPath is where the namespace lives, in its driver's terms (a file
+	// path for SQLite). Required.
 	MetaPath string
+
+	// MetaDriver names the namespace driver (package meta); default
+	// "sqlite".
+	MetaDriver string
 
 	// Blocks is Layer 1. Required.
 	Blocks blockstore.BlockStore
@@ -101,7 +107,7 @@ type Options struct {
 // concurrent use.
 type FS struct {
 	opts   Options
-	meta   *meta.Store
+	meta   meta.Store
 	blocks blockstore.BlockStore
 	engine *crypto.Engine
 	locks  keylock.Map[int64] // per-inode commit locks
@@ -143,11 +149,10 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vfs: %w", err)
 	}
-	m, err := meta.Open(ctx, opts.MetaPath, blocksOf)
+	m, err := meta.Open(ctx, opts.MetaDriver, opts.MetaPath, meta.Options{BlocksOf: blocksOf, Now: opts.Now})
 	if err != nil {
 		return nil, fmt.Errorf("vfs: %w", err)
 	}
-	m.SetClock(opts.Now)
 	f.engine, f.meta = engine, m
 	return f, nil
 }

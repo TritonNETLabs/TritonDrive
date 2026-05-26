@@ -196,7 +196,7 @@ func TestLoginLinkRoute(t *testing.T) {
 	if loc := e.call("GET", "/api/auth/oidc/start", nil, http.StatusSeeOther, nil).Header.Get("Location"); !strings.HasPrefix(loc, "/#/?error=") {
 		t.Fatalf("start without a provider goes to %q", loc)
 	}
-	link, err := server.CreateLoginLink(ctx, dir, "admin")
+	link, err := server.CreateLoginLink(ctx, server.LinkTarget{DataDir: dir}, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,236 @@
+// Package systemstore is the control plane's record store: users, sessions,
+// cloud accounts, the pool record, shares and their access lists, settings,
+// and short-lived sign-in states (ADR-0016).
+//
+// It is an interface with drivers chosen by name. SQLite (package
+// sqlitesystem) is built in and the default; another database is a new
+// driver that passes the conformance suite in package systemtest.
+//
+// Work is done in units: View runs a function in a read transaction (a
+// consistent snapshot; views run in parallel with each other and with
+// updates), Update in a write transaction (all or nothing; updates are
+// serialised). The rules -- the last administrator, who may sign in --
+// stay in package server; the store only keeps records.
+package systemstore
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
+)
+
+// Errors, wrapped with detail.
+var (
+	ErrNotFound = errors.New("not found")
+	ErrExists   = errors.New("already exists")
+)
+
+// User is a person who signs in.
+type User struct {
+	ID      int64
+	Name    string
+	Hash    []byte // password hash; empty when the user has none
+	Admin   bool
+	Created time.Time
+	// Issuer and Subject link the user to an identity provider; empty when
+	// not linked.
+	Issuer, Subject string
+}
+
+// Session is a signed-in browser.
+type Session struct {
+	TokenHash []byte
+	UserID    int64
+	Expires   time.Time
+	Kind      string    // how it was made: password, sso, link
+	Authed    time.Time // when the person last proved who they are; zero if unknown
+}
+
+// SessionFilter selects sessions; every set field must match.
+type SessionFilter struct {
+	UserID        int64
+	Kind          string
+	ExpiredBefore time.Time
+}
+
+// Account is a registered cloud storage account.
+type Account struct {
+	Name, Provider, Domain string
+	Settings               []byte // sealed by the caller
+	Quota                  int64
+	InPool, Draining       bool
+	Created                time.Time
+	Total, Used            int64
+	Checked                time.Time // zero if never checked
+	Error                  string
+}
+
+// AccountFilter selects accounts; the zero value selects all.
+type AccountFilter struct {
+	InPool      bool   // only pool members
+	NotDraining bool   // only accounts not being drained
+	Except      string // leave out this account
+}
+
+// Pool is the record of the node's storage pool.
+type Pool struct {
+	Name, PoolID string
+	Created      time.Time
+}
+
+// Share exposes a folder of a volume.
+type Share struct {
+	ID                 int64
+	Name, Volume, Path string
+	Created            time.Time
+	Access             []Access // by user name
+}
+
+// Access is one user's access to a share.
+type Access struct {
+	User     string
+	Writable bool
+}
+
+// Grant is a share as one of its users may use it.
+type Grant struct {
+	Share, Volume, Path string
+	Writable            bool
+	Created             time.Time
+}
+
+// OAuthState is a Google sign-in in progress, started by an administrator.
+type OAuthState struct {
+	State   string
+	UserID  int64
+	Owner   string // the user's name, filled in on Take
+	Name    string // the account to register
+	Quota   int64
+	Expires time.Time
+}
+
+// SSOState is a sign-in at the identity provider in progress.
+type SSOState struct {
+	State, Nonce, Verifier string
+	Reauth                 bool
+	ReturnTo               string
+	Created, Expires       time.Time
+}
+
+// LoginLink is a one-time sign-in link.
+type LoginLink struct {
+	TokenHash []byte
+	UserID    int64
+	Expires   time.Time
+}
+
+// Tx is one unit of work. Methods of a View that change something fail.
+// Lookups of something missing return an error wrapping ErrNotFound;
+// creating something that clashes with an existing record, ErrExists.
+type Tx interface {
+	// Settings.
+	Setting(key string) ([]byte, bool, error)
+	SetSetting(key string, value []byte) error
+
+	// Users.
+	Users() ([]User, error) // by name
+	UserByName(name string) (User, error)
+	UserByID(id int64) (User, error)
+	UserByIdentity(issuer, subject string) (User, error)
+	CountUsers() (int, error)
+	CountAdmins() (int, error)
+	// CreateUser adds a user and returns its id; ErrExists if the name or
+	// the identity is taken.
+	CreateUser(u User) (int64, error)
+	SetUserHash(id int64, hash []byte) error
+	SetUserAdmin(id int64, admin bool) error
+	// DeleteUser removes a user with their sessions, share access and
+	// login links.
+	DeleteUser(id int64) error
+
+	// Sessions.
+	CreateSession(s Session) error
+	// Session returns a session with its user.
+	Session(tokenHash []byte) (Session, User, error)
+	SetSessionExpiry(tokenHash []byte, expires time.Time) error
+	DeleteSession(tokenHash []byte) error
+	DeleteSessions(f SessionFilter) error
+
+	// Accounts.
+	Accounts(f AccountFilter) ([]Account, error) // by name
+	Account(name string) (Account, error)
+	// AccountNamedOrAt returns an account with the name or the domain.
+	AccountNamedOrAt(name, domain string) (Account, error)
+	CreateAccount(a Account) error
+	RecordAccountUsage(name string, checked time.Time, total, used int64) error
+	RecordAccountError(name string, checked time.Time, msg string) error
+	SetAccountQuota(name string, quota int64) error
+	SetAccountPool(name string, inPool, draining bool) error
+	DeleteAccount(name string) error
+
+	// The pool record (there is at most one).
+	Pool() (Pool, bool, error)
+	CreatePool(p Pool) error
+	DeletePool() error
+
+	// Shares.
+	Shares() ([]Share, error) // by name, access by user name
+	CreateShare(sh Share) (int64, error)
+	// UpdateShare changes a share's volume, folder and access list.
+	UpdateShare(sh Share) error
+	DeleteShare(name string) error
+	CountSharesOn(volume string) (int, error)
+	// GrantsFor lists the shares a user may access, by name.
+	GrantsFor(user string) ([]Grant, error)
+
+	// Short-lived states. Put removes expired ones; Take returns one and
+	// removes it, whatever its expiry.
+	PutOAuthState(st OAuthState, now time.Time) error
+	TakeOAuthState(state string) (OAuthState, error)
+	PutSSOState(st SSOState, now time.Time) error
+	TakeSSOState(state string) (SSOState, error)
+	PutLoginLink(l LoginLink, now time.Time) error
+	TakeLoginLink(tokenHash []byte) (LoginLink, error)
+}
+
+// Store is the system store. It is safe for concurrent use.
+type Store interface {
+	// View runs fn in a read transaction.
+	View(ctx context.Context, fn func(Tx) error) error
+	// Update runs fn in a write transaction, committing if it returns nil.
+	Update(ctx context.Context, fn func(Tx) error) error
+	// Export writes a consistent copy of every record to path, which must
+	// not exist, in the portable snapshot format: a SQLite database with
+	// sqlitesystem's schema.
+	Export(ctx context.Context, path string) error
+	// Merge copies users (with their identity links), shares, share access
+	// and settings from an exported snapshot -- possibly from an older
+	// schema -- keeping records that already exist here. It returns how many
+	// users and shares were added.
+	Merge(ctx context.Context, path string) (users, shares int, err error)
+	// Close releases the store.
+	Close() error
+}
+
+// Driver opens system stores of one kind.
+type Driver struct {
+	Open func(ctx context.Context, location string) (Store, error)
+}
+
+var drivers = dbdriver.NewRegistry[Driver]("system")
+
+// Register adds a system store driver.
+func Register(name string, d Driver) { drivers.Register(name, d) }
+
+// Open opens the system store at location with the named driver; "" is
+// dbdriver.Default.
+func Open(ctx context.Context, driver, location string) (Store, error) {
+	d, err := drivers.Get(driver)
+	if err != nil {
+		return nil, fmt.Errorf("systemstore: %w", err)
+	}
+	return d.Open(ctx, location)
+}

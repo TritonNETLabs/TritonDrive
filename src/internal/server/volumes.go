@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
@@ -26,7 +27,7 @@ func (s *Server) CreateVolume(ctx context.Context, name, profile string, quota i
 	if profile == "" {
 		profile = defaultProfile
 	}
-	members, err := s.accountRows(ctx, "WHERE in_pool = 1 AND draining = 0")
+	members, err := s.accountRows(ctx, systemstore.AccountFilter{InPool: true, NotDraining: true})
 	if err != nil {
 		return vfs.VolumeInfo{}, err
 	}
@@ -55,7 +56,11 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 		return err
 	}
 	var n int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM shares WHERE volume = ?`, name).Scan(&n); err != nil {
+	err = s.view(ctx, func(tx systemstore.Tx) (err error) {
+		n, err = tx.CountSharesOn(name)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	if n > 0 {

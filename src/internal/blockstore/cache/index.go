@@ -2,7 +2,6 @@ package cache
 
 import (
 	"context"
-	"database/sql"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
@@ -22,9 +21,9 @@ var indexMigrations = []string{
 
 // index is the cache's bookkeeping database. The dirty flag is the
 // write-back journal: a row with dirty = 1 is a block acknowledged to the
-// caller and not yet uploaded.
+// caller and not yet uploaded, so the index keeps full syncing.
 type index struct {
-	db *sql.DB
+	db *sqlitedb.DB
 }
 
 type indexRow struct {

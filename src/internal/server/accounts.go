@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 
 	// Providers offered by default register themselves.
 	_ "github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/folder"
@@ -259,10 +259,12 @@ func (s *Server) register(ctx context.Context, name, provider, domain string, se
 	if err != nil {
 		return Account{}, err
 	}
-	now := s.now().UnixNano()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO accounts (name, provider, domain, settings, quota, created, total, used, checked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		name, provider, domain, sealed, quota, now, pr.Total, pr.Used, now)
-	if isUnique(err) {
+	now := time.Unix(0, s.now().UnixNano()).UTC()
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		return tx.CreateAccount(systemstore.Account{Name: name, Provider: provider, Domain: domain, Settings: sealed, Quota: quota,
+			Created: now, Total: pr.Total, Used: pr.Used, Checked: now})
+	})
+	if errors.Is(err, systemstore.ErrExists) {
 		return Account{}, s.unusedAccount(ctx, name, domain)
 	}
 	if err != nil {
@@ -272,17 +274,20 @@ func (s *Server) register(ctx context.Context, name, provider, domain string, se
 }
 
 func (s *Server) unusedAccount(ctx context.Context, name, domain string) error {
-	var n string
-	err := s.db.QueryRowContext(ctx, `SELECT name FROM accounts WHERE name = ? OR domain = ?`, name, domain).Scan(&n)
+	var a systemstore.Account
+	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
+		a, err = tx.AccountNamedOrAt(name, domain)
+		return err
+	})
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, systemstore.ErrNotFound):
 		return nil
 	case err != nil:
 		return err
-	case n == name:
+	case a.Name == name:
 		return fmt.Errorf("%w: an account named %s exists", ErrConflict, name)
 	}
-	return fmt.Errorf("%w: this storage is already registered as %s", ErrConflict, n)
+	return fmt.Errorf("%w: this storage is already registered as %s", ErrConflict, a.Name)
 }
 
 type accountRow struct {
@@ -290,36 +295,30 @@ type accountRow struct {
 	settings []byte // sealed
 }
 
-const accountCols = `name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error`
-
-func scanAccount(row interface{ Scan(...any) error }) (accountRow, error) {
-	var a accountRow
-	var created, checked int64
-	err := row.Scan(&a.Name, &a.Provider, &a.Domain, &a.settings, &a.Quota, &a.InPool, &a.Draining, &created, &a.Total, &a.Used, &checked, &a.Error)
-	a.Created = time.Unix(0, created).UTC()
-	if checked > 0 {
-		t := time.Unix(0, checked).UTC()
+func toAccountRow(r systemstore.Account) accountRow {
+	a := accountRow{settings: r.Settings, Account: Account{
+		Name: r.Name, Provider: r.Provider, Domain: r.Domain, Quota: r.Quota, InPool: r.InPool, Draining: r.Draining,
+		Created: r.Created, Total: r.Total, Used: r.Used, Error: r.Error,
+	}}
+	if !r.Checked.IsZero() {
+		t := r.Checked
 		a.Checked = &t
 	}
 	a.Free = free(a.Total, a.Used)
-	return a, err
+	return a
 }
 
-func (s *Server) accountRows(ctx context.Context, where string, args ...any) ([]accountRow, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+accountCols+` FROM accounts `+where+` ORDER BY name`, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+// accountRows lists the registered accounts the filter selects, by name.
+func (s *Server) accountRows(ctx context.Context, f systemstore.AccountFilter) ([]accountRow, error) {
 	var out []accountRow
-	for rows.Next() {
-		a, err := scanAccount(rows)
-		if err != nil {
-			return nil, err
+	err := s.view(ctx, func(tx systemstore.Tx) error {
+		all, err := tx.Accounts(f)
+		for _, r := range all {
+			out = append(out, toAccountRow(r))
 		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+		return err
+	})
+	return out, err
 }
 
 func (s *Server) settingsOf(ctx context.Context, a accountRow) (map[string]string, error) {
@@ -356,7 +355,7 @@ func (s *Server) details(ctx context.Context, a accountRow) map[string]string {
 // Accounts lists every registered account. Pool members carry live numbers
 // from Layer 1.
 func (s *Server) Accounts(ctx context.Context) ([]Account, error) {
-	rows, err := s.accountRows(ctx, "")
+	rows, err := s.accountRows(ctx, systemstore.AccountFilter{})
 	if err != nil {
 		return nil, err
 	}
@@ -391,14 +390,12 @@ func (s *Server) Account(ctx context.Context, name string) (Account, error) {
 }
 
 func (s *Server) accountRow(ctx context.Context, name string) (accountRow, error) {
-	rows, err := s.accountRows(ctx, "WHERE name = ?", name)
-	if err != nil {
-		return accountRow{}, err
-	}
-	if len(rows) == 0 {
-		return accountRow{}, fmt.Errorf("%w: account %s", ErrNotFound, name)
-	}
-	return rows[0], nil
+	var r systemstore.Account
+	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
+		r, err = tx.Account(name)
+		return err
+	})
+	return toAccountRow(r), err
 }
 
 // RefreshAccount reaches the account again and records its usage.
@@ -412,12 +409,13 @@ func (s *Server) RefreshAccount(ctx context.Context, name string) (Account, erro
 		return Account{}, err
 	}
 	pr, perr := s.probe(ctx, backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings})
-	now := s.now().UnixNano()
-	if perr != nil {
-		_, err = s.db.ExecContext(ctx, `UPDATE accounts SET checked = ?, error = ? WHERE name = ?`, now, perr.Error(), name)
-	} else {
-		_, err = s.db.ExecContext(ctx, `UPDATE accounts SET checked = ?, error = '', total = ?, used = ? WHERE name = ?`, now, pr.Total, pr.Used, name)
-	}
+	now := s.now()
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if perr != nil {
+			return tx.RecordAccountError(name, now, perr.Error())
+		}
+		return tx.RecordAccountUsage(name, now, pr.Total, pr.Used)
+	})
 	if err != nil {
 		return Account{}, err
 	}
@@ -435,7 +433,7 @@ func (s *Server) SetAccountQuota(ctx context.Context, name string, quota int64) 
 	if err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE accounts SET quota = ? WHERE name = ?`, quota, name); err != nil {
+	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.SetAccountQuota(name, quota) }); err != nil {
 		return err
 	}
 	if r.InPool {
@@ -455,8 +453,7 @@ func (s *Server) DeleteAccount(ctx context.Context, name string) error {
 	if r.InPool {
 		return fmt.Errorf("%w: %s is in the pool; drain and remove it from the pool first", ErrConflict, name)
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM accounts WHERE name = ?`, name)
-	return err
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteAccount(name) })
 }
 
 func cloneMap(m map[string]string) map[string]string {
@@ -560,11 +557,13 @@ func (s *Server) StartGoogle(ctx context.Context, admin, name string, quota int6
 	rand.Read(raw)
 	state := base64.RawURLEncoding.EncodeToString(raw)
 	now := s.now()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM oauth_states WHERE expires < ?`, now.UnixNano()); err != nil {
-		return "", err
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO oauth_states (state, user_id, name, quota, expires) SELECT ?, id, ?, ?, ? FROM users WHERE name = ?`,
-		state, name, quota, now.Add(oauthStateTTL).UnixNano(), admin)
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByName(admin)
+		if err != nil {
+			return err
+		}
+		return tx.PutOAuthState(systemstore.OAuthState{State: state, UserID: u.ID, Name: name, Quota: quota, Expires: now.Add(oauthStateTTL)}, now)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -574,21 +573,22 @@ func (s *Server) StartGoogle(ctx context.Context, admin, name string, quota int6
 // FinishGoogle completes the sign-in Google redirected back with, and
 // registers the account.
 func (s *Server) FinishGoogle(ctx context.Context, admin, state, code string) (Account, error) {
-	var name, owner string
-	var quota, expires int64
-	err := s.db.QueryRowContext(ctx, `SELECT o.name, o.quota, o.expires, u.name FROM oauth_states o JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
-		state).Scan(&name, &quota, &expires, &owner)
-	if errors.Is(err, sql.ErrNoRows) {
+	var st systemstore.OAuthState
+	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+		st, err = tx.TakeOAuthState(state)
+		return err
+	})
+	if errors.Is(err, systemstore.ErrNotFound) {
 		return Account{}, invalid("this sign-in link is unknown or was already used; start again")
 	}
 	if err != nil {
 		return Account{}, err
 	}
-	s.db.ExecContext(ctx, `DELETE FROM oauth_states WHERE state = ?`, state)
-	if owner != admin {
+	name, quota := st.Name, st.Quota
+	if st.Owner != admin {
 		return Account{}, fmt.Errorf("%w: the sign-in was started by another user", ErrDenied)
 	}
-	if expires < s.now().UnixNano() {
+	if s.now().After(st.Expires) {
 		return Account{}, invalid("the sign-in took too long; start again")
 	}
 	c, ok, err := s.googleClient(ctx)

@@ -31,6 +31,8 @@ everything else is set up in the web application and kept in the
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
 | `TD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `TD_DATABASE` | `sqlite` | Database driver for the system records, the namespace and the placements (ADR-0016); SQLite keeps one file each in the data directory |
+| `TD_DATABASE_URL` | none | A server database, for drivers that use one (none are built in yet) |
 | `TD_OIDC_ISSUER` | none | Sign in through this OpenID Connect provider; turns password sign-in off |
 | `TD_OIDC_CLIENT_ID` | none | The provider's client ID for TritonDrive |
 | `TD_OIDC_CLIENT_SECRET`, `TD_OIDC_CLIENT_SECRET_FILE` | none | Its client secret, or a file holding it |

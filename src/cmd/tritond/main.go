@@ -12,6 +12,8 @@
 //	TD_TLS_CERT,
 //	TD_TLS_KEY       serve HTTPS directly            (plain HTTP)
 //	TD_LOG_LEVEL     debug, info, warn, error        info
+//	TD_DATABASE      database driver (ADR-0016)      sqlite: files in TD_DATA_DIR
+//	TD_DATABASE_URL  server database, for drivers that use one
 //
 // Signing in through an OpenID Connect provider such as authentik (all
 // optional; setting TD_OIDC_ISSUER turns it on and password sign-in to the
@@ -98,6 +100,7 @@ type options struct {
 	tlsCert, tlsKey                             string
 	logLevel                                    slog.Level
 	oidc                                        *server.OIDCConfig
+	database, databaseURL                       string
 	// test tuning
 	crypto       crypto.Options
 	passwordCost int
@@ -111,13 +114,18 @@ func loadOptions(env func(string) string) (options, error) {
 		return def
 	}
 	o := options{
-		dataDir:    get("TD_DATA_DIR", "/var/lib/tritondrive"),
-		listen:     get("TD_LISTEN", ":8080"),
-		sftpListen: get("TD_SFTP_LISTEN", ":2222"),
-		publicURL:  strings.TrimRight(get("TD_PUBLIC_URL", ""), "/"),
-		kek:        get("TD_KEK", ""),
-		tlsCert:    get("TD_TLS_CERT", ""),
-		tlsKey:     get("TD_TLS_KEY", ""),
+		dataDir:     get("TD_DATA_DIR", "/var/lib/tritondrive"),
+		listen:      get("TD_LISTEN", ":8080"),
+		sftpListen:  get("TD_SFTP_LISTEN", ":2222"),
+		publicURL:   strings.TrimRight(get("TD_PUBLIC_URL", ""), "/"),
+		kek:         get("TD_KEK", ""),
+		tlsCert:     get("TD_TLS_CERT", ""),
+		tlsKey:      get("TD_TLS_KEY", ""),
+		database:    get("TD_DATABASE", "sqlite"),
+		databaseURL: get("TD_DATABASE_URL", ""),
+	}
+	if o.database == "sqlite" && o.databaseURL != "" {
+		return o, errors.New("TD_DATABASE_URL is for server databases; SQLite keeps its files in TD_DATA_DIR")
 	}
 	var err error
 	if p := get("TD_SFTP_PUBLIC_PORT", ""); p != "" {
@@ -196,7 +204,7 @@ func loginLink(ctx context.Context, env func(string) string, args []string, out 
 	if err != nil {
 		return err
 	}
-	tok, err := server.CreateLoginLink(ctx, o.dataDir, args[0])
+	tok, err := server.CreateLoginLink(ctx, server.LinkTarget{DataDir: o.dataDir, Database: o.database, DatabaseURL: o.databaseURL}, args[0])
 	if err != nil {
 		return err
 	}
@@ -334,6 +342,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort,
 		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
+		Database: o.database, DatabaseURL: o.databaseURL,
 	})
 	if err != nil {
 		return err

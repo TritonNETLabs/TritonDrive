@@ -326,20 +326,20 @@ func TestLoginLinks(t *testing.T) {
 	x := newFixture(t)
 	x.admin()
 	x.s.CreateUser(ctx, "alice", "password1", false)
-	if _, err := CreateLoginLink(ctx, x.cfg.DataDir, "alice"); err == nil || !strings.Contains(err.Error(), "administrators: admin") {
+	if _, err := CreateLoginLink(ctx, LinkTarget{DataDir: x.cfg.DataDir}, "alice"); err == nil || !strings.Contains(err.Error(), "administrators: admin") {
 		t.Fatalf("link for a share user: %v", err)
 	}
-	if _, err := CreateLoginLink(ctx, x.cfg.DataDir, "ghost"); err == nil {
+	if _, err := CreateLoginLink(ctx, LinkTarget{DataDir: x.cfg.DataDir}, "ghost"); err == nil {
 		t.Fatal("link for nobody")
 	}
-	if _, err := CreateLoginLink(ctx, filepath.Join(x.cfg.DataDir, "missing"), "admin"); err == nil {
+	if _, err := CreateLoginLink(ctx, LinkTarget{DataDir: filepath.Join(x.cfg.DataDir, "missing")}, "admin"); err == nil {
 		t.Fatal("link without a node")
 	}
 	if _, err := os.Stat(filepath.Join(x.cfg.DataDir, "missing", "system.db")); err == nil {
 		t.Fatal("making a link created a database")
 	}
 
-	link, err := CreateLoginLink(ctx, x.cfg.DataDir, "ADMIN")
+	link, err := CreateLoginLink(ctx, LinkTarget{DataDir: x.cfg.DataDir}, "ADMIN")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +353,7 @@ func TestLoginLinks(t *testing.T) {
 	if _, _, err := x.s.UseLoginLink(ctx, link); !errors.Is(err, ErrDenied) {
 		t.Fatalf("link used twice: %v", err)
 	}
-	link, _ = CreateLoginLink(ctx, x.cfg.DataDir, "admin")
+	link, _ = CreateLoginLink(ctx, LinkTarget{DataDir: x.cfg.DataDir}, "admin")
 	x.clock.advance(11 * time.Minute)
 	if _, _, err := x.s.UseLoginLink(ctx, link); !errors.Is(err, ErrDenied) {
 		t.Fatalf("expired link: %v", err)
@@ -367,7 +367,7 @@ func TestSSOLoginLinkWhenTheProviderIsDown(t *testing.T) {
 	if _, _, err := x.s.StartSSO(ctx, false, ""); err != nil && !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("StartSSO with the provider down: %v", err)
 	}
-	link, err := CreateLoginLink(ctx, x.cfg.DataDir, "alice")
+	link, err := CreateLoginLink(ctx, LinkTarget{DataDir: x.cfg.DataDir}, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}

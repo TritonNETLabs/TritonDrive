@@ -15,7 +15,6 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -28,14 +27,16 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	_ "github.com/TritonNET/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 // Errors. Each is wrapped with detail; the HTTP layer maps them to statuses.
 var (
-	ErrInvalid  = errors.New("invalid request")
-	ErrNotFound = errors.New("not found")
+	ErrInvalid = errors.New("invalid request")
+	// ErrNotFound is the system store's, so its errors match too.
+	ErrNotFound = systemstore.ErrNotFound
 	ErrConflict = errors.New("conflict")
 	ErrDenied   = errors.New("access denied")
 	// ErrNoPool means the operation needs a storage pool and none exists.
@@ -53,9 +54,18 @@ func invalid(format string, args ...any) error {
 
 // Config configures a node.
 type Config struct {
-	// DataDir holds every local file: system.db, metadata.db,
-	// placements.db, the cache and the SFTP host key. Required.
+	// DataDir holds every local file: with SQLite, system.db, metadata.db
+	// and placements.db; the cache; the SFTP host key. Required.
 	DataDir string
+
+	// Database names the driver of the system store, the namespace and the
+	// placements (ADR-0016); default "sqlite", which keeps one file per
+	// store in DataDir.
+	Database string
+
+	// DatabaseURL locates a server database, for drivers that use one. The
+	// stores share it, each with its own tables.
+	DatabaseURL string
 
 	// Keys holds the KEKs that seal everything. Required.
 	Keys *keys.Ring
@@ -117,7 +127,7 @@ type GoogleEndpoints struct {
 // Server is one node's control plane. It is safe for concurrent use.
 type Server struct {
 	cfg    Config
-	db     *sql.DB
+	sys    systemstore.Store
 	sealer *crypto.Engine // storeless: seals secrets and snapshot attachments
 	log    *slog.Logger
 
@@ -166,17 +176,13 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	db, err := sqlitedb.Open(filepath.Join(cfg.DataDir, "system.db"))
+	sys, err := systemstore.Open(ctx, cfg.Database, Location(cfg.DataDir, cfg.DatabaseURL, "system"))
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	if err := sqlitedb.Migrate(ctx, db, migrations); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("server: %w", err)
-	}
-	s := &Server{cfg: cfg, db: db, sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{}, jobs: map[string]*Job{}}
+	s := &Server{cfg: cfg, sys: sys, sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{}, jobs: map[string]*Job{}}
 	if err := s.endOtherSessions(ctx); err != nil {
-		db.Close()
+		sys.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	s.providers = builtinProviders()
@@ -208,7 +214,7 @@ func (s *Server) Close() error {
 		s.fs = nil
 	}
 	s.fsMu.Unlock()
-	errs = append(errs, s.db.Close())
+	errs = append(errs, s.sys.Close())
 	return errors.Join(errs...)
 }
 
@@ -217,6 +223,29 @@ func (s *Server) now() time.Time { return s.cfg.Now() }
 
 // path returns a file in the data directory.
 func (s *Server) path(name string) string { return filepath.Join(s.cfg.DataDir, name) }
+
+// Location says where a store lives: the server database when there is
+// one, else a SQLite file named after the store in the data directory.
+func Location(dataDir, databaseURL, store string) string {
+	if databaseURL != "" {
+		return databaseURL
+	}
+	return filepath.Join(dataDir, store+".db")
+}
+
+// location is Location for this node.
+func (s *Server) location(store string) string {
+	return Location(s.cfg.DataDir, s.cfg.DatabaseURL, store)
+}
+
+// view and update run a unit of work on the system store.
+func (s *Server) view(ctx context.Context, fn func(systemstore.Tx) error) error {
+	return s.sys.View(ctx, fn)
+}
+
+func (s *Server) update(ctx context.Context, fn func(systemstore.Tx) error) error {
+	return s.sys.Update(ctx, fn)
+}
 
 // FS returns the filesystem, or ErrNoPool.
 func (s *Server) FS() (*vfs.FS, error) {
@@ -230,18 +259,16 @@ func (s *Server) FS() (*vfs.FS, error) {
 
 // ---- Settings ------------------------------------------------------------------
 
-func (s *Server) setting(ctx context.Context, key string) ([]byte, bool, error) {
-	var v []byte
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
-	}
-	return v, err == nil, err
+func (s *Server) setting(ctx context.Context, key string) (v []byte, ok bool, err error) {
+	err = s.view(ctx, func(tx systemstore.Tx) error {
+		v, ok, err = tx.Setting(key)
+		return err
+	})
+	return v, ok, err
 }
 
 func (s *Server) setSetting(ctx context.Context, key string, value []byte) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
-	return err
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.SetSetting(key, value) })
 }
 
 // seal and unseal protect secrets at rest with Layer 2.

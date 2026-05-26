@@ -112,7 +112,8 @@ holds; the database now holds the secrets, and must be protected accordingly.
 ## Layers 3 and 4
 
 Layer 3 ([layer3.md](layer3.md)) turns the pool into volumes of files:
-`vfs/meta` is the namespace database and owns block lifetime (pins,
+`vfs/meta` is the namespace store (an interface with drivers chosen by name,
+SQLite built in — ADR-0016) and owns block lifetime (pins,
 reference counts, released blocks with a grace period — ADR-0009,
 ADR-0013); `vfs` buffers writes per block and commits them copy-on-write
 through Layer 2; `adapter/webdav` and `adapter/sftp` serve folders of

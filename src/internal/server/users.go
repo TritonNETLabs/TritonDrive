@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 )
 
 var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
@@ -52,18 +52,8 @@ type User struct {
 	SharePassword bool `json:"share_password"`
 }
 
-// userCols are the columns scanUser reads, from users aliased as u.
-const userCols = `u.name, u.admin, u.created, u.issuer IS NOT NULL, length(u.hash) > 0`
-
-type scanner interface{ Scan(...any) error }
-
-// scanUser reads userCols, then any extra columns.
-func scanUser(sc scanner, extra ...any) (User, error) {
-	var u User
-	var created int64
-	err := sc.Scan(append([]any{&u.Name, &u.Admin, &created, &u.SSO, &u.SharePassword}, extra...)...)
-	u.Created = time.Unix(0, created).UTC()
-	return u, err
+func toUser(u systemstore.User) User {
+	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0}
 }
 
 type authEntry struct {
@@ -100,7 +90,10 @@ func (s *Server) SetupNeeded(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users`).Scan(&n)
+	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
+		n, err = tx.CountUsers()
+		return err
+	})
 	return n == 0, err
 }
 
@@ -117,14 +110,17 @@ func (s *Server) Setup(ctx context.Context, name, password string) (string, User
 	if err != nil {
 		return "", User{}, err
 	}
-	now := s.now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO users (name, hash, admin, created) SELECT ?, ?, 1, ? WHERE NOT EXISTS (SELECT 1 FROM users)`,
-		name, h, now.UnixNano())
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if n, err := tx.CountUsers(); err != nil {
+			return err
+		} else if n > 0 {
+			return fmt.Errorf("%w: setup is already complete", ErrConflict)
+		}
+		_, err := tx.CreateUser(systemstore.User{Name: name, Hash: h, Admin: true, Created: s.now()})
+		return err
+	})
 	if err != nil {
 		return "", User{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return "", User{}, fmt.Errorf("%w: setup is already complete", ErrConflict)
 	}
 	return s.Login(ctx, name, password)
 }
@@ -142,45 +138,37 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 	if err != nil {
 		return User{}, err
 	}
-	now := s.now()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO users (name, hash, admin, created) VALUES (?, ?, ?, ?)`, name, h, admin, now.UnixNano())
-	if isUnique(err) {
+	u := systemstore.User{Name: name, Hash: h, Admin: admin, Created: time.Unix(0, s.now().UnixNano()).UTC()}
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateUser(u)
+		return err
+	})
+	if errors.Is(err, systemstore.ErrExists) {
 		return User{}, fmt.Errorf("%w: user %s exists", ErrConflict, name)
 	}
 	if err != nil {
 		return User{}, err
 	}
-	return User{Name: name, Admin: admin, Created: time.Unix(0, now.UnixNano()).UTC(), SharePassword: true}, nil
+	return toUser(u), nil
 }
 
 // Users lists every user by name.
 func (s *Server) Users(ctx context.Context) ([]User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userCols+` FROM users u ORDER BY u.name`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	var out []User
-	for rows.Next() {
-		u, err := scanUser(rows)
-		if err != nil {
-			return nil, err
+	err := s.view(ctx, func(tx systemstore.Tx) error {
+		all, err := tx.Users()
+		for _, u := range all {
+			out = append(out, toUser(u))
 		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+		return err
+	})
+	return out, err
 }
 
 // UserUpdate changes a user; nil fields are left alone.
 type UserUpdate struct {
 	Password *string `json:"password,omitempty"`
 	Admin    *bool   `json:"admin,omitempty"`
-}
-
-func (s *Server) admins(ctx context.Context, tx *sql.Tx) (int, error) {
-	var n int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE admin = 1`).Scan(&n)
-	return n, err
 }
 
 // UpdateUser changes a user's password or role. The last administrator
@@ -194,48 +182,41 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 			return err
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var id int64
-	var admin bool
-	if err := tx.QueryRowContext(ctx, `SELECT id, admin FROM users WHERE name = ?`, name).Scan(&id, &admin); errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: user %s", ErrNotFound, name)
-	} else if err != nil {
-		return err
-	}
-	if h != nil {
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET hash = ? WHERE id = ?`, h, id); err != nil {
+	err := s.update(ctx, func(tx systemstore.Tx) error {
+		cur, err := tx.UserByName(name)
+		if err != nil {
 			return err
 		}
-		// A new password signs out the sessions it opened. Sessions from
-		// the identity provider never depended on it.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND kind = ?`, id, kindPassword); err != nil {
-			return err
+		if h != nil {
+			if err := tx.SetUserHash(cur.ID, h); err != nil {
+				return err
+			}
+			// A new password signs out the sessions it opened. Sessions
+			// from the identity provider never depended on it.
+			if err := tx.DeleteSessions(systemstore.SessionFilter{UserID: cur.ID, Kind: kindPassword}); err != nil {
+				return err
+			}
 		}
-	}
-	if u.Admin != nil && *u.Admin != admin {
+		if u.Admin == nil || *u.Admin == cur.Admin {
+			return nil
+		}
 		if s.oidc != nil {
 			return invalid("roles come from the %s group %q; change membership there", s.cfg.OIDC.Name, s.cfg.OIDC.AdminGroup)
 		}
 		if !*u.Admin {
-			if n, err := s.admins(ctx, tx); err != nil {
+			if n, err := tx.CountAdmins(); err != nil {
 				return err
 			} else if n <= 1 {
 				return fmt.Errorf("%w: %s is the last administrator", ErrConflict, name)
 			}
 			// Share users do not sign in to the web application.
-			if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
+			if err := tx.DeleteSessions(systemstore.SessionFilter{UserID: cur.ID}); err != nil {
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE users SET admin = ? WHERE id = ?`, *u.Admin, id); err != nil {
-			return err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+		return tx.SetUserAdmin(cur.ID, *u.Admin)
+	})
+	if err != nil {
 		return err
 	}
 	s.forget(name)
@@ -245,28 +226,21 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 // DeleteUser removes a user and their sessions and share access. The last
 // administrator cannot be deleted.
 func (s *Server) DeleteUser(ctx context.Context, name string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var admin bool
-	if err := tx.QueryRowContext(ctx, `SELECT admin FROM users WHERE name = ?`, name).Scan(&admin); errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("%w: user %s", ErrNotFound, name)
-	} else if err != nil {
-		return err
-	}
-	if admin {
-		if n, err := s.admins(ctx, tx); err != nil {
+	err := s.update(ctx, func(tx systemstore.Tx) error {
+		u, err := tx.UserByName(name)
+		if err != nil {
 			return err
-		} else if n <= 1 {
-			return fmt.Errorf("%w: %s is the last administrator", ErrConflict, name)
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM users WHERE name = ?`, name); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
+		if u.Admin {
+			if n, err := tx.CountAdmins(); err != nil {
+				return err
+			} else if n <= 1 {
+				return fmt.Errorf("%w: %s is the last administrator", ErrConflict, name)
+			}
+		}
+		return tx.DeleteUser(u.ID)
+	})
+	if err != nil {
 		return err
 	}
 	s.forget(name)
@@ -276,10 +250,12 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 // check verifies a password against the stored hash. Users without a
 // password (linked to the identity provider, none made yet) never match.
 func (s *Server) check(ctx context.Context, name, password string) (int64, User, error) {
-	var id int64
-	var h []byte
-	u, err := scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+`, u.id, u.hash FROM users u WHERE u.name = ?`, name), &id, &h)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(h) == 0) {
+	var u systemstore.User
+	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
+		u, err = tx.UserByName(name)
+		return err
+	})
+	if errors.Is(err, systemstore.ErrNotFound) || (err == nil && len(u.Hash) == 0) {
 		// Spend the same time as a real check, so timing does not reveal
 		// which names exist.
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
@@ -288,10 +264,10 @@ func (s *Server) check(ctx context.Context, name, password string) (int64, User,
 	if err != nil {
 		return 0, User{}, err
 	}
-	if bcrypt.CompareHashAndPassword(h, []byte(password)) != nil {
+	if bcrypt.CompareHashAndPassword(u.Hash, []byte(password)) != nil {
 		return 0, User{}, ErrDenied
 	}
-	return id, u, nil
+	return u.ID, toUser(u), nil
 }
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), bcrypt.MinCost)
@@ -341,43 +317,41 @@ func (s *Server) newSession(ctx context.Context, userID int64, kind string, auth
 		return "", err
 	}
 	now := s.now()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires < ?`, now.UnixNano()); err != nil {
-		return "", err
-	}
 	ttl := sessionTTL
 	if kind != kindPassword {
 		ttl = ssoSessionTTL
 	}
-	var at int64
-	if !authed.IsZero() {
-		at = authed.UnixNano()
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO sessions (token, user_id, expires, kind, authed) VALUES (?, ?, ?, ?, ?)`,
-		sum, userID, now.Add(ttl).UnixNano(), kind, at)
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if err := tx.DeleteSessions(systemstore.SessionFilter{ExpiredBefore: now}); err != nil {
+			return err
+		}
+		return tx.CreateSession(systemstore.Session{TokenHash: sum, UserID: userID, Expires: now.Add(ttl), Kind: kind, Authed: authed})
+	})
 	return tok, err
 }
 
-// session looks a session up, extending a password session when it is
-// past half its life.
-func (s *Server) session(ctx context.Context, token string) (u User, kind string, authed time.Time, err error) {
+// session looks a session up. It is a read, so requests check their
+// sessions in parallel; a password session past half its life is extended
+// with a short write.
+func (s *Server) session(ctx context.Context, token string) (User, string, time.Time, error) {
 	sum := sha256.Sum256([]byte(token))
-	var expires, at int64
-	u, err = scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+`, s.expires, s.kind, s.authed FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`,
-		sum[:]), &expires, &kind, &at)
+	var sess systemstore.Session
+	var su systemstore.User
+	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
+		sess, su, err = tx.Session(sum[:])
+		return err
+	})
 	now := s.now()
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && expires < now.UnixNano()) {
+	if errors.Is(err, systemstore.ErrNotFound) || (err == nil && sess.Expires.Before(now)) {
 		return User{}, "", time.Time{}, ErrDenied
 	}
 	if err != nil {
 		return User{}, "", time.Time{}, err
 	}
-	if kind == kindPassword && time.Duration(expires-now.UnixNano()) < sessionTTL/2 {
-		s.db.ExecContext(ctx, `UPDATE sessions SET expires = ? WHERE token = ?`, now.Add(sessionTTL).UnixNano(), sum[:])
+	if sess.Kind == kindPassword && sess.Expires.Sub(now) < sessionTTL/2 {
+		s.update(ctx, func(tx systemstore.Tx) error { return tx.SetSessionExpiry(sum[:], now.Add(sessionTTL)) })
 	}
-	if at > 0 {
-		authed = time.Unix(0, at).UTC()
-	}
-	return u, kind, authed, nil
+	return toUser(su), sess.Kind, sess.Authed, nil
 }
 
 // Session returns the user a session token belongs to. Administrators
@@ -391,8 +365,7 @@ func (s *Server) Session(ctx context.Context, token string) (User, error) {
 // Logout ends a session.
 func (s *Server) Logout(ctx context.Context, token string) error {
 	sum := sha256.Sum256([]byte(token))
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, sum[:])
-	return err
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSession(sum[:]) })
 }
 
 // endOtherSessions signs out sessions made the other way, for when the
@@ -402,8 +375,7 @@ func (s *Server) endOtherSessions(ctx context.Context) error {
 	if s.oidc != nil {
 		other = kindPassword
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE kind = ?`, other)
-	return err
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSessions(systemstore.SessionFilter{Kind: other}) })
 }
 
 // Authenticate implements adapter.Directory for share sign-in. A correct
@@ -435,8 +407,4 @@ func (s *Server) forget(name string) {
 	s.authMu.Lock()
 	delete(s.authCache, name)
 	s.authMu.Unlock()
-}
-
-func isUnique(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
