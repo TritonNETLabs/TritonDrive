@@ -150,7 +150,7 @@
   <text x="164" y="573" class="mono">blockstore/cache</text>
   <rect class="bdg-ok" x="656" y="561" width="92" height="17" rx="8.5"/>
   <text x="702" y="573" text-anchor="middle" class="bdgtx bdg-ok-t">implemented</text>
-  <text x="116" y="595" class="b">Ciphertext on local disk, verified on every hit. Scan-resistant LRU; write-through or write-back.</text>
+  <text x="116" y="595" class="b">Ciphertext on local disk; whole-block hits verified. Scan-resistant LRU; write-through or write-back.</text>
 
   <text x="400" y="619" text-anchor="middle" class="mono">▼ wraps</text>
 

@@ -32,6 +32,9 @@ services:
       TD_OIDC_CLIENT_SECRET: ${TD_OIDC_CLIENT_SECRET:-}
       TD_OIDC_ADMIN_GROUP: ${TD_OIDC_ADMIN_GROUP:-}
       TD_OIDC_NAME: ${TD_OIDC_NAME:-}
+      # Prometheus scrapes /metrics with this bearer token; unset, metrics are
+      # off. See docs/operations/README.md#speed-and-monitoring.
+      TD_METRICS_TOKEN: ${TD_METRICS_TOKEN:-}
     volumes:
       - data:/var/lib/tritondrive
       # Local disks to register as "folder" accounts, for example:

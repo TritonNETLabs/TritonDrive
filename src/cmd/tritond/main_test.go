@@ -194,12 +194,15 @@ type daemon struct {
 	done       chan error
 }
 
-func startDaemon(t *testing.T, dir string) *daemon {
+func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	t.Helper()
 	o := options{
 		dataDir: dir, listen: "127.0.0.1:0", sftpListen: "127.0.0.1:0", publicURL: "http://nas.test",
 		crypto: crypto.Options{FrameSize: 1024, BlockFrames: 4}, passwordCost: bcrypt.MinCost, logLevel: slog.LevelWarn,
 		cacheBytes: 1 << 20, sftpPublicPort: 2022,
+	}
+	for _, fn := range tweak {
+		fn(&o)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &daemon{t: t, o: o, cancel: cancel, done: make(chan error, 1)}
@@ -283,6 +286,7 @@ func TestNASEndToEnd(t *testing.T) {
 	if body := c.do("GET", "/", nil, 200, nil); !bytes.Contains(body, []byte("TritonDrive")) {
 		t.Fatal("web application not served")
 	}
+	c.do("GET", "/metrics", nil, 404, nil) // off without TD_METRICS_TOKEN
 	var state map[string]any
 	c.do("GET", "/api/state", nil, 200, &state)
 	if state["setup_needed"] != true {

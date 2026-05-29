@@ -69,6 +69,10 @@ type Options struct {
 	// "sqlite".
 	MetaDriver string
 
+	// WrapMeta, if set, wraps the namespace store when it opens; the
+	// daemon times database operations this way.
+	WrapMeta func(meta.Store) meta.Store
+
 	// Blocks is Layer 1. Required.
 	Blocks blockstore.BlockStore
 
@@ -152,6 +156,9 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 	m, err := meta.Open(ctx, opts.MetaDriver, opts.MetaPath, meta.Options{BlocksOf: blocksOf, Now: opts.Now})
 	if err != nil {
 		return nil, fmt.Errorf("vfs: %w", err)
+	}
+	if opts.WrapMeta != nil {
+		m = opts.WrapMeta(m)
 	}
 	f.engine, f.meta = engine, m
 	return f, nil

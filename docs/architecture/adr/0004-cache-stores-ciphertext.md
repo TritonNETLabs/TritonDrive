@@ -1,6 +1,8 @@
 # ADR-0004: The local cache stores ciphertext
 
-**Status:** Accepted — 2026-09-18
+**Status:** Accepted — 2026-09-18. Amended by ADR-0018: only whole-block hits
+are verified; a hit for part of a block is left to Layer 2, like any range
+read.
 
 ## Context
 

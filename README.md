@@ -118,9 +118,12 @@ Before you rely on it:
 - **Single sign-on (optional):** to sign in with authentik or another OpenID
   Connect provider, set the `TD_OIDC_*` options. Members of the group you
   name are administrators, so there is no administrator to create.
+- **Speed and monitoring:** each account's speed shows in the web app, with
+  a speed test button. Set `TD_METRICS_TOKEN` to let Prometheus scrape
+  `/metrics`.
 
-All options, HTTPS, Google sign-in, authentik, and moving to new hardware are
-covered in the [operations guide](docs/operations/README.md).
+All options, HTTPS, Google sign-in, authentik, Prometheus, and moving to new
+hardware are covered in the [operations guide](docs/operations/README.md).
 
 ## Status
 

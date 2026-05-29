@@ -34,7 +34,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
   L3-R1–R7: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R9: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R10: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -43,6 +43,18 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   only driver, with parallel readers and one writer (`sqlitedb`). A new
   driver must pass `systemtest`, `metatest` and `placementtest`. Snapshots
   are SQLite files whatever the driver.
+- **Speed figures and metrics** (ADR-0017, `observability`): every account
+  request, database operation, pool block, share request and API call is
+  measured; per-account speeds (rolling one-minute buckets) and on-demand
+  speed tests show in the web app (`/api/performance`,
+  `/api/accounts/{name}/speedtest`) and Prometheus scrapes `/metrics` with
+  `TD_METRICS_TOKEN`. `TD_DEBUG_LISTEN` serves pprof. Each node has its own
+  registry; tests scrape `Server.Metrics().Handler()`.
+- **Reads** (ADR-0018): the cache serves range hits straight from disk,
+  unverified (Layer 2 authenticates frames; whole-block reads are
+  verified), and each `vfs.File` reads through its own `crypto.ReadAhead`,
+  so sequential reads of any size cost about one request per block.
+  `server.BenchmarkDownload` measures downloads end to end.
 - Not done yet, in rough priority order:
   - **SMB and NFS** shares, via a FUSE mount with Samba / an NFS server on
     top (ADR-0011).
@@ -54,8 +66,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     leader (ADR-0016). Prepared statements cover autocommit queries and the
     hot reads inside transactions; write transactions still parse theirs.
   - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
-    metrics (`observability`), provider logout (RP-initiated). `config` is
-    unused: the daemon reads `TD_*` environment variables.
+    tracing, provider logout (RP-initiated). `config` is unused: the daemon
+    reads `TD_*` environment variables.
+  - A cloud-like performance test setup (latency and bandwidth limits in
+    front of real or emulated providers), to measure the pool as people
+    will use it; then fetching the next block in the background while a
+    reader consumes the current one, to hide cloud latency (ADR-0018).
 
 ## Building and testing
 

@@ -134,6 +134,8 @@ type Tx interface {
 	// Settings.
 	Setting(key string) ([]byte, bool, error)
 	SetSetting(key string, value []byte) error
+	// DeleteSetting removes a setting; a missing one is fine.
+	DeleteSetting(key string) error
 
 	// Users.
 	Users() ([]User, error) // by name

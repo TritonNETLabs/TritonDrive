@@ -16,6 +16,7 @@ its REST API, and the React web application served from it.
 | L4-R7 | **Recovery.** Download the recovery key (local KEK) after re-entering the password; the pool's metadata snapshots include the control-plane database, sealed. |
 | L4-R8 | **One container.** The daemon serves the API, the web application, WebDAV and SFTP; state lives in one data directory volume. |
 | L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; the recovery key needs a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
+| L4-R10 | **Speed and monitoring** (ADR-0017). Show each account's download and upload speed, response time, failures and throttling from recent traffic, with a speed test on demand; show the pool's read and write speed and cache hit rate; export these and the pool's state to Prometheus behind a token; serve Go's profiler on a separate, opt-in address. |
 
 ## Design
 
@@ -52,6 +53,15 @@ its REST API, and the React web application served from it.
   on first start, and serves HTTP (or HTTPS with `TD_TLS_CERT`/`TD_TLS_KEY`)
   and SFTP; `tritond healthcheck` serves the image's health check and
   `tritond login-link <administrator>` prints a one-time sign-in link.
+- **`internal/observability`** (ADR-0017) measures the node: a wrapper
+  around each account's driver (Prometheus counters and histograms, and a
+  per-account speed tracker of 60 one-minute buckets), wrappers timing the
+  three stores, the pool's block traffic, share and API requests. The
+  server adds the pool's state on scrape (`poolCollector`, cached 15 s),
+  runs speed tests and reports `Performance`. `tritond` serves `/metrics`
+  behind `TD_METRICS_TOKEN` and pprof on `TD_DEBUG_LISTEN`. The web app
+  (`web/src/speed.tsx`) refreshes `/api/performance` every 15 seconds on
+  the accounts, pool and overview pages.
 
 ### Web design system
 
@@ -82,8 +92,10 @@ its REST API, and the React web application served from it.
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` |
 | Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` |
 | Files | `GET/DELETE /api/files/{volume}?path=`, `GET/PUT /api/files/{volume}/content?path=`, `POST /api/files/{volume}/mkdir`, `POST /api/files/{volume}/move` |
+| Speed | `GET /api/performance` (every account's recent speed, history and latest speed test; the pool's traffic; the cache), `POST /api/accounts/{name}/speedtest` |
 | Recovery | `POST /api/recovery-key` |
 | Shares | `/dav/<share>/` (WebDAV), SFTP on its own port |
+| Monitoring | `GET /metrics` (Prometheus, `Authorization: Bearer <TD_METRICS_TOKEN>`); `/debug/pprof/` and `/metrics` on `TD_DEBUG_LISTEN` |
 
 ### Redundancy profiles
 
@@ -122,5 +134,9 @@ its REST API, and the React web application served from it.
 | Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
 | System store: every record and lookup, errors, all-or-nothing updates, read-only views with a stable snapshot, concurrent sessions, export and merge (identity links, older schemas) | `sqlitesystem.TestConformance` (`systemtest`), `TestDriver` |
 | Daemon options, keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
+| Speed tracking: windows, history, latency percentiles, failures and throttling counted not timed, cancellations ignored; driver wrapper counters and usage pass-through; token check; API, share and pool metrics | `observability.TestTrackerWindows`, `TestTrackerConcurrent`, `TestBackendMeasured`, `TestSpeedTestsAndForget`, `TestProtect`, `TestAPIAndShareMetrics` |
+| Speed test: measures, cleans up, one at a time, kept across restarts, forgotten with the account; performance report; pool, cache, volume and database metrics; administrators only | `server.TestSpeedTest`, `TestPerformanceAndPoolMetrics`, `httpapi.TestSpeedTestAndPerformance` |
+| Share metrics: WebDAV and SFTP requests by outcome, file bytes in and out, nothing for requests that find no share | `webdav.TestShareMetrics`, `sftp.TestShareMetrics` |
+| `/metrics` needs the token (off without one); pprof and metrics on the debug address; token options | `tritond.TestMetricsEndpoints`, `TestMetricsOptions`, `TestNASEndToEnd` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
-| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow | `web/src/*.test.ts(x)` (vitest) |
+| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests | `web/src/*.test.ts(x)` (vitest) |

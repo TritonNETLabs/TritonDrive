@@ -22,6 +22,59 @@ type handler struct {
 	ctx  context.Context
 	dir  adapter.Directory
 	user string
+	obs  adapter.Observer // nil when nobody is watching
+}
+
+// report tells the observer about an operation on a share.
+func (h *handler) report(t target, op string, err error) {
+	if h.obs == nil || t.top || t.g.Share == "" {
+		return
+	}
+	out := adapter.OutcomeOf(err)
+	if errors.Is(err, sftp.ErrSSHFxPermissionDenied) {
+		out = adapter.OutcomeDenied
+	}
+	h.obs.ShareRequest(t.g.Share, "sftp", op, out)
+}
+
+// counted reports the bytes read and written through a file handle when
+// the client closes it.
+type counted struct {
+	*appendFile
+	h           *handler
+	share       string
+	read, wrote adapter.ByteCounter
+}
+
+func (c *counted) ReadAt(p []byte, off int64) (int, error) {
+	n, err := c.appendFile.ReadAt(p, off)
+	c.read.Add(n)
+	return n, err
+}
+
+func (c *counted) WriteAt(p []byte, off int64) (int, error) {
+	n, err := c.appendFile.WriteAt(p, off)
+	c.wrote.Add(n)
+	return n, err
+}
+
+func (c *counted) Close() error {
+	err := c.appendFile.Close()
+	if n := c.read.Take(); n > 0 {
+		c.h.obs.ShareBytes(c.share, "sftp", "out", n)
+	}
+	if n := c.wrote.Take(); n > 0 {
+		c.h.obs.ShareBytes(c.share, "sftp", "in", n)
+	}
+	return err
+}
+
+// wrap counts a handle's bytes when someone is watching.
+func (h *handler) wrap(t target, f *appendFile) sftp.WriterAtReaderAt {
+	if h.obs == nil {
+		return f
+	}
+	return &counted{appendFile: f, h: h, share: t.g.Share}
 }
 
 func (h *handler) handlers() sftp.Handlers {
@@ -115,7 +168,11 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 		return nil, &fs.PathError{Op: "open", Path: "/", Err: vfs.ErrIsDir}
 	}
 	f, err := t.vol().OpenFile(h.ctx, t.path(), os.O_RDONLY, 0)
-	return f, status(err)
+	h.report(t, "read", err)
+	if err != nil {
+		return nil, status(err)
+	}
+	return h.wrap(t, &appendFile{File: f}), nil
 }
 
 // Filewrite implements sftp.FileWriter.
@@ -129,20 +186,22 @@ func (h *handler) OpenFile(r *sftp.Request) (sftp.WriterAtReaderAt, error) {
 	return h.open(r, os.O_RDWR)
 }
 
-func (h *handler) open(r *sftp.Request, access int) (*appendFile, error) {
+func (h *handler) open(r *sftp.Request, access int) (sftp.WriterAtReaderAt, error) {
 	t, err := h.resolveNew(r.Filepath)
 	if err != nil {
 		return nil, status(err)
 	}
 	if err := changeable(t, false); err != nil {
+		h.report(t, "write", err)
 		return nil, err
 	}
 	pf := r.Pflags()
 	f, err := t.vol().OpenFile(h.ctx, t.path(), access|openFlags(pf), 0o644)
+	h.report(t, "write", err)
 	if err != nil {
 		return nil, status(err)
 	}
-	return &appendFile{File: f, append: pf.Append}, nil
+	return h.wrap(t, &appendFile{File: f, append: pf.Append}), nil
 }
 
 // appendFile sends every write of an append-mode handle to the end of the
@@ -161,8 +220,17 @@ func (f *appendFile) WriteAt(p []byte, off int64) (int, error) {
 
 // Filecmd implements sftp.FileCmder.
 func (h *handler) Filecmd(r *sftp.Request) error {
+	var t target
+	err := h.filecmd(r, &t)
+	h.report(t, strings.ToLower(r.Method), err)
+	return err
+}
+
+// filecmd does Filecmd's work, setting *seen to the share target once
+// resolved, for the report.
+func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 	if r.Method == "Rename" {
-		return h.rename(r, false)
+		return h.rename(r, false, seen)
 	}
 	if r.Method == "Link" || r.Method == "Symlink" {
 		return sftp.ErrSSHFxOpUnsupported
@@ -175,6 +243,7 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 	if err != nil {
 		return status(err)
 	}
+	*seen = t
 	vol, p := t.vol(), t.path()
 	switch r.Method {
 	case "Setstat":
@@ -224,15 +293,21 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 
 // PosixRename implements sftp.PosixRenameFileCmder: rename, replacing the
 // target.
-func (h *handler) PosixRename(r *sftp.Request) error { return h.rename(r, true) }
+func (h *handler) PosixRename(r *sftp.Request) error {
+	var t target
+	err := h.rename(r, true, &t)
+	h.report(t, "rename", err)
+	return err
+}
 
 // rename moves a file or folder within one share. Plain SFTP rename refuses
 // to replace an existing target; the posix-rename extension replaces it.
-func (h *handler) rename(r *sftp.Request, replace bool) error {
+func (h *handler) rename(r *sftp.Request, replace bool, seen *target) error {
 	src, err := h.resolve(r.Filepath)
 	if err != nil {
 		return status(err)
 	}
+	*seen = src
 	dst, err := h.resolve(r.Target)
 	if err != nil {
 		return status(err)
@@ -256,10 +331,18 @@ func (h *handler) rename(r *sftp.Request, replace bool) error {
 
 // Filelist implements sftp.FileLister.
 func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	var t target
+	l, err := h.filelist(r, &t)
+	h.report(t, strings.ToLower(r.Method), err)
+	return l, err
+}
+
+func (h *handler) filelist(r *sftp.Request, seen *target) (sftp.ListerAt, error) {
 	t, err := h.resolve(r.Filepath)
 	if err != nil {
 		return nil, status(err)
 	}
+	*seen = t
 	switch r.Method {
 	case "List":
 		if t.top {

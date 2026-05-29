@@ -35,13 +35,14 @@ type File struct {
 	ctx   context.Context
 
 	mu       sync.RWMutex
-	reader   *crypto.File     // the committed version this handle reads; nil if empty
-	content  []byte           // that version, encoded; nil if never committed
-	baseSize int64            // its size
-	block    int64            // plaintext bytes per block
-	size     int64            // this handle's size, including buffered writes
-	truncTo  int64            // smallest size truncated to since the last commit; -1 none
-	dirty    map[int64][]byte // buffered blocks by index, each from the block's start
+	reader   *crypto.File      // the committed version this handle reads; nil if empty
+	ahead    *crypto.ReadAhead // reads reader for this handle, fetching ahead
+	content  []byte            // that version, encoded; nil if never committed
+	baseSize int64             // its size
+	block    int64             // plaintext bytes per block
+	size     int64             // this handle's size, including buffered writes
+	truncTo  int64             // smallest size truncated to since the last commit; -1 none
+	dirty    map[int64][]byte  // buffered blocks by index, each from the block's start
 	mtime    time.Time
 	changed  bool
 	closed   bool
@@ -68,7 +69,7 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 
 // setBase makes content the committed version the handle reads from.
 func (f *File) setBase(ctx context.Context, content []byte) error {
-	f.content, f.reader, f.baseSize = content, nil, 0
+	f.content, f.reader, f.ahead, f.baseSize = content, nil, nil, 0
 	f.block = f.v.fs.engine.BlockPlainSize()
 	if content != nil {
 		var m crypto.FileMeta
@@ -79,7 +80,7 @@ func (f *File) setBase(ctx context.Context, content []byte) error {
 		if err != nil {
 			return fmt.Errorf("vfs: file %s: %w", f.path, err)
 		}
-		f.reader, f.baseSize, f.block = r, m.Size, m.BlockPlainSize()
+		f.reader, f.ahead, f.baseSize, f.block = r, r.ReadAhead(), m.Size, m.BlockPlainSize()
 	}
 	f.size = f.baseSize
 	return nil
@@ -158,7 +159,7 @@ func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, err
 		} else {
 			m := max(0, min(valid-pos, hi-pos))
 			if m > 0 {
-				if _, err := f.reader.ReadAtContext(ctx, dst[:m], pos); err != nil && err != io.EOF {
+				if _, err := f.ahead.ReadAtContext(ctx, dst[:m], pos); err != nil && err != io.EOF {
 					return int(pos - off), f.err("read", err)
 				}
 			}
@@ -346,7 +347,7 @@ func (f *File) CloseContext(ctx context.Context) error {
 		return f.err("close", fs.ErrClosed)
 	}
 	err := f.commit(ctx)
-	f.closed, f.dirty, f.reader = true, nil, nil
+	f.closed, f.dirty, f.reader, f.ahead = true, nil, nil, nil
 	return f.err("close", err)
 }
 
@@ -354,7 +355,7 @@ func (f *File) CloseContext(ctx context.Context) error {
 func (f *File) Abort() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.closed, f.dirty, f.reader = true, nil, nil
+	f.closed, f.dirty, f.reader, f.ahead = true, nil, nil, nil
 }
 
 // commit publishes the handle's changes as a new version. Called with f.mu

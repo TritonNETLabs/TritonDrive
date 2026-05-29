@@ -15,6 +15,13 @@
 //	TD_DATABASE      database driver (ADR-0016)      sqlite: files in TD_DATA_DIR
 //	TD_DATABASE_URL  server database, for drivers that use one
 //
+// Observability (ADR-0017):
+//
+//	TD_METRICS_TOKEN       serve /metrics for Prometheus, to requests
+//	TD_METRICS_TOKEN_FILE  bearing this token (or one read from a file)   off
+//	TD_DEBUG_LISTEN        a separate address for pprof and /metrics,     off
+//	                       without sign-in: bind it to localhost
+//
 // Signing in through an OpenID Connect provider such as authentik (all
 // optional; setting TD_OIDC_ISSUER turns it on and password sign-in to the
 // web application off):
@@ -43,10 +50,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -57,6 +66,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/webdav"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
 	"github.com/TritonNET/TritonDrive/src/internal/webui"
 )
@@ -101,6 +111,7 @@ type options struct {
 	logLevel                                    slog.Level
 	oidc                                        *server.OIDCConfig
 	database, databaseURL                       string
+	metricsToken, debugListen                   string
 	// test tuning
 	crypto       crypto.Options
 	passwordCost int
@@ -123,11 +134,18 @@ func loadOptions(env func(string) string) (options, error) {
 		tlsKey:      get("TD_TLS_KEY", ""),
 		database:    get("TD_DATABASE", "sqlite"),
 		databaseURL: get("TD_DATABASE_URL", ""),
+		debugListen: get("TD_DEBUG_LISTEN", ""),
 	}
 	if o.database == "sqlite" && o.databaseURL != "" {
 		return o, errors.New("TD_DATABASE_URL is for server databases; SQLite keeps its files in TD_DATA_DIR")
 	}
 	var err error
+	if o.metricsToken, err = secret(get, "TD_METRICS_TOKEN"); err != nil {
+		return o, err
+	}
+	if o.metricsToken != "" && len(o.metricsToken) < 16 {
+		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
+	}
 	if p := get("TD_SFTP_PUBLIC_PORT", ""); p != "" {
 		if o.sftpPublicPort, err = strconv.Atoi(p); err != nil || o.sftpPublicPort <= 0 || o.sftpPublicPort > 65535 {
 			return o, fmt.Errorf("TD_SFTP_PUBLIC_PORT %q: want a port number", p)
@@ -154,6 +172,23 @@ func loadOptions(env func(string) string) (options, error) {
 	return o, nil
 }
 
+// secret reads a secret from the variable name, or from the file named by
+// name_FILE (Docker secrets); not both.
+func secret(get func(k, def string) string, name string) (string, error) {
+	v, f := get(name, ""), get(name+"_FILE", "")
+	if f == "" {
+		return v, nil
+	}
+	if v != "" {
+		return "", fmt.Errorf("set %s or %s_FILE, not both", name, name)
+	}
+	raw, err := os.ReadFile(f)
+	if err != nil {
+		return "", fmt.Errorf("%s_FILE: %w", name, err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
 // loadOIDC reads the TD_OIDC_* settings; nil when TD_OIDC_ISSUER is unset.
 func loadOIDC(get func(k, def string) string, publicURL string) (*server.OIDCConfig, error) {
 	iss := get("TD_OIDC_ISSUER", "")
@@ -168,15 +203,9 @@ func loadOIDC(get func(k, def string) string, publicURL string) (*server.OIDCCon
 	if sc := get("TD_OIDC_SCOPES", ""); sc != "" {
 		c.Scopes = strings.Fields(sc)
 	}
-	if f := get("TD_OIDC_CLIENT_SECRET_FILE", ""); f != "" {
-		if c.ClientSecret != "" {
-			return nil, errors.New("set TD_OIDC_CLIENT_SECRET or TD_OIDC_CLIENT_SECRET_FILE, not both")
-		}
-		raw, err := os.ReadFile(f)
-		if err != nil {
-			return nil, fmt.Errorf("TD_OIDC_CLIENT_SECRET_FILE: %w", err)
-		}
-		c.ClientSecret = strings.TrimSpace(string(raw))
+	var err error
+	if c.ClientSecret, err = secret(get, "TD_OIDC_CLIENT_SECRET"); err != nil {
+		return nil, err
 	}
 	if u, err := url.Parse(iss); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, fmt.Errorf("TD_OIDC_ISSUER %q: want an http or https URL", iss)
@@ -283,6 +312,32 @@ func loadKeys(ctx context.Context, o options, log *slog.Logger) (*keys.Ring, fun
 	return ring, recovery, nil
 }
 
+// startDebug serves Go's profiler and the metrics, without sign-in, on
+// TD_DEBUG_LISTEN, when set. Lock contention and blocking are sampled
+// while it is on.
+func startDebug(o options, m *observability.Metrics, log *slog.Logger) (*http.Server, error) {
+	if o.debugListen == "" {
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", o.debugListen)
+	if err != nil {
+		return nil, fmt.Errorf("TD_DEBUG_LISTEN: %w", err)
+	}
+	runtime.SetMutexProfileFraction(10)
+	runtime.SetBlockProfileRate(int(time.Millisecond))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	mux.Handle("GET /metrics", m.Handler())
+	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+	go hs.Serve(ln)
+	log.Warn("debug endpoints are on, without sign-in; keep this address private", "addr", ln.Addr().String())
+	return hs, nil
+}
+
 // healthcheck asks the local daemon's /healthz.
 func healthcheck(env func(string) string) error {
 	o, err := loadOptions(env)
@@ -339,10 +394,11 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 			sftpPort = o.sftpPublicPort
 		}
 	}
+	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort,
 		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
-		Database: o.database, DatabaseURL: o.databaseURL,
+		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
 	})
 	if err != nil {
 		return err
@@ -352,12 +408,20 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
 		Version: version, SFTPPort: sftpPort, Log: log}
 	mux := http.NewServeMux()
-	mux.Handle("/api/", api.Handler())
-	mux.Handle("/dav/", &webdav.Handler{Dir: srv, Prefix: "/dav", Log: func(r *http.Request, err error) {
+	mux.Handle("/api/", metrics.API(api.Handler()))
+	mux.Handle("/dav/", &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Log: func(r *http.Request, err error) {
 		log.Debug("webdav", "method", r.Method, "path", r.URL.Path, "err", err)
 	}})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	mux.Handle("GET /metrics", observability.Protect(o.metricsToken, metrics.Handler()))
 	mux.Handle("/", webui.Handler())
+	debug, err := startDebug(o, metrics, log)
+	if err != nil {
+		return err
+	}
+	if debug != nil {
+		defer debug.Close()
+	}
 	httpLn, err := net.Listen("tcp", o.listen)
 	if err != nil {
 		return fmt.Errorf("HTTP: %w", err)
@@ -380,7 +444,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 			hs.Close()
 			return err
 		}
-		ss = &sftp.Server{Dir: srv, HostKey: key, Logf: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) }}
+		ss = &sftp.Server{Dir: srv, HostKey: key, Observe: metrics.Shares(), Logf: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) }}
 		go func() { errs <- ss.Serve(ctx, sftpLn) }()
 		sftpAddr = sftpLn.Addr().String()
 	}
@@ -388,7 +452,8 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	if o.oidc != nil {
 		signIn = "oidc " + o.oidc.Issuer
 	}
-	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir, "sign_in", signIn)
+	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir, "sign_in", signIn,
+		"metrics", o.metricsToken != "")
 	if ready != nil {
 		ready(httpLn.Addr().String(), sftpAddr)
 	}

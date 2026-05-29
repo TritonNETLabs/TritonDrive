@@ -71,6 +71,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/accounts/test", a.testAccount)
 	auth("POST /api/accounts/google", a.startGoogle)
 	auth("POST /api/accounts/{name}/refresh", a.refreshAccount)
+	auth("POST /api/accounts/{name}/speedtest", a.speedTest)
+	auth("GET /api/performance", a.performance)
 	auth("PATCH /api/accounts/{name}", a.patchAccount)
 	auth("DELETE /api/accounts/{name}", a.deleteAccount)
 	auth("GET /api/oauth/google/callback", a.googleCallback)
@@ -461,6 +463,18 @@ func (a *API) testAccount(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) refreshAccount(w http.ResponseWriter, r *http.Request) {
 	v, err := a.S.RefreshAccount(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+// speedTest measures an account now; it takes seconds to minutes. A test
+// that ran but failed is still a result (its error says why).
+func (a *API) speedTest(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.SpeedTest(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) performance(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Performance(r.Context())
 	a.respond(w, r, http.StatusOK, v, err)
 }
 

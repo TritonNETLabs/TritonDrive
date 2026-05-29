@@ -22,6 +22,7 @@ import {
   useToast,
 } from "../components";
 import { formatAgo, formatBytes, formatFree, parseSize } from "../format";
+import { AccountSpeed, usePerformance } from "../speed";
 
 function stateBadge(a: Account) {
   if (!a.in_pool) return <Badge>Not in pool</Badge>;
@@ -34,6 +35,8 @@ function stateBadge(a: Account) {
 export function Accounts({ query }: { query: URLSearchParams }) {
   const accounts = useLoad(() => api.accounts());
   const providers = useLoad(() => api.providers());
+  const perf = usePerformance();
+  const perfOf = (name: string) => perf.data?.accounts.find((p) => p.name === name);
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Account | null>(null);
@@ -138,6 +141,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   Last check failed: {a.error}
                 </Alert>
               )}
+              <AccountSpeed perf={perfOf(a.name)} onTested={perf.reload} />
             </article>
           ))}
         </div>

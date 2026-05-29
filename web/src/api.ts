@@ -168,6 +168,54 @@ export interface GoogleSettings {
   redirect_url: string;
 }
 
+/** A period of one account's (or the pool's) traffic. Speeds are bytes per
+ * second of data requests; latencies are seconds; 0 means no traffic. */
+export interface SpeedWindow {
+  seconds: number;
+  download_bps: number;
+  upload_bps: number;
+  bytes_down: number;
+  bytes_up: number;
+  latency_p50: number;
+  latency_p95: number;
+  requests: number;
+  errors: number;
+  throttled: number;
+}
+
+export interface SpeedPoint {
+  t: string;
+  download_bps: number;
+  upload_bps: number;
+  bytes_down: number;
+  bytes_up: number;
+}
+
+export interface SpeedTest {
+  at: string;
+  download_bps: number;
+  upload_bps: number;
+  latency: number;
+  bytes: number;
+  error?: string;
+}
+
+export interface AccountPerformance {
+  name: string;
+  provider: string;
+  in_pool: boolean;
+  recent: SpeedWindow;
+  hour: SpeedWindow;
+  history: SpeedPoint[];
+  speed_test?: SpeedTest;
+}
+
+export interface Performance {
+  accounts: AccountPerformance[];
+  pool: { recent: SpeedWindow; hour: SpeedWindow; history: SpeedPoint[] };
+  cache?: { hits: number; misses: number; hit_ratio: number; used_bytes: number; max_bytes: number; dirty_bytes: number };
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -220,6 +268,8 @@ export const api = {
   testAccount: (provider: string, settings: Record<string, string>) =>
     request<Probe>("POST", "/api/accounts/test", { provider, settings }),
   refreshAccount: (name: string) => request<Account>("POST", `/api/accounts/${enc(name)}/refresh`),
+  speedTest: (name: string) => request<SpeedTest>("POST", `/api/accounts/${enc(name)}/speedtest`),
+  performance: () => request<Performance>("GET", "/api/performance"),
   setAccountQuota: (name: string, quota: number) => request<void>("PATCH", `/api/accounts/${enc(name)}`, { quota }),
   deleteAccount: (name: string) => request<void>("DELETE", `/api/accounts/${enc(name)}`),
   startGoogle: (name: string, quota: number) => request<{ url: string }>("POST", "/api/accounts/google", { name, quota }),

@@ -27,6 +27,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 	_ "github.com/TritonNET/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
@@ -117,6 +118,10 @@ type Config struct {
 
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
+
+	// Metrics receives the node's measurements; nil makes a private set.
+	// The daemon serves it to Prometheus.
+	Metrics *observability.Metrics
 }
 
 // GoogleEndpoints locate Google's OAuth and Drive APIs.
@@ -148,6 +153,9 @@ type Server struct {
 
 	busyMu sync.Mutex
 	jobs   map[string]*Job // background pool jobs by name
+
+	metrics    *observability.Metrics
+	speedTests sync.Map // account name -> *sync.Mutex, one test at a time
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -180,11 +188,22 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	s := &Server{cfg: cfg, sys: sys, sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{}, jobs: map[string]*Job{}}
+	m := cfg.Metrics
+	if m == nil {
+		m = observability.New(cfg.Now)
+	}
+	s := &Server{cfg: cfg, sys: m.System(sys), sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{},
+		jobs: map[string]*Job{}, metrics: m}
+	s.store.m = m
 	if err := s.endOtherSessions(ctx); err != nil {
 		sys.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
+	if err := m.Register(&poolCollector{s: s}); err != nil {
+		sys.Close()
+		return nil, fmt.Errorf("server: metrics: %w", err)
+	}
+	s.loadSpeedTests(ctx)
 	s.providers = builtinProviders()
 	for _, p := range cfg.ExtraProviders {
 		s.providers[p.ID] = p

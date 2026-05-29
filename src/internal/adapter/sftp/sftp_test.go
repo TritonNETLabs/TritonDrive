@@ -9,7 +9,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,6 +34,7 @@ type env struct {
 	dir  *adaptertest.Directory
 	fsys *vfs.FS
 	vol  *vfs.Volume
+	obs  *adaptertest.Recorder
 	done chan error
 }
 
@@ -59,8 +62,8 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	var logs []string
-	e := &env{t: t, addr: ln.Addr().String(), key: key, dir: d, fsys: f, vol: vol, done: make(chan error, 1)}
-	e.srv = &Server{Dir: d, HostKey: key, Logf: func(f string, a ...any) { logs = append(logs, f) }}
+	e := &env{t: t, addr: ln.Addr().String(), key: key, dir: d, fsys: f, vol: vol, obs: &adaptertest.Recorder{}, done: make(chan error, 1)}
+	e.srv = &Server{Dir: d, HostKey: key, Observe: e.obs, Logf: func(f string, a ...any) { logs = append(logs, f) }}
 	go func() { e.done <- e.srv.Serve(ctx, ln) }()
 	t.Cleanup(func() {
 		e.srv.Shutdown(ctx)
@@ -500,5 +503,52 @@ func TestListerAt(t *testing.T) {
 	}
 	if status(nil) != nil {
 		t.Fatal("status(nil)")
+	}
+}
+
+func TestShareMetrics(t *testing.T) {
+	e := newEnv(t)
+	content := bytes.Repeat([]byte("0123456789"), 1000)
+	c := e.client("alice", "pw-a")
+	f, err := c.Create("/docs/a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Write(content)
+	f.Close()
+	r, err := c.Open("/docs/a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := io.ReadAll(r); !bytes.Equal(got, content) {
+		t.Fatal("read back differs")
+	}
+	r.Close()
+	c.Mkdir("/docs/sub")
+	c.Rename("/docs/a.bin", "/docs/sub/a.bin")
+	c.ReadDir("/docs/sub")
+	c.Stat("/docs/missing")
+	c.ReadDir("/") // the top folder belongs to no share
+	b := e.client("bob", "pw-b")
+	if err := b.Remove("/docs/sub/a.bin"); err == nil {
+		t.Fatal("bob removed a file from a read-only share")
+	}
+
+	got := e.obs.Requests()
+	for _, want := range []string{
+		"docs sftp write ok", "docs sftp read ok", "docs sftp mkdir ok", "docs sftp rename ok",
+		"docs sftp list ok", "docs sftp stat not_found", "docs sftp remove denied",
+	} {
+		if !slices.Contains(got, want) {
+			t.Errorf("no %q in %q", want, got)
+		}
+	}
+	for _, r := range got {
+		if !strings.HasPrefix(r, "docs sftp ") {
+			t.Errorf("reported %q", r)
+		}
+	}
+	if in, out := e.obs.Bytes("docs sftp in"), e.obs.Bytes("docs sftp out"); in != int64(len(content)) || out != int64(len(content)) {
+		t.Fatalf("bytes in %d, out %d", in, out)
 	}
 }

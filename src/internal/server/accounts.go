@@ -453,7 +453,17 @@ func (s *Server) DeleteAccount(ctx context.Context, name string) error {
 	if r.InPool {
 		return fmt.Errorf("%w: %s is in the pool; drain and remove it from the pool first", ErrConflict, name)
 	}
-	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteAccount(name) })
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if err := tx.DeleteAccount(name); err != nil {
+			return err
+		}
+		return tx.DeleteSetting(speedSetting + name)
+	})
+	if err != nil {
+		return err
+	}
+	s.metrics.ForgetAccount(name)
+	return nil
 }
 
 func cloneMap(m map[string]string) map[string]string {

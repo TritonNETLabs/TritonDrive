@@ -40,6 +40,8 @@ everything else is set up in the web application and kept in the
 | `TD_OIDC_NAME` | `single sign-on` | Shown on the sign-in button, such as `authentik` |
 | `TD_OIDC_SCOPES` | `openid profile email` | Scopes to ask for |
 | `TD_OIDC_GROUPS_CLAIM` | `groups` | The claim that lists a person's groups |
+| `TD_METRICS_TOKEN`, `TD_METRICS_TOKEN_FILE` | none (metrics off) | Bearer token Prometheus scrapes `/metrics` with, at least 16 characters, or a file holding it ([Speed and monitoring](#speed-and-monitoring)) |
+| `TD_DEBUG_LISTEN` | none (off) | Serve Go's profiler and the metrics, without sign-in, on this address, such as `127.0.0.1:6060` |
 
 ## Sign in with authentik (or another OpenID Connect provider)
 
@@ -175,6 +177,97 @@ Without it a pool cannot be imported anywhere, by anyone.
   refuses to drain below what the volumes' profiles need.
 - **Space**: deleted files' blocks are kept for at least three snapshot
   intervals (ADR-0013), then deleted.
+
+## Speed and monitoring
+
+How fast each storage account is, and how fast the pool serves files, is in
+the web application (ADR-0017):
+
+- **Cloud accounts**: each card shows the account's download and upload
+  speed and response time over the last 5 minutes (or the last hour), a
+  one-hour graph, failures and throttling by the provider, and the latest
+  speed test. *Test speed* uploads and downloads two 4 MiB test objects and
+  deletes them; on a cloud provider that is a little billed traffic.
+- **Storage pool**: the pool's read and write speed (cache included), the
+  cache hit rate, and a speed column for each member.
+- **Overview**: the same in short.
+
+Speeds are bytes moved over the time the requests took, so a quiet account
+still shows how fast it is when used. Figures start afresh when the node
+restarts; speed tests are kept.
+
+### Prometheus
+
+Set `TD_METRICS_TOKEN` (or `TD_METRICS_TOKEN_FILE`), for example from
+`openssl rand -hex 24`, and scrape `/metrics` with it:
+
+```yaml
+scrape_configs:
+  - job_name: tritondrive
+    scheme: https                    # http when Prometheus reaches the node directly
+    authorization:
+      credentials_file: /etc/prometheus/tritondrive-token
+    static_configs:
+      - targets: ["nas.example.com"]  # or nas:8080
+```
+
+Without a token `/metrics` answers 404; with a wrong one, 401. All names
+start with `tritondrive_`:
+
+| Metric | Labels | What |
+| --- | --- | --- |
+| `account_transfer_speed_bytes_per_second` | `account`, `direction` (down, up), `window` (5m, 1h) | Speed of data requests; 0 without traffic |
+| `account_latency_seconds` | `account`, `quantile` (0.5, 0.95), `window` | Response time of small requests |
+| `account_speed_test_bytes_per_second`, `account_speed_test_latency_seconds`, `account_speed_test_timestamp_seconds` | `account`, `direction` | Latest speed test |
+| `account_requests_total` | `account`, `provider`, `op`, `outcome` (ok, not_found, throttled, error, canceled) | Requests to accounts, each retry counted |
+| `account_request_seconds` | `account`, `op` | Request time histogram |
+| `account_bytes_total` | `account`, `direction` | Bytes moved |
+| `account_stored_bytes`, `account_shards`, `account_available_bytes`, `account_healthy`, `account_draining` | `account` | The pool's use of each account |
+| `pool_up`, `pool_blocks`, `pool_logical_bytes`, `pool_degraded_blocks`, `pool_repair_queue_depth` | | Pool state |
+| `pool_last_snapshot_timestamp_seconds`, `pool_last_scrub_timestamp_seconds` | `kind` (light, deep) | Maintenance |
+| `pool_events_total` | `event` | Degraded writes, reconstructed reads, corrupt shards, rebuilt and moved shards, unrecoverable blocks |
+| `pool_bytes_total` | `direction` (read, write) | Block traffic through the pool, cache hits included |
+| `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; used, dirty and maximum bytes; bytes read from disk to answer hits |
+| `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
+| `share_requests_total`, `share_bytes_total` | `share`, `protocol`, `op`, `outcome`, `direction` | WebDAV and SFTP traffic per share (bytes are file content) |
+| `http_request_seconds` | `route`, `method`, `code` | Web application API |
+| `db_operation_seconds` | `store` (system, namespace, placements), `op` | Database time |
+
+Plus Go's and the process's own (`go_*`, `process_*`). Alerts worth having:
+
+```yaml
+groups:
+  - name: tritondrive
+    rules:
+      - alert: TritonDrivePoolDegraded
+        expr: tritondrive_pool_degraded_blocks > 0
+        for: 30m
+      - alert: TritonDriveAccountUnhealthy
+        expr: tritondrive_account_healthy == 0
+        for: 15m
+      - alert: TritonDriveBlocksLost
+        expr: increase(tritondrive_pool_events_total{event="unrecoverable"}[1h]) > 0
+      - alert: TritonDriveWriteBackLost
+        expr: increase(tritondrive_cache_events_total{event="lost_dirty"}[1h]) > 0
+      - alert: TritonDriveNoSnapshot
+        expr: time() - tritondrive_pool_last_snapshot_timestamp_seconds > 2 * 86400
+```
+
+### Profiling
+
+`TD_DEBUG_LISTEN=127.0.0.1:6060` serves Go's profiler and the metrics,
+without sign-in, and samples lock contention and blocking while it is on.
+Keep it on loopback or a private network. In Docker, set
+`TD_DEBUG_LISTEN=:6060` and publish the port to loopback only
+(`127.0.0.1:6060:6060`). Then, with Go installed:
+
+```bash
+go tool pprof -http=: 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'   # CPU
+go tool pprof -http=: http://127.0.0.1:6060/debug/pprof/heap                   # memory
+go tool pprof -http=: http://127.0.0.1:6060/debug/pprof/mutex                  # lock contention
+go tool pprof -http=: http://127.0.0.1:6060/debug/pprof/block                  # waiting
+curl -o trace.out 'http://127.0.0.1:6060/debug/pprof/trace?seconds=5' && go tool trace trace.out
+```
 
 ## Layer procedures in code
 

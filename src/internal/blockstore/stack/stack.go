@@ -66,6 +66,13 @@ type Config struct {
 
 	// KeepSnapshots is how many metadata snapshots stay in the pool. Default 2.
 	KeepSnapshots int
+
+	// WrapBackend, if set, wraps each backend OpenBackends opens, inside
+	// the retry wrapper: the daemon measures every request this way.
+	WrapBackend func(backend.Config, backend.Backend) backend.Backend
+
+	// WrapPlacements, if set, wraps the placement store when it opens.
+	WrapPlacements func(redundancy.DurablePlacementStore) redundancy.DurablePlacementStore
 }
 
 // Meta keys in the placement database.
@@ -105,6 +112,16 @@ func placementDriver(cfg Config) (redundancy.PlacementDriver, error) {
 	if err != nil {
 		return d, fmt.Errorf("layer 1: %w", err)
 	}
+	if wrap := cfg.WrapPlacements; wrap != nil {
+		open := d.Open
+		d.Open = func(ctx context.Context, location string) (redundancy.DurablePlacementStore, error) {
+			s, err := open(ctx, location)
+			if err != nil {
+				return nil, err
+			}
+			return wrap(s), nil
+		}
+	}
 	return d, nil
 }
 
@@ -124,6 +141,9 @@ func OpenBackends(ctx context.Context, cfg Config) ([]backend.Backend, error) {
 		b, err := backend.Open(ctx, bc)
 		if err != nil {
 			return nil, fmt.Errorf("layer 1: %w", err)
+		}
+		if cfg.WrapBackend != nil {
+			b = cfg.WrapBackend(bc, b)
 		}
 		out = append(out, backend.WithRetry(b, cfg.Retry))
 	}

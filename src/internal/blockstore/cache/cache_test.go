@@ -983,3 +983,67 @@ func TestDeleteWaitingForUploadHonoursContext(t *testing.T) {
 		t.Fatalf("Delete while an upload is stuck: %v", err)
 	}
 }
+
+func TestRangeHitReadsOnlyTheRange(t *testing.T) {
+	below := newFakeBelow()
+	c := open(t, t.TempDir(), below, nil)
+	id, data := block(1)
+	if err := c.Put(ctx, id, data); err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Get(ctx, id, 100, 50)
+	if err != nil || !bytes.Equal(got, data[100:150]) {
+		t.Fatalf("range = %v", err)
+	}
+	if st := c.Stats(); st.Hits != 1 || st.ReadBytes != 50 {
+		t.Fatalf("after a range hit: %+v", st)
+	}
+	mustGet(t, c, id, data)
+	if st := c.Stats(); st.Hits != 2 || st.ReadBytes != 50+blk {
+		t.Fatalf("after a whole hit: %+v", st)
+	}
+	if _, err := c.Get(ctx, id, blk-10, 20); !errors.Is(err, blockstore.ErrInvalidRange) {
+		t.Fatalf("range past the end: %v", err)
+	}
+	if _, gets, _ := below.counts(); gets != 0 {
+		t.Fatalf("%d gets below for cached reads", gets)
+	}
+}
+
+// A range hit is not verified (ADR-0007): Layer 2 authenticates what it
+// reads and asks for the whole block when that fails, and the whole-block
+// read finds the damage, drops the copy and fetches a good one.
+func TestDamagedRangeIsCaughtByTheWholeRead(t *testing.T) {
+	below := newFakeBelow()
+	c := open(t, t.TempDir(), below, nil)
+	id, data := block(1)
+	if err := c.Put(ctx, id, data); err != nil {
+		t.Fatal(err)
+	}
+	path := c.blockPath(id)
+	b, _ := os.ReadFile(path)
+	b[120] ^= 0xff
+	os.WriteFile(path, b, 0o600)
+
+	got, err := c.Get(ctx, id, 100, 50)
+	if err != nil || bytes.Equal(got, data[100:150]) {
+		t.Fatalf("range read of a damaged copy = %v (verified after all?)", err)
+	}
+	mustGet(t, c, id, data)
+	if st := c.Stats(); st.CorruptDropped != 1 || st.Misses != 1 {
+		t.Fatalf("stats = %+v", st)
+	}
+	if got, err := c.Get(ctx, id, 100, 50); err != nil || !bytes.Equal(got, data[100:150]) {
+		t.Fatalf("range after the repair = %v", err)
+	}
+
+	// A copy cut short cannot answer the range: it is read whole, found
+	// wanting, and fetched again.
+	os.Truncate(path, 10)
+	if got, err := c.Get(ctx, id, 100, 50); err != nil || !bytes.Equal(got, data[100:150]) {
+		t.Fatalf("range of a truncated copy = %v", err)
+	}
+	if st := c.Stats(); st.CorruptDropped != 2 || st.Misses != 2 {
+		t.Fatalf("stats = %+v", st)
+	}
+}

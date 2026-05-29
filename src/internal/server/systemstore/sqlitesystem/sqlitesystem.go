@@ -281,6 +281,11 @@ func (t *txn) Setting(key string) ([]byte, bool, error) {
 	return v, err == nil, err
 }
 
+func (t *txn) DeleteSetting(key string) error {
+	_, err := t.exec(`DELETE FROM settings WHERE key = ?`, key)
+	return err
+}
+
 func (t *txn) SetSetting(key string, value []byte) error {
 	_, err := t.exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
 	return err

@@ -374,10 +374,21 @@ func poolAndSettings(t *testing.T, s systemstore.Store) {
 		}
 		return nil
 	})
-	update(t, s, func(tx systemstore.Tx) error { return tx.DeletePool() })
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.DeleteSetting("k"); err != nil {
+			return err
+		}
+		if err := tx.DeleteSetting("never-set"); err != nil { // missing: fine
+			return err
+		}
+		return tx.DeletePool()
+	})
 	view(t, s, func(tx systemstore.Tx) error {
 		if _, ok, _ := tx.Pool(); ok {
 			t.Error("pool survived DeletePool")
+		}
+		if _, ok, _ := tx.Setting("k"); ok {
+			t.Error("setting survived DeleteSetting")
 		}
 		return nil
 	})

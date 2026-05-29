@@ -41,15 +41,18 @@ import {
   useToast,
 } from "../components";
 import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime } from "../format";
+import { PoolSpeed, SpeedCell, usePerformance } from "../speed";
 
 /** Pool creates, imports and runs the storage pool. */
 export function Pool({ onChange }: { onChange: () => void }) {
   const pool = useLoad(() => api.pool());
   const accounts = useLoad(() => api.accounts());
   const profiles = useLoad(() => api.profiles());
+  const perf = usePerformance();
   const act = useAction();
   const toast = useToast();
   const [removing, setRemoving] = useState<Account | null>(null);
+  const perfOf = (name: string) => perf.data?.accounts.find((p) => p.name === name);
 
   const reload = () => {
     pool.reload();
@@ -138,6 +141,8 @@ export function Pool({ onChange }: { onChange: () => void }) {
           </Card>
         )}
 
+        {perf.data && <PoolSpeed perf={perf.data} />}
+
         <Card
           title="Accounts in the pool"
           subtitle="Drain an account to move its data to the others before removing it."
@@ -161,6 +166,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
                   <th>Account</th>
                   <th style={{ width: "30%" }}>Space</th>
                   <th>Pool data</th>
+                  <th>Speed</th>
                   <th>State</th>
                   <th />
                 </tr>
@@ -190,6 +196,9 @@ export function Pool({ onChange }: { onChange: () => void }) {
                     <td className="nowrap">
                       {formatBytes(a.stored)}
                       <div className="faint small">{a.shards.toLocaleString()} shards</div>
+                    </td>
+                    <td className="nowrap">
+                      <SpeedCell perf={perfOf(a.name)} onTested={perf.reload} />
                     </td>
                     <td>
                       {!a.healthy ? (

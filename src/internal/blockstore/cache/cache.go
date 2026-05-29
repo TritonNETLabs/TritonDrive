@@ -301,8 +301,11 @@ func (c *Cache) isClosed() bool {
 
 // ---- BlockStore ------------------------------------------------------------
 
-// Get implements blockstore.BlockStore. A hit is served from disk after
-// verifying it against the block id. A miss, or a hit that fails
+// Get implements blockstore.BlockStore. A whole-block hit is served from
+// disk after verifying it against the block id; a hit for part of a block
+// reads only that part and is not verified, like any range read (ADR-0007):
+// Layer 2 authenticates every frame and re-reads the whole block when one
+// fails, and that read is verified. A miss, or a hit that fails
 // verification, fetches the whole block from below, verifies it, and caches
 // it.
 func (c *Cache) Get(ctx context.Context, id blockstore.BlockID, offset, length int64) ([]byte, error) {
@@ -315,6 +318,9 @@ func (c *Cache) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 	unlock := c.locks.Lock(id)
 	defer unlock()
 
+	if part, ok, err := c.rangeHit(id, offset, length); err != nil || ok {
+		return part, err
+	}
 	data, ok, err := c.hit(id)
 	if err != nil {
 		return nil, err
@@ -351,6 +357,36 @@ func sliceOwned(data []byte, offset, length int64) ([]byte, error) {
 	return append([]byte(nil), data[start:end]...), nil
 }
 
+// rangeHit serves part of a cached block straight from its file, without
+// verifying the block: hashing a 4 MiB block for every small read made the
+// cache slower than the disks behind it. ok is false when the block is not
+// cached, the range is the whole block, or the file cannot be read; the
+// caller then goes on as for a whole-block read, which verifies the copy
+// and drops it if it is damaged. The caller holds id's lock.
+func (c *Cache) rangeHit(id blockstore.BlockID, offset, length int64) (part []byte, ok bool, err error) {
+	c.mu.Lock()
+	e := c.entries[id]
+	c.mu.Unlock()
+	if e == nil {
+		return nil, false, nil
+	}
+	start, end, err := blockstore.ResolveRange(e.size, offset, length)
+	if err != nil {
+		return nil, false, err
+	}
+	if blockstore.IsWhole(e.size, start, end) {
+		return nil, false, nil
+	}
+	part, rerr := c.readRange(id, start, end-start)
+	if rerr != nil {
+		return nil, false, nil
+	}
+	c.touch(e)
+	c.stats.hits.Add(1)
+	c.stats.readBytes.Add(uint64(len(part)))
+	return part, true, nil
+}
+
 // hit returns the cached, verified contents of id. ok is false on a miss,
 // including when the cached copy failed verification and was dropped. The
 // caller holds id's lock.
@@ -362,6 +398,7 @@ func (c *Cache) hit(id blockstore.BlockID) (data []byte, ok bool, err error) {
 		return nil, false, nil
 	}
 	data, rerr := c.readBlock(id)
+	c.stats.readBytes.Add(uint64(len(data)))
 	if rerr == nil && int64(len(data)) == e.size && blockstore.Sum(data) == id {
 		c.touch(e)
 		c.stats.hits.Add(1)
@@ -904,6 +941,7 @@ type counters struct {
 	flushed, flushErrors    atomic.Uint64
 	backpressureWaits       atomic.Uint64
 	lostDirty, admitErrors  atomic.Uint64
+	readBytes               atomic.Uint64
 }
 
 // Stats is a snapshot of the cache's counters and occupancy.
@@ -929,6 +967,11 @@ type Stats struct {
 	// The operation itself still succeeded.
 	AdmitErrors uint64
 
+	// ReadBytes counts bytes read from cached block files to answer hits.
+	// Against the bytes the hits returned, it shows how much reading the
+	// cache does per byte served.
+	ReadBytes uint64
+
 	Blocks, DirtyBlocks   int
 	UsedBytes, DirtyBytes int64
 }
@@ -948,6 +991,7 @@ func (c *Cache) Stats() Stats {
 		BackpressureWaits: c.stats.backpressureWaits.Load(),
 		LostDirty:         c.stats.lostDirty.Load(),
 		AdmitErrors:       c.stats.admitErrors.Load(),
+		ReadBytes:         c.stats.readBytes.Load(),
 		Blocks:            blocks,
 		DirtyBlocks:       dirty,
 		UsedBytes:         used,

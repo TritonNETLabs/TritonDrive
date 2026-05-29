@@ -2,6 +2,7 @@ import { ArrowRight, Check, Clock, Cloud, Database, HardDrive, Layers, Share2, S
 import { api } from "../api";
 import { Card, CapacityMeter, ErrorBanner, Health, LinkButton, Loading, PageHeader, ProviderIcon, Stat, UsageMeter, healthToneOf, useLoad } from "../components";
 import { agoInSentence, formatAgo, formatBytes, formatFree, poolFree } from "../format";
+import { PoolSpeed, usePerformance } from "../speed";
 
 /** Dashboard is the overview, with a getting-started checklist until the
  * NAS is fully set up. */
@@ -10,6 +11,7 @@ export function Dashboard() {
     const [accounts, pool, volumes, shares] = await Promise.all([api.accounts(), api.pool(), api.volumes(), api.shares()]);
     return { accounts, pool, volumes, shares };
   });
+  const perf = usePerformance();
   if (!data) {
     return (
       <>
@@ -97,6 +99,16 @@ export function Dashboard() {
         <Stat icon={Cloud} label="Cloud accounts" value={accounts.length} hint={`${members.length} in the pool`} tone="neutral" />
         <Stat icon={Clock} label="Last snapshot" value={formatAgo(pool.last_snapshot)} hint="keeps the pool importable" tone="neutral" />
       </div>
+
+      {pool.exists && perf.data && (
+        <div style={{ marginBottom: 16 }}>
+          <PoolSpeed
+            perf={perf.data}
+            accounts={perf.data.accounts.filter((a) => a.in_pool)}
+            action={<LinkButton href="#/accounts" variant="ghost" size="sm">Test accounts</LinkButton>}
+          />
+        </div>
+      )}
 
       {(members.length > 0 || volumes.length > 0) && (
         <div className="grid-2">

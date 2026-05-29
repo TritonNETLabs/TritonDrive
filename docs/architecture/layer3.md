@@ -51,7 +51,10 @@ A handle buffers the blocks it touches, each from its start. A write that
 covers only part of a block first loads that block's committed bytes; a
 write covering all of it loads nothing. Reads see the handle's own buffered
 writes and the committed version elsewhere; truncation remembers the lowest
-size so bytes past it never reappear.
+size so bytes past it never reappear. Each handle reads the committed
+version through its own Layer 2 read-ahead (ADR-0018), replaced at every
+commit, so programs reading 32 KiB at a time cost about one block request
+per block.
 
 A commit (Sync, Close, or more than `MaxDirtyBlocks` buffered) takes the
 file's lock, re-reads the latest committed version, refuses early if the
@@ -112,6 +115,7 @@ forgets it when the password changes.
 | Open flags: O_EXCL, O_TRUNC atomic until commit, O_APPEND, access modes | `vfs.TestOpenFlags` |
 | Handle API: seek, read loop, closed handles, abort, mtime | `vfs.TestHandleBasics` |
 | Two handles on one file; concurrent readers and writers | `vfs.TestConcurrentHandles`, `TestParallelIO` |
+| Sequential small reads fetch ahead, see the handle's own writes, and read the new version after a commit; a download through the whole stack reads each cached byte about once | `vfs.TestSequentialReadsFetchAhead`, `server.TestSequentialDownloadReadsEachBlockOnce`, `server.BenchmarkDownload` |
 | Large writes publish in stages | `vfs.TestDirtyLimitCommitsInStages` |
 | Quota refused before upload; rechecked at publish | `vfs.TestQuota`, `TestQuotaCheckedAgainAtPublish`, `metatest` ContentAndQuota |
 | Pool full and store failures: nothing changes, writes stay buffered, retry succeeds | `vfs.TestPoolFullAndStoreFailures`, `TestWriteAfterLimitFailureReportsError` |

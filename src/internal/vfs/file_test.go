@@ -675,3 +675,65 @@ func TestProfileTravelsWithWrites(t *testing.T) {
 		t.Fatalf("profiles used: %v", x.store.profiles)
 	}
 }
+
+// readInPieces reads f from the start with Read calls of n bytes, as
+// io.Copy and HTTP servers do.
+func readInPieces(t *testing.T, f *File, n int) []byte {
+	t.Helper()
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	buf := make([]byte, n)
+	for {
+		k, err := f.Read(buf)
+		out = append(out, buf[:k]...)
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSequentialReadsFetchAhead(t *testing.T) {
+	x := newFixture(t)
+	v := x.volume("v", 0)
+	want := pattern(40*tBlock+11, 3)
+	v.WriteFile(ctx, "f", want, 0o644)
+
+	f := mustOpen(t, v, "f", os.O_RDWR)
+	defer f.Close()
+	x.store.takeGets()
+	if got := readInPieces(t, f, 16); !bytes.Equal(got, want) {
+		t.Fatal("sequential read differs")
+	}
+	// About one request per block, not one per read.
+	if gets := x.store.takeGets(); gets > 41+3 {
+		t.Fatalf("%d requests to read 41 blocks in %d reads", gets, len(want)/16)
+	}
+
+	// The handle's own writes, not yet committed, win over what was
+	// fetched ahead.
+	f.WriteAt([]byte("hello"), 5*tBlock+7)
+	copy(want[5*tBlock+7:], "hello")
+	if got := readInPieces(t, f, 16); !bytes.Equal(got, want) {
+		t.Fatal("read of own writes differs")
+	}
+	// After a commit the handle reads the new version.
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	f.WriteAt([]byte("again"), 30*tBlock)
+	copy(want[30*tBlock:], "again")
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readInPieces(t, f, 100); !bytes.Equal(got, want) {
+		t.Fatal("read after commits differs")
+	}
+	if got := mustRead(t, v, "f"); !bytes.Equal(got, want) {
+		t.Fatal("committed content differs")
+	}
+}

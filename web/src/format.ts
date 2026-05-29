@@ -15,6 +15,23 @@ export function formatBytes(n: number): string {
   return `${v.toFixed(digits)} ${units[i]}`;
 }
 
+/** formatSpeed renders bytes per second: 1572864 -> "1.50 MB/s"; 0 or
+ * nothing measured -> "—". */
+export function formatSpeed(bps: number | undefined | null): string {
+  if (!bps || !Number.isFinite(bps) || bps <= 0) return "—";
+  return `${formatBytes(bps)}/s`;
+}
+
+/** formatLatency renders seconds as a response time: 0.0004 -> "<1 ms",
+ * 0.045 -> "45 ms", 1.25 -> "1.3 s"; 0 or nothing -> "—". */
+export function formatLatency(seconds: number | undefined | null): string {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return "—";
+  const ms = seconds * 1000;
+  if (ms < 1) return "<1 ms";
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  return `${seconds.toFixed(seconds < 10 ? 1 : 0)} s`;
+}
+
 /** formatFree renders a free-space figure where -1 means "no known limit". */
 export function formatFree(n: number): string {
   return n < 0 ? "No limit" : formatBytes(n);

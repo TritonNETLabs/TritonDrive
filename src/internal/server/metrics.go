@@ -1,0 +1,363 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNET/TritonDrive/src/internal/observability"
+)
+
+// Metrics returns the node's instruments.
+func (s *Server) Metrics() *observability.Metrics { return s.metrics }
+
+// ---- Speed tests ----------------------------------------------------------------------
+
+const (
+	// A speed test moves speedTestBlocks objects of speedTestBlock bytes
+	// each way: block-sized, like the pool's own traffic.
+	speedTestBlock  = 4 << 20
+	speedTestBlocks = 2
+	speedTestStats  = 5
+	speedTestTime   = 3 * time.Minute
+	speedTestPrefix = "td/speedtest/"
+	speedSetting    = "speedtest/"
+)
+
+// SpeedTest measures an account now: it uploads and downloads a few
+// block-sized test objects under td/speedtest/, times some small requests,
+// and deletes the objects. The result is kept, shown in the web
+// application and exported to Prometheus. One test runs per account at a
+// time.
+func (s *Server) SpeedTest(ctx context.Context, name string) (observability.SpeedTest, error) {
+	r, err := s.accountRow(ctx, name)
+	if err != nil {
+		return observability.SpeedTest{}, err
+	}
+	settings, err := s.settingsOf(ctx, r)
+	if err != nil {
+		return observability.SpeedTest{}, err
+	}
+	mu, _ := s.speedTests.LoadOrStore(name, &sync.Mutex{})
+	if !mu.(*sync.Mutex).TryLock() {
+		return observability.SpeedTest{}, fmt.Errorf("%w: a speed test of %s is already running", ErrConflict, name)
+	}
+	defer mu.(*sync.Mutex).Unlock()
+
+	b, err := backend.Open(ctx, backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings})
+	if err != nil {
+		return observability.SpeedTest{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	// Measured like the pool's traffic, so the test shows in the
+	// account's recent figures too.
+	b = s.metrics.Backend(b, r.Provider)
+	tctx, cancel := context.WithTimeout(ctx, speedTestTime)
+	defer cancel()
+	res := runSpeedTest(tctx, b)
+	res.At = s.now().UTC()
+	if res.Error != "" {
+		s.log.Warn("speed test failed", "account", name, "err", res.Error)
+	}
+	raw, _ := json.Marshal(res)
+	if err := s.setSetting(ctx, speedSetting+name, raw); err != nil {
+		return res, err
+	}
+	s.metrics.SetSpeedTest(name, res)
+	return res, nil
+}
+
+func runSpeedTest(ctx context.Context, b backend.Backend) observability.SpeedTest {
+	var res observability.SpeedTest
+	tag := make([]byte, 8)
+	rand.Read(tag)
+	data := make([]byte, speedTestBlock)
+	rand.Read(data)
+	var ids []backend.ObjectID
+	for i := range speedTestBlocks {
+		ids = append(ids, backend.ObjectID(fmt.Sprintf("%s%s-%d", speedTestPrefix, hex.EncodeToString(tag), i)))
+	}
+	defer func() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		for _, id := range ids {
+			b.Delete(dctx, id)
+		}
+	}()
+	fail := func(stage string, err error) observability.SpeedTest {
+		res.Error = fmt.Sprintf("%s: %v", stage, err)
+		return res
+	}
+	start := time.Now()
+	for _, id := range ids {
+		if err := b.Put(ctx, id, data); err != nil {
+			return fail("upload", err)
+		}
+	}
+	up := time.Since(start)
+	start = time.Now()
+	for _, id := range ids {
+		got, err := b.Get(ctx, id, 0, -1)
+		if err != nil {
+			return fail("download", err)
+		}
+		if len(got) != len(data) {
+			return fail("download", fmt.Errorf("got %d bytes, want %d", len(got), len(data)))
+		}
+	}
+	down := time.Since(start)
+	var lat []time.Duration
+	for range speedTestStats {
+		start := time.Now()
+		if _, err := b.Stat(ctx, ids[0]); err != nil {
+			return fail("latency", err)
+		}
+		lat = append(lat, time.Since(start))
+	}
+	slices.Sort(lat)
+	res.Bytes = int64(len(data) * len(ids))
+	res.UploadBps = float64(res.Bytes) / up.Seconds()
+	res.DownloadBps = float64(res.Bytes) / down.Seconds()
+	res.Latency = lat[len(lat)/2].Seconds()
+	return res
+}
+
+// loadSpeedTests restores the kept speed test results at start-up.
+func (s *Server) loadSpeedTests(ctx context.Context) {
+	rows, err := s.accountRows(ctx, allAccounts)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		raw, ok, err := s.setting(ctx, speedSetting+r.Name)
+		if err != nil || !ok {
+			continue
+		}
+		var t observability.SpeedTest
+		if json.Unmarshal(raw, &t) == nil {
+			s.metrics.SetSpeedTest(r.Name, t)
+		}
+	}
+}
+
+// ---- The performance page ---------------------------------------------------------------
+
+// AccountPerformance is how fast one account has been.
+type AccountPerformance struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	InPool   bool   `json:"in_pool"`
+	// Recent is the last 5 minutes, Hour the last 60; History has one
+	// point per minute for the last hour, oldest first.
+	Recent    observability.Window     `json:"recent"`
+	Hour      observability.Window     `json:"hour"`
+	History   []observability.Point    `json:"history"`
+	SpeedTest *observability.SpeedTest `json:"speed_test,omitempty"`
+}
+
+// CachePerformance is the local cache's state.
+type CachePerformance struct {
+	Hits       uint64  `json:"hits"`
+	Misses     uint64  `json:"misses"`
+	HitRatio   float64 `json:"hit_ratio"` // since the node started; 0 without reads
+	UsedBytes  int64   `json:"used_bytes"`
+	MaxBytes   int64   `json:"max_bytes"`
+	DirtyBytes int64   `json:"dirty_bytes"`
+}
+
+// Performance is the node's speed at a glance.
+type Performance struct {
+	Accounts []AccountPerformance `json:"accounts"`
+	// Pool is block traffic between the files and the pool, cache hits
+	// included: what people's reads and writes cost.
+	Pool struct {
+		Recent  observability.Window  `json:"recent"`
+		Hour    observability.Window  `json:"hour"`
+		History []observability.Point `json:"history"`
+	} `json:"pool"`
+	Cache *CachePerformance `json:"cache,omitempty"`
+}
+
+// Performance reports every account's recent speed, the pool's traffic and
+// the cache.
+func (s *Server) Performance(ctx context.Context) (Performance, error) {
+	rows, err := s.accountRows(ctx, allAccounts)
+	if err != nil {
+		return Performance{}, err
+	}
+	tests := s.metrics.SpeedTests()
+	var p Performance
+	p.Accounts = []AccountPerformance{}
+	for _, r := range rows {
+		ap := AccountPerformance{Name: r.Name, Provider: r.Provider, InPool: r.InPool,
+			Recent: s.metrics.Accounts.Window(r.Name, 5), Hour: s.metrics.Accounts.Window(r.Name, 60),
+			History: s.metrics.Accounts.History(r.Name, 60)}
+		if t, ok := tests[r.Name]; ok {
+			ap.SpeedTest = &t
+		}
+		p.Accounts = append(p.Accounts, ap)
+	}
+	p.Pool.Recent, p.Pool.Hour = s.metrics.Pool.Window("pool", 5), s.metrics.Pool.Window("pool", 60)
+	p.Pool.History = s.metrics.Pool.History("pool", 60)
+	if st := s.store.current(); st != nil && st.Cache != nil {
+		cs := st.Cache.Stats()
+		c := &CachePerformance{Hits: cs.Hits, Misses: cs.Misses, UsedBytes: cs.UsedBytes, MaxBytes: s.cfg.CacheBytes, DirtyBytes: cs.DirtyBytes}
+		if n := cs.Hits + cs.Misses; n > 0 {
+			c.HitRatio = float64(cs.Hits) / float64(n)
+		}
+		p.Cache = c
+	}
+	return p, nil
+}
+
+// ---- Prometheus: the pool's state ---------------------------------------------------------
+
+// poolCollector exports the pool's state when Prometheus scrapes. Layer 1's
+// status sums the placement database, so it is cached briefly.
+type poolCollector struct {
+	s *Server
+
+	mu   sync.Mutex
+	at   time.Time
+	st   *stack.Status
+	vols []volumeGauge
+	err  error
+}
+
+type volumeGauge struct {
+	name, profile string
+	used, quota   int64
+}
+
+const poolStatusTTL = 15 * time.Second
+
+func desc(name, help string, labels ...string) *prometheus.Desc {
+	return prometheus.NewDesc(observability.Namespace+"_"+name, help, labels, nil)
+}
+
+var (
+	poolUpDesc          = desc("pool_up", "1 when a storage pool is open.")
+	poolBlocksDesc      = desc("pool_blocks", "Blocks stored in the pool.")
+	poolLogicalDesc     = desc("pool_logical_bytes", "Bytes of encrypted blocks in the pool, before redundancy.")
+	poolDegradedDesc    = desc("pool_degraded_blocks", "Blocks missing at least one copy or shard.")
+	poolRepairDesc      = desc("pool_repair_queue_depth", "Blocks waiting for repair.")
+	poolSnapshotDesc    = desc("pool_last_snapshot_timestamp_seconds", "When the pool's metadata was last snapshotted to the cloud.")
+	poolScrubDesc       = desc("pool_last_scrub_timestamp_seconds", "When the last scrub finished, by kind (light, deep).", "kind")
+	poolCountersDesc    = desc("pool_events_total", "Redundancy events since start-up, by event.", "event")
+	accountStoredDesc   = desc("account_stored_bytes", "Bytes the pool stores in each account.", "account")
+	accountShardsDesc   = desc("account_shards", "Shards the pool stores in each account.", "account")
+	accountAvailDesc    = desc("account_available_bytes", "Room left for new shards in each account; -1 when unlimited.", "account")
+	accountHealthyDesc  = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
+	accountDrainingDesc = desc("account_draining", "1 while an account is being drained.", "account")
+	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error).", "event")
+	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, max).", "state")
+	cacheReadDesc       = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
+	volumeUsedDesc      = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
+	volumeQuotaDesc     = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
+)
+
+func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{poolUpDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
+		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
+		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc} {
+		ch <- d
+	}
+}
+
+func (c *poolCollector) refresh() (*stack.Status, []volumeGauge) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.at) < poolStatusTTL {
+		return c.st, c.vols
+	}
+	c.at, c.st, c.vols = time.Now(), nil, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if st := c.s.store.current(); st != nil {
+		if full, err := st.Status(ctx); err == nil {
+			c.st = &full
+		}
+	}
+	if f, err := c.s.FS(); err == nil {
+		if vols, err := f.Volumes(ctx); err == nil {
+			for _, v := range vols {
+				c.vols = append(c.vols, volumeGauge{name: v.Name, profile: v.Profile, used: v.Used, quota: v.Quota})
+			}
+		}
+	}
+	return c.st, c.vols
+}
+
+func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
+	g := func(d *prometheus.Desc, v float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v, labels...)
+	}
+	cnt := func(d *prometheus.Desc, v uint64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(v), labels...)
+	}
+	st, vols := c.refresh()
+	if st == nil {
+		g(poolUpDesc, 0)
+		return
+	}
+	g(poolUpDesc, 1)
+	g(poolBlocksDesc, float64(st.Blocks))
+	g(poolLogicalDesc, float64(st.LogicalBytes))
+	g(poolDegradedDesc, float64(st.DegradedBlocks))
+	g(poolRepairDesc, float64(st.RepairQueueDepth))
+	if st.LastSnapshot != nil {
+		g(poolSnapshotDesc, float64(st.LastSnapshot.Unix()))
+	}
+	if r := st.LastLightScrub; r != nil {
+		g(poolScrubDesc, float64(r.Finished.Unix()), "light")
+	}
+	if r := st.LastDeepScrub; r != nil {
+		g(poolScrubDesc, float64(r.Finished.Unix()), "deep")
+	}
+	k := st.Counters
+	for ev, v := range map[string]uint64{
+		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "corrupt_shard": k.CorruptShards,
+		"shard_rebuilt": k.ShardsRebuilt, "shard_moved": k.ShardsMoved, "repair_dropped": k.RepairsDropped, "unrecoverable": k.Unrecoverable,
+	} {
+		cnt(poolCountersDesc, v, ev)
+	}
+	for _, b := range st.Backends {
+		g(accountStoredDesc, float64(b.Bytes), b.Name)
+		g(accountShardsDesc, float64(b.Shards), b.Name)
+		g(accountAvailDesc, float64(b.Available), b.Name)
+		g(accountHealthyDesc, boolf(b.Healthy), b.Name)
+		g(accountDrainingDesc, boolf(b.Draining), b.Name)
+	}
+	if cs := st.Cache; cs != nil {
+		for ev, v := range map[string]uint64{
+			"hit": cs.Hits, "miss": cs.Misses, "eviction": cs.Evictions, "corrupt_dropped": cs.CorruptDropped,
+			"flushed": cs.Flushed, "flush_error": cs.FlushErrors, "backpressure_wait": cs.BackpressureWaits,
+			"lost_dirty": cs.LostDirty, "admit_error": cs.AdmitErrors,
+		} {
+			cnt(cacheEventsDesc, v, ev)
+		}
+		g(cacheBytesDesc, float64(cs.UsedBytes), "used")
+		g(cacheBytesDesc, float64(cs.DirtyBytes), "dirty")
+		g(cacheBytesDesc, float64(c.s.cfg.CacheBytes), "max")
+		cnt(cacheReadDesc, cs.ReadBytes)
+	}
+	for _, v := range vols {
+		g(volumeUsedDesc, float64(v.used), v.name, v.profile)
+		g(volumeQuotaDesc, float64(v.quota), v.name, v.profile)
+	}
+}
+
+func boolf(b bool) float64 {
+	if b {
+		return 1
+	}
+	return 0
+}

@@ -522,6 +522,62 @@ code,
   font-weight: 500;
 }
 
+/* ---- Speed ----------------------------------------------------------------- */
+
+.speed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.speed-test {
+  gap: 10px;
+  align-items: center;
+}
+.sparkline {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.sparkline polyline {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.sparkline-down {
+  stroke: var(--accent);
+}
+.sparkline-up {
+  stroke: var(--ok);
+}
+.sparkline-base {
+  stroke: var(--border);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.speed-legend {
+  display: inline-flex;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+table.compact td {
+  padding: 6px 8px;
+}
+table.compact td:first-child {
+  padding-left: 0;
+}
+.speed-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  margin-right: 5px;
+  vertical-align: middle;
+  border-radius: 1px;
+}
+
 /* ---- Buttons --------------------------------------------------------------- */
 
 .btn {

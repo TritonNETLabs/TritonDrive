@@ -66,3 +66,44 @@ func (d *Directory) Grants(ctx context.Context, user string) ([]adapter.Grant, e
 
 // ErrInjected is a convenient error for GrantsErr.
 var ErrInjected = errors.New("adaptertest: injected failure")
+
+// Recorder is an adapter.Observer that keeps what it is told.
+type Recorder struct {
+	mu       sync.Mutex
+	requests []string
+	bytes    map[string]int64
+}
+
+// ShareRequest implements adapter.Observer.
+func (r *Recorder) ShareRequest(share, protocol, op, outcome string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.requests = append(r.requests, share+" "+protocol+" "+op+" "+outcome)
+}
+
+// ShareBytes implements adapter.Observer.
+func (r *Recorder) ShareBytes(share, protocol, direction string, n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bytes == nil {
+		r.bytes = map[string]int64{}
+	}
+	r.bytes[share+" "+protocol+" "+direction] += n
+}
+
+// Requests returns the requests reported, as "share protocol op outcome",
+// and forgets them.
+func (r *Recorder) Requests() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := r.requests
+	r.requests = nil
+	return out
+}
+
+// Bytes returns the bytes reported for "share protocol direction".
+func (r *Recorder) Bytes(key string) int64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.bytes[key]
+}

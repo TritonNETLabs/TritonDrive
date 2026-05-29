@@ -27,6 +27,7 @@ type memStore struct {
 	mu        sync.Mutex
 	data      map[blockstore.BlockID][]byte
 	puts      int
+	gets      int
 	profiles  map[string]int
 	putErr    error // returned by every Put while set
 	putsLeft  int   // with putErr: this many Puts succeed first
@@ -64,6 +65,7 @@ func (s *memStore) Put(ctx context.Context, id blockstore.BlockID, data []byte) 
 func (s *memStore) Get(ctx context.Context, id blockstore.BlockID, off, n int64) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gets++
 	d, ok := s.data[id]
 	if !ok {
 		return nil, fmt.Errorf("get %s: %w", id, blockstore.ErrNotFound)
@@ -119,6 +121,15 @@ func (s *memStore) putCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.puts
+}
+
+// takeGets returns the Gets since the last call.
+func (s *memStore) takeGets() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := s.gets
+	s.gets = 0
+	return n
 }
 
 func (s *memStore) failPuts(err error, after int) {

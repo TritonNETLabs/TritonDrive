@@ -57,6 +57,20 @@ func (c *Cache) readBlock(id blockstore.BlockID) ([]byte, error) {
 	return os.ReadFile(c.blockPath(id))
 }
 
+// readRange reads n bytes at off from id's file; a short file is an error.
+func (c *Cache) readRange(id blockstore.BlockID, off, n int64) ([]byte, error) {
+	f, err := os.Open(c.blockPath(id))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	out := make([]byte, n)
+	if _, err := f.ReadAt(out, off); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *Cache) removeBlock(id blockstore.BlockID) error {
 	err := os.Remove(c.blockPath(id))
 	if os.IsNotExist(err) {

@@ -19,6 +19,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
 	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
+	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
@@ -130,6 +131,7 @@ func (s *Server) Profiles(ctx context.Context) ([]Profile, error) {
 type switchStore struct {
 	mu sync.RWMutex
 	st *stack.Stack
+	m  *observability.Metrics // block traffic is measured here
 }
 
 func (w *switchStore) current() *stack.Stack {
@@ -148,12 +150,21 @@ func (w *switchStore) with(fn func(blockstore.BlockStore) error) error {
 }
 
 func (w *switchStore) Put(ctx context.Context, id blockstore.BlockID, data []byte) error {
-	return w.with(func(b blockstore.BlockStore) error { return b.Put(ctx, id, data) })
+	start := time.Now()
+	err := w.with(func(b blockstore.BlockStore) error { return b.Put(ctx, id, data) })
+	if w.m != nil {
+		w.m.ObservePool("put", int64(len(data)), time.Since(start), err)
+	}
+	return err
 }
 
 func (w *switchStore) Get(ctx context.Context, id blockstore.BlockID, off, n int64) ([]byte, error) {
+	start := time.Now()
 	var out []byte
 	err := w.with(func(b blockstore.BlockStore) (err error) { out, err = b.Get(ctx, id, off, n); return })
+	if w.m != nil {
+		w.m.ObservePool("get", int64(len(out)), time.Since(start), err)
+	}
 	return out, err
 }
 
@@ -187,7 +198,10 @@ func (s *Server) poolRecord(ctx context.Context) (r poolRecord, ok bool, err err
 }
 
 // inPool is the filter for the pool's member accounts.
-var inPool = systemstore.AccountFilter{InPool: true}
+var (
+	inPool      = systemstore.AccountFilter{InPool: true}
+	allAccounts = systemstore.AccountFilter{}
+)
 
 func (s *Server) stackConfig(ctx context.Context, name string, members []accountRow) (stack.Config, error) {
 	cfg := stack.Config{
@@ -199,6 +213,10 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 		DefaultProfile:  defaultProfile,
 		Retry:           s.cfg.Retry,
 		KeepSnapshots:   3,
+		WrapBackend: func(bc backend.Config, b backend.Backend) backend.Backend {
+			return s.metrics.Backend(b, bc.Provider)
+		},
+		WrapPlacements: s.metrics.Placements,
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
@@ -250,6 +268,7 @@ func (s *Server) openFS(ctx context.Context) error {
 	f, err := vfs.Open(ctx, vfs.Options{
 		MetaPath:    s.location("metadata"),
 		MetaDriver:  s.cfg.Database,
+		WrapMeta:    s.metrics.Namespace,
 		Blocks:      &s.store,
 		Keys:        s.cfg.Keys,
 		Crypto:      s.cfg.Crypto,

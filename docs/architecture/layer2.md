@@ -22,7 +22,7 @@ first sketch.
 | L2-R3 | **Never reuse a nonce, even under copy-on-write.** Every block write uses a fresh key derived from the DEK and a random 256-bit salt; frame nonces are derived from the frame index and never stored. |
 | L2-R4 | **Detect every tampering a provider can do**: modified, truncated, extended, reordered or swapped frames; blocks moved between positions or files; and rollback to an older version of a block. |
 | L2-R5 | **Write** files streaming or in one call, into Layer 1, honouring the durability profile in the context and a hook that runs before every block is stored (Layer 3's pin, ADR-0009). |
-| L2-R6 | **Read** any byte range, fetching only the frames that cover it; on an authentication failure, re-read the whole block — which Layer 1 verifies and heals — before giving up (ADR-0007). |
+| L2-R6 | **Read** any byte range, fetching only the frames that cover it; on an authentication failure, re-read the whole block — which Layer 1 verifies and heals — before giving up (ADR-0007). A reader that moves forward fetches ahead (`ReadAhead`, ADR-0018): a window of frames doubling up to the rest of the block, so a file read sequentially in small pieces costs about one request per block. |
 | L2-R7 | **Copy-on-write updates**: overwrite a range, extend, or truncate a file by rewriting only the blocks affected, reporting the blocks added and no longer referenced so Layer 3 can manage their lifetime. |
 | L2-R8 | **Sparse files**: all-zero blocks are not stored; they read as zeros. |
 | L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEK rotation by re-wrapping DEKs without touching data; a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
@@ -126,6 +126,7 @@ mock providers.
 | Any modified byte of a frame is detected | `TestTamperedFrameDetected` |
 | Frames bound to index, key id and block key | `TestFrameBinding` |
 | Corrupt range read falls back to a verified whole-block read | `TestRangeReadFallsBackToVerifiedBlock` |
+| Read-ahead: one request per block for sequential reads of any size, only the frames read for random access, a seek restarts it, out-of-order concurrent reads, failures leave nothing behind, tampered frames fall back | `TestReadAheadSequential`, `TestReadAheadRandomAccessFetchesOnlyWhatIsRead`, `TestReadAheadConcurrentReadsOutOfOrder`, `TestReadAheadErrorsAndEnds` |
 | Corruption that survives the fallback is `ErrAuth` | `TestCorruptBlockFailsAuthentication` |
 | Blocks swapped within a file's metadata | `TestSwappedBlocksDetected` |
 | A block from another file | `TestForeignBlockDetected` |

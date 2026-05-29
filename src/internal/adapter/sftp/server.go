@@ -25,6 +25,9 @@ type Server struct {
 	HostKey ssh.Signer
 	// Logf, if set, receives connection-level events.
 	Logf func(format string, args ...any)
+	// Observe, if set, is told about each operation on a share and the
+	// bytes read and written.
+	Observe adapter.Observer
 	// HandshakeTimeout bounds the SSH handshake and sign-in. Default 30s.
 	HandshakeTimeout time.Duration
 
@@ -174,7 +177,7 @@ func (s *Server) serveConn(ctx context.Context, nc net.Conn, cfg *ssh.ServerConf
 				req.Reply(ok, nil)
 				if ok {
 					started = true
-					h := &handler{ctx: ctx, dir: s.Dir, user: sc.User()}
+					h := &handler{ctx: ctx, dir: s.Dir, user: sc.User(), obs: s.Observe}
 					rs := sftp.NewRequestServer(ch, h.handlers())
 					rs.Serve()
 					rs.Close()

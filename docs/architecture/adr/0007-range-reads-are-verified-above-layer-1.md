@@ -1,6 +1,7 @@
 # ADR-0007: Range reads are verified above Layer 1
 
-**Status:** Accepted — 2026-11-26
+**Status:** Accepted — 2026-11-26. Amended by ADR-0018: the cache now serves
+range hits unverified too, so Layer 2's check covers cached reads as well.
 
 ## Context
 

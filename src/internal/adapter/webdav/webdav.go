@@ -22,6 +22,9 @@ type Handler struct {
 	Prefix string
 	// Log, if set, is told about failed requests.
 	Log func(r *http.Request, err error)
+	// Observe, if set, is told about each request on a share and the bytes
+	// it moved.
+	Observe adapter.Observer
 
 	mu    sync.Mutex
 	locks map[string]xwebdav.LockSystem
@@ -72,8 +75,28 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !g.Writable && writeMethods[r.Method] {
+		if h.Observe != nil {
+			h.Observe.ShareRequest(share, "webdav", strings.ToLower(r.Method), adapter.OutcomeDenied)
+		}
 		http.Error(w, "share is read-only", http.StatusForbidden)
 		return
+	}
+	if h.Observe != nil {
+		cw := &counting{ResponseWriter: w, code: http.StatusOK}
+		in := &countingBody{ReadCloser: r.Body}
+		r.Body, w = in, cw
+		defer func() {
+			out := outcomeOfStatus(cw.code)
+			h.Observe.ShareRequest(share, "webdav", strings.ToLower(r.Method), out)
+			// Bytes are file content: uploads and successful downloads, not
+			// PROPFIND listings or error pages.
+			if n := in.n.Take(); n > 0 && r.Method == http.MethodPut {
+				h.Observe.ShareBytes(share, "webdav", "in", n)
+			}
+			if n := cw.n.Take(); n > 0 && r.Method == http.MethodGet && out == adapter.OutcomeOK {
+				h.Observe.ShareBytes(share, "webdav", "out", n)
+			}
+		}()
 	}
 	dav := &xwebdav.Handler{
 		Prefix:     h.Prefix + "/" + share,
@@ -86,6 +109,55 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	dav.ServeHTTP(w, r)
+}
+
+// counting records a response's status and counts its body.
+type counting struct {
+	http.ResponseWriter
+	code    int
+	written bool
+	n       adapter.ByteCounter
+}
+
+func (c *counting) WriteHeader(code int) {
+	if !c.written {
+		c.code, c.written = code, true
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *counting) Write(p []byte) (int, error) {
+	c.written = true
+	n, err := c.ResponseWriter.Write(p)
+	c.n.Add(n)
+	return n, err
+}
+
+// Unwrap lets http.ResponseController reach the original writer.
+func (c *counting) Unwrap() http.ResponseWriter { return c.ResponseWriter }
+
+// countingBody counts a request body as it is read.
+type countingBody struct {
+	io.ReadCloser
+	n adapter.ByteCounter
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n.Add(n)
+	return n, err
+}
+
+func outcomeOfStatus(code int) string {
+	switch {
+	case code < 400:
+		return adapter.OutcomeOK
+	case code == http.StatusUnauthorized, code == http.StatusForbidden:
+		return adapter.OutcomeDenied
+	case code == http.StatusNotFound:
+		return adapter.OutcomeNotFound
+	}
+	return adapter.OutcomeError
 }
 
 // FileSystem is webdav.FileSystem over one share's folder.

@@ -12,9 +12,13 @@
 // while quietly discarding the entire threat model the system exists for.
 //
 // Because blocks are immutable and content-addressed, there is no invalidation
-// logic, no coherence protocol and no staleness. Every hit is verified against
-// the block id, which detects local bit rot; a corrupt copy is dropped and
-// fetched again from below.
+// logic, no coherence protocol and no staleness. A hit for a whole block is
+// verified against the block id, which detects local bit rot; a corrupt copy
+// is dropped and fetched again from below. A hit for part of a block reads
+// only that part and is not verified, like every range read (ADR-0007, ADR-0018):
+// Layer 2 authenticates each frame and asks for the whole block when one
+// fails, so a damaged copy is still caught by the read that meets it, and
+// replaced.
 //
 // A miss always fetches the whole block, even for a range request: the cache
 // holds whole blocks, and fetching the whole block is what lets it verify one.

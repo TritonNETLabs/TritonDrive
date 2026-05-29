@@ -28,6 +28,7 @@ type env struct {
 	dir *adaptertest.Directory
 	vol *vfs.Volume
 	log []string
+	obs *adaptertest.Recorder
 }
 
 // newEnv serves two shares of one volume: "docs" (read-write for alice,
@@ -45,8 +46,8 @@ func newEnv(t *testing.T) *env {
 	d.Grant("alice", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs", Writable: true})
 	d.Grant("alice", adapter.Grant{Share: "pub", Volume: vol, Root: "/public", Writable: true})
 	d.Grant("bob", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs"})
-	e := &env{t: t, dir: d, vol: vol}
-	h := &Handler{Dir: d, Prefix: "/dav", Log: func(r *http.Request, err error) { e.log = append(e.log, err.Error()) }}
+	e := &env{t: t, dir: d, vol: vol, obs: &adaptertest.Recorder{}}
+	h := &Handler{Dir: d, Prefix: "/dav", Observe: e.obs, Log: func(r *http.Request, err error) { e.log = append(e.log, err.Error()) }}
 	mux := http.NewServeMux()
 	mux.Handle("/dav/", h)
 	mux.Handle("/elsewhere", h) // mounted where its prefix does not match
@@ -278,4 +279,25 @@ func TestFileSystemDirect(t *testing.T) {
 		t.Fatalf("file Readdir: %v", err)
 	}
 	fh.Close()
+}
+
+func TestShareMetrics(t *testing.T) {
+	e := newEnv(t)
+	content := bytes.Repeat([]byte("0123456789"), 100)
+	e.expect(e.do("alice", "PUT", "/dav/docs/a.bin", content), http.StatusCreated)
+	e.expect(e.do("bob", "GET", "/dav/docs/a.bin", nil), http.StatusOK)
+	e.expect(e.do("bob", "PUT", "/dav/docs/b.bin", content), http.StatusForbidden)
+	e.expect(e.do("bob", "GET", "/dav/docs/missing.txt", nil), http.StatusNotFound)
+	// Requests that find no share are not reported: share labels stay the
+	// shares that exist.
+	e.expect(e.do("carol", "GET", "/dav/docs/a.bin", nil), http.StatusUnauthorized)
+	e.expect(e.do("alice", "GET", "/dav/nowhere/a.bin", nil), http.StatusNotFound)
+
+	got := strings.Join(e.obs.Requests(), ", ")
+	if want := "docs webdav put ok, docs webdav get ok, docs webdav put denied, docs webdav get not_found"; got != want {
+		t.Fatalf("requests = %s\nwant %s", got, want)
+	}
+	if in, out := e.obs.Bytes("docs webdav in"), e.obs.Bytes("docs webdav out"); in != 1000 || out != 1000 {
+		t.Fatalf("bytes in %d, out %d", in, out)
+	}
 }
