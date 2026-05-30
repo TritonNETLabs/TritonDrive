@@ -151,6 +151,9 @@ Tooling notes:
 12. **Secrets are sealed before they are stored** (ADR-0012). Never log or
     return provider credentials; account details show only non-secret
     fields. Mutating API requests require the `X-TritonDrive: 1` header.
+13. **File content is never compressed** (ADR-0019). Providers see object
+    sizes; compressed sizes would reveal the plaintext's compressibility.
+    Frames and blocks keep fixed sizes. Revisit only through a new ADR.
 
 ## Where knowledge lives
 

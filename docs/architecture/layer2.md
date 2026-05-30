@@ -106,6 +106,10 @@ Cloud KMS drivers (GCP, AWS, Vault) — each a package registering a URI scheme;
 hardware-backed key storage; metadata (filename) encryption inside Layer 3's
 own database, which is Layer 3's design.
 
+**Compression is not done, by decision** (ADR-0019): compressed sizes would
+tell every provider how compressible each block's plaintext is, and variable
+frames would end offset arithmetic. Frames and blocks keep their fixed sizes.
+
 ## Test scenarios
 
 Every scenario below has at least one test. Unit tests run Layer 2 against an
