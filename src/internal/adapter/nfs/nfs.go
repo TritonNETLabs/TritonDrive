@@ -1,0 +1,626 @@
+// Package nfs serves shares over NFSv3 (ADR-0020), with a fork of go-nfs
+// (package nfsv3) talking straight to the VFS: no FUSE mount, no kernel
+// server, no privileges.
+//
+// NFSv3 has no user sign-in -- a client says which user it acts for and the
+// server cannot check -- so access is by client address: a share lists the
+// networks that may use it, read-only or read-write (adapter.HostDirectory).
+// The address is checked at MOUNT and again on every request, so taking a
+// network off a share stops its clients at once. Traffic is not encrypted:
+// NFS belongs on a trusted network or a VPN.
+//
+// File handles name a share and an inode id. Ids are never reused and
+// survive renames and restarts; a handle is honoured only while the inode is
+// still inside the share's folder and the client may still use the share.
+//
+// Files stay open between requests (Config.IdleClose). READs share a
+// handle, so they read ahead across requests; unstable WRITEs gather in the
+// handle's block buffers until the client's COMMIT, so a file written in
+// 1 MiB pieces is encrypted and stored once per 4 MiB block, not four
+// times. The write verifier changes when the server restarts, so a client
+// resends writes it had not committed.
+package nfs
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	billy "github.com/go-git/go-billy/v5"
+
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// Config configures an NFS server.
+type Config struct {
+	// Directory says which shares a client address may use. Required.
+	Directory adapter.HostDirectory
+	// Observe, if set, is told about share traffic.
+	Observe adapter.Observer
+	// Logger receives operational messages. Default slog.Default().
+	Logger *slog.Logger
+	// IdleClose is how long a file stays open after its last request;
+	// default 10 seconds. Writes not committed by then are committed.
+	IdleClose time.Duration
+}
+
+// Server is an NFS server. It is safe for concurrent use.
+type Server struct {
+	cfg    Config
+	h      *handler
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu        sync.Mutex
+	listeners map[net.Listener]bool
+	done      chan struct{}
+}
+
+var logOnce sync.Once
+
+// New returns a server; Serve starts it.
+func New(cfg Config) *Server {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	if cfg.IdleClose <= 0 {
+		cfg.IdleClose = 10 * time.Second
+	}
+	if cfg.Observe == nil {
+		cfg.Observe = adapter.NopObserver{}
+	}
+	logOnce.Do(func() { nfsv3.SetLogger(&logger{l: cfg.Logger}) })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &Server{cfg: cfg, ctx: ctx, cancel: cancel, listeners: map[net.Listener]bool{}, done: make(chan struct{})}
+	s.h = &handler{cfg: cfg, files: map[fileKey]*openFile{}, failed: map[fileKey]failure{}}
+	go s.reap()
+	return s
+}
+
+// Serve accepts NFS clients on l until Close. It serves NFS and its mount
+// protocol on the one port, so clients mount with port and mountport set
+// to it, over TCP.
+func (s *Server) Serve(l net.Listener) error {
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		l.Close()
+		return nil
+	}
+	s.listeners[l] = true
+	s.mu.Unlock()
+	srv := &nfsv3.Server{Handler: s.h, Context: s.ctx}
+	err := srv.Serve(l)
+	if s.ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+// Close stops serving, ends every connection, and commits the writes of
+// files still open.
+func (s *Server) Close() error {
+	s.mu.Lock()
+	s.cancel()
+	for l := range s.listeners {
+		l.Close()
+	}
+	s.mu.Unlock()
+	<-s.done
+	return s.h.closeAll(context.Background())
+}
+
+// reap closes files nobody has used for IdleClose.
+func (s *Server) reap() {
+	defer close(s.done)
+	t := time.NewTicker(s.cfg.IdleClose / 4)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+			s.h.closeIdle(s.ctx, time.Now().Add(-s.cfg.IdleClose))
+		}
+	}
+}
+
+// ---- Handles ---------------------------------------------------------------------
+
+const handleVersion = 1
+
+// A handle is a version, the share's id and the inode's id: 20 bytes. Its
+// length must be a multiple of four, because the NFS code reads opaque
+// fields without skipping XDR padding.
+func encodeHandle(share, inode int64) []byte {
+	b := make([]byte, 20)
+	binary.BigEndian.PutUint32(b, handleVersion)
+	binary.BigEndian.PutUint64(b[4:], uint64(share))
+	binary.BigEndian.PutUint64(b[12:], uint64(inode))
+	return b
+}
+
+func decodeHandle(b []byte) (share, inode int64, ok bool) {
+	if len(b) != 20 || binary.BigEndian.Uint32(b) != handleVersion {
+		return 0, 0, false
+	}
+	return int64(binary.BigEndian.Uint64(b[4:])), int64(binary.BigEndian.Uint64(b[12:])), true
+}
+
+// ---- The handler ------------------------------------------------------------------
+
+type handler struct {
+	cfg Config
+
+	mu     sync.Mutex
+	files  map[fileKey]*openFile
+	failed map[fileKey]failure // commits that failed after their client left
+}
+
+var (
+	_ nfsv3.Handler = (*handler)(nil)
+	_ nfsv3.FileIO  = (*handler)(nil)
+)
+
+// grant finds a share the client of ctx may use, by name or by id.
+func (h *handler) grant(ctx context.Context, name string, id int64) (adapter.Grant, error) {
+	addr, ok := nfsv3.ClientAddr(ctx)
+	if !ok {
+		return adapter.Grant{}, adapter.ErrDenied
+	}
+	grants, err := h.cfg.Directory.HostGrants(ctx, addr)
+	if err != nil {
+		return adapter.Grant{}, err
+	}
+	for _, g := range grants {
+		if (name != "" && g.Share == name) || (id != 0 && g.ID == id) {
+			return g, nil
+		}
+	}
+	return adapter.Grant{}, adapter.ErrDenied
+}
+
+// Mount implements nfsv3.Handler. Clients mount a share as host:/name.
+func (h *handler) Mount(ctx context.Context, c net.Conn, req nfsv3.MountRequest) (nfsv3.MountStatus, billy.Filesystem, []nfsv3.AuthFlavor) {
+	name := strings.Trim(string(req.Dirpath), "/")
+	if name == "" || strings.Contains(name, "/") {
+		return nfsv3.MountStatusErrNoEnt, nil, nil
+	}
+	g, err := h.grant(ctx, name, 0)
+	if err != nil {
+		if !errors.Is(err, adapter.ErrDenied) {
+			h.cfg.Logger.Warn("nfs: mount failed", "share", name, "err", err)
+			return nfsv3.MountStatusErrServerFault, nil, nil
+		}
+		addr, _ := nfsv3.ClientAddr(ctx)
+		h.cfg.Logger.Info("nfs: mount refused", "share", name, "client", addr)
+		return nfsv3.MountStatusErrAcces, nil, nil
+	}
+	h.cfg.Observe.ShareRequest(g.Share, "nfs", "mount", adapter.OutcomeOK)
+	return nfsv3.MountStatusOk, h.fs(ctx, g), []nfsv3.AuthFlavor{nfsv3.AuthFlavorUnix, nfsv3.AuthFlavorNull}
+}
+
+// FromHandle implements nfsv3.Handler. It checks the client may still use
+// the share and the inode is still inside it, on every request.
+func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, []string, error) {
+	share, inode, ok := decodeHandle(fh)
+	if !ok {
+		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusBadHandle}
+	}
+	g, err := h.grant(ctx, "", share)
+	if errors.Is(err, adapter.ErrDenied) {
+		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusAccess, WrappedErr: err}
+	}
+	if err != nil {
+		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusServerFault, WrappedErr: err}
+	}
+	p, err := g.Volume.PathOf(ctx, inode)
+	if err != nil {
+		return nil, nil, err // stale
+	}
+	root := path.Clean("/" + g.Root)
+	var rel string
+	switch {
+	case p == root:
+	case root == "/":
+		rel = p[1:]
+	case strings.HasPrefix(p, root+"/"):
+		rel = p[len(root)+1:]
+	default:
+		return nil, nil, fmt.Errorf("nfs: inode %d is outside share %s", inode, g.Share) // stale
+	}
+	var elems []string
+	if rel != "" {
+		elems = strings.Split(rel, "/")
+	}
+	return h.fs(ctx, g), elems, nil
+}
+
+// ToHandle implements nfsv3.Handler.
+func (h *handler) ToHandle(f billy.Filesystem, p []string) []byte {
+	sf := f.(*shareFS)
+	e, err := sf.stat(path.Join(p...))
+	if err != nil {
+		return encodeHandle(sf.g.ID, 0) // names nothing: stale when used
+	}
+	return encodeHandle(sf.g.ID, e.ID)
+}
+
+// InvalidateHandle implements nfsv3.Handler: handles name inodes, so there
+// is nothing to forget.
+func (h *handler) InvalidateHandle(billy.Filesystem, []byte) error { return nil }
+
+// HandleLimit implements nfsv3.Handler. Handles cost nothing to keep; it
+// bounds the entries of one READDIR reply, besides its size.
+func (h *handler) HandleLimit() int { return 1 << 16 }
+
+// Change implements nfsv3.Handler.
+func (h *handler) Change(f billy.Filesystem) billy.Change {
+	if sf := f.(*shareFS); sf.g.Writable {
+		return sf
+	}
+	return nil
+}
+
+// FSStat implements nfsv3.Handler: the volume's space.
+func (h *handler) FSStat(ctx context.Context, f billy.Filesystem, st *nfsv3.FSStat) error {
+	info, err := f.(*shareFS).g.Volume.Info(ctx)
+	if err != nil {
+		return err
+	}
+	free := info.Free
+	if free < 0 {
+		free = 1 << 50
+	}
+	st.TotalSize = uint64(info.Used + free)
+	st.FreeSize, st.AvailableSize = uint64(free), uint64(free)
+	st.TotalFiles, st.FreeFiles, st.AvailableFiles = 1<<40, 1<<40, 1<<40
+	return nil
+}
+
+func (h *handler) fs(ctx context.Context, g adapter.Grant) *shareFS {
+	cred, ok := nfsv3.Cred(ctx)
+	if !ok {
+		cred = nfsv3.UnixCred{UID: 65534, GID: 65534}
+	}
+	return &shareFS{h: h, ctx: ctx, g: g, cred: cred}
+}
+
+// ---- Open files ----------------------------------------------------------------------
+
+type fileKey struct{ share, inode int64 }
+
+// openFile is a file kept open between requests.
+type openFile struct {
+	mu       sync.Mutex
+	f        *vfs.File
+	writable bool
+	dirty    bool      // writes not yet committed
+	size     int64     // committed size and time when opened, to see
+	mod      time.Time // changes made elsewhere
+	used     time.Time
+	gone     bool // closed and out of the table: look again
+}
+
+// committed records that the handle's writes are stable, and the size and
+// time the file now has, so the next request does not take the commit for
+// a change made elsewhere. Called with of.mu held.
+func (of *openFile) committed() {
+	of.dirty = false
+	if fi, err := of.f.Stat(); err == nil {
+		of.size, of.mod = fi.Size(), fi.ModTime()
+	}
+}
+
+type failure struct {
+	err error
+	at  time.Time
+}
+
+// open returns the open file for e, opening it -- or reopening it, if it
+// changed elsewhere or is needed for writing -- with its lock held.
+func (h *handler) open(sf *shareFS, rel string, e vfs.Entry, write bool) (*openFile, error) {
+	key := fileKey{sf.g.ID, e.ID}
+	for {
+		h.mu.Lock()
+		of := h.files[key]
+		if of == nil {
+			of = &openFile{}
+			h.files[key] = of
+		}
+		h.mu.Unlock()
+		of.mu.Lock()
+		if of.gone {
+			of.mu.Unlock()
+			continue
+		}
+		if of.f != nil && !of.dirty && (of.size != e.Size || !of.mod.Equal(e.ModTime) || (write && !of.writable)) {
+			of.f.Close()
+			of.f = nil
+		}
+		if of.f == nil {
+			flag := os.O_RDONLY
+			if write {
+				flag = os.O_RDWR
+			}
+			f, err := sf.g.Volume.OpenFile(sf.ctx, sf.g.Path(rel), flag, 0)
+			if err != nil {
+				of.gone = true
+				h.forget(key, of)
+				of.mu.Unlock()
+				return nil, err
+			}
+			of.f, of.writable, of.size, of.mod = f, write, e.Size, e.ModTime
+		}
+		of.used = time.Now()
+		return of, nil
+	}
+}
+
+// forget takes of out of the table, if it is still there.
+func (h *handler) forget(key fileKey, of *openFile) {
+	h.mu.Lock()
+	if h.files[key] == of {
+		delete(h.files, key)
+	}
+	h.mu.Unlock()
+}
+
+// lookup returns the open file for key, locked, or nil.
+func (h *handler) lookup(key fileKey) *openFile {
+	h.mu.Lock()
+	of := h.files[key]
+	h.mu.Unlock()
+	if of == nil {
+		return nil
+	}
+	of.mu.Lock()
+	if of.gone || of.f == nil {
+		of.mu.Unlock()
+		return nil
+	}
+	return of
+}
+
+// release closes the open file for key -- committing its writes, or with
+// abort discarding them -- before something else changes the file.
+func (h *handler) release(ctx context.Context, key fileKey, abort bool) error {
+	of := h.lookup(key)
+	if of == nil {
+		return nil
+	}
+	defer of.mu.Unlock()
+	var err error
+	if abort {
+		of.f.Abort()
+	} else {
+		err = of.f.CloseContext(ctx)
+	}
+	of.f, of.gone = nil, true
+	h.forget(key, of)
+	return err
+}
+
+// closeIdle closes files unused since before, committing their writes. A
+// failed commit is kept for the client's next COMMIT to report.
+func (h *handler) closeIdle(ctx context.Context, before time.Time) {
+	h.mu.Lock()
+	var idle []fileKey
+	for k, of := range h.files {
+		if of.mu.TryLock() {
+			if of.used.Before(before) {
+				idle = append(idle, k)
+			}
+			of.mu.Unlock()
+		}
+	}
+	for k, f := range h.failed {
+		if f.at.Before(before.Add(-10 * time.Minute)) {
+			delete(h.failed, k)
+		}
+	}
+	h.mu.Unlock()
+	for _, k := range idle {
+		of := h.lookup(k)
+		if of == nil {
+			continue
+		}
+		if of.used.Before(before) {
+			if err := of.f.CloseContext(ctx); err != nil {
+				h.cfg.Logger.Warn("nfs: committing an idle file failed; its client's next commit will report it", "err", err)
+				h.mu.Lock()
+				h.failed[k] = failure{err: err, at: time.Now()}
+				h.mu.Unlock()
+			}
+			of.f, of.gone = nil, true
+			h.forget(k, of)
+		}
+		of.mu.Unlock()
+	}
+}
+
+// closeAll commits and closes every open file.
+func (h *handler) closeAll(ctx context.Context) error {
+	h.mu.Lock()
+	keys := make([]fileKey, 0, len(h.files))
+	for k := range h.files {
+		keys = append(keys, k)
+	}
+	h.mu.Unlock()
+	var errs []error
+	for _, k := range keys {
+		errs = append(errs, h.release(ctx, k, false))
+	}
+	return errors.Join(errs...)
+}
+
+// takeFailure returns and forgets a failed background commit of key.
+func (h *handler) takeFailure(key fileKey) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if f, ok := h.failed[key]; ok {
+		delete(h.failed, key)
+		return f.err
+	}
+	return nil
+}
+
+// ---- FileIO ----------------------------------------------------------------------------
+
+// ReadAt implements nfsv3.FileIO.
+func (h *handler) ReadAt(ctx context.Context, f billy.Filesystem, p []string, buf []byte, off int64) (int, error) {
+	sf := f.(*shareFS)
+	rel := path.Join(p...)
+	e, err := sf.stat(rel)
+	if err != nil {
+		return 0, err
+	}
+	of, err := h.open(sf, rel, e, false)
+	if err != nil {
+		return 0, fsErr(err)
+	}
+	n, err := of.f.ReadAtContext(ctx, buf, off)
+	of.mu.Unlock()
+	if n > 0 {
+		h.cfg.Observe.ShareBytes(sf.g.Share, "nfs", "out", int64(n))
+	}
+	h.cfg.Observe.ShareRequest(sf.g.Share, "nfs", "read", adapter.OutcomeOf(err))
+	return n, fsErr(err)
+}
+
+// WriteAt implements nfsv3.FileIO.
+func (h *handler) WriteAt(ctx context.Context, f billy.Filesystem, p []string, data []byte, off int64, stable bool) (int, bool, error) {
+	sf := f.(*shareFS)
+	rel := path.Join(p...)
+	n, committed, err := h.writeAt(ctx, sf, rel, data, off, stable)
+	if n > 0 {
+		h.cfg.Observe.ShareBytes(sf.g.Share, "nfs", "in", int64(n))
+	}
+	h.cfg.Observe.ShareRequest(sf.g.Share, "nfs", "write", adapter.OutcomeOf(err))
+	return n, committed, fsErr(err)
+}
+
+func (h *handler) writeAt(ctx context.Context, sf *shareFS, rel string, data []byte, off int64, stable bool) (int, bool, error) {
+	if !sf.g.Writable {
+		return 0, false, fs.ErrPermission
+	}
+	e, err := sf.stat(rel)
+	if err != nil {
+		return 0, false, err
+	}
+	if err := h.takeFailure(fileKey{sf.g.ID, e.ID}); err != nil {
+		return 0, false, err
+	}
+	of, err := h.open(sf, rel, e, true)
+	if err != nil {
+		return 0, false, err
+	}
+	defer of.mu.Unlock()
+	n, err := of.f.WriteAtContext(ctx, data, off)
+	if n > 0 {
+		of.dirty = true
+	}
+	if err != nil || !stable {
+		return n, false, err
+	}
+	if err := of.f.SyncContext(ctx); err != nil {
+		return n, false, err
+	}
+	of.committed()
+	return n, true, nil
+}
+
+// Commit implements nfsv3.FileIO.
+func (h *handler) Commit(ctx context.Context, f billy.Filesystem, p []string) error {
+	sf := f.(*shareFS)
+	err := h.commit(ctx, sf, path.Join(p...))
+	h.cfg.Observe.ShareRequest(sf.g.Share, "nfs", "commit", adapter.OutcomeOf(err))
+	return fsErr(err)
+}
+
+func (h *handler) commit(ctx context.Context, sf *shareFS, rel string) error {
+	e, err := sf.stat(rel)
+	if err != nil {
+		return err
+	}
+	key := fileKey{sf.g.ID, e.ID}
+	if err := h.takeFailure(key); err != nil {
+		return err
+	}
+	of := h.lookup(key)
+	if of == nil {
+		return nil
+	}
+	defer of.mu.Unlock()
+	if !of.dirty {
+		return nil
+	}
+	if err := of.f.SyncContext(ctx); err != nil {
+		return err
+	}
+	of.committed()
+	return nil
+}
+
+// fsErr turns VFS errors into the errno values the NFS code maps to
+// statuses.
+func fsErr(err error) error {
+	var errno syscall.Errno
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, vfs.ErrNotEmpty):
+		errno = syscall.ENOTEMPTY
+	case errors.Is(err, vfs.ErrNotDir):
+		errno = syscall.ENOTDIR
+	case errors.Is(err, vfs.ErrIsDir):
+		errno = syscall.EISDIR
+	case errors.Is(err, vfs.ErrNoSpace):
+		errno = syscall.ENOSPC
+	case errors.Is(err, fs.ErrInvalid):
+		errno = syscall.EINVAL
+	default:
+		return err
+	}
+	return fmt.Errorf("%w: %w", errno, err)
+}
+
+// ---- Logging -----------------------------------------------------------------------------
+
+// logger sends the NFS code's messages to slog at debug level: it reports
+// what clients get wrong as errors.
+type logger struct{ l *slog.Logger }
+
+func (g *logger) SetLevel(nfsv3.LogLevel)                   {}
+func (g *logger) GetLevel() nfsv3.LogLevel                  { return nfsv3.DebugLevel }
+func (g *logger) ParseLevel(string) (nfsv3.LogLevel, error) { return nfsv3.DebugLevel, nil }
+func (g *logger) log(args ...any)                           { g.l.Debug("nfs: " + fmt.Sprint(args...)) }
+func (g *logger) logf(format string, args ...any)           { g.l.Debug("nfs: " + fmt.Sprintf(format, args...)) }
+func (g *logger) Panic(args ...any)                         { g.log(args...) }
+func (g *logger) Fatal(args ...any)                         { g.log(args...) }
+func (g *logger) Error(args ...any)                         { g.log(args...) }
+func (g *logger) Warn(args ...any)                          { g.log(args...) }
+func (g *logger) Info(args ...any)                          { g.log(args...) }
+func (g *logger) Debug(args ...any)                         { g.log(args...) }
+func (g *logger) Trace(args ...any)                         {}
+func (g *logger) Print(args ...any)                         { g.log(args...) }
+func (g *logger) Panicf(format string, args ...any)         { g.logf(format, args...) }
+func (g *logger) Fatalf(format string, args ...any)         { g.logf(format, args...) }
+func (g *logger) Errorf(format string, args ...any)         { g.logf(format, args...) }
+func (g *logger) Warnf(format string, args ...any)          { g.logf(format, args...) }
+func (g *logger) Infof(format string, args ...any)          { g.logf(format, args...) }
+func (g *logger) Debugf(format string, args ...any)         { g.logf(format, args...) }
+func (g *logger) Tracef(string, ...any)                     {}
+func (g *logger) Printf(format string, args ...any)         { g.logf(format, args...) }

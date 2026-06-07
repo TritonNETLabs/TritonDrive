@@ -20,7 +20,7 @@ Compact form:
 │ L4   Web application (React) over the JSON API; the control  │
 │      plane (server): users, accounts, pool lifecycle, shares │
 ├──────────────────────────────────────────────────────────────┤
-│ L3b  Shares and API       WebDAV │ SFTP │ HTTP (SMB/NFS: FUSE)│
+│ L3b  Shares and API       SMB │ NFS │ WebDAV │ SFTP │ HTTP   │
 │ L3a  VFS core             volumes, files, CoW, quotas, refs  │
 ├──────────────────────────────────────────────────────────────┤
 │ L2   Crypto               framed AEAD, per-file DEK, KEK     │
@@ -116,9 +116,10 @@ Layer 3 ([layer3.md](layer3.md)) turns the pool into volumes of files:
 SQLite built in — ADR-0016) and owns block lifetime (pins,
 reference counts, released blocks with a grace period — ADR-0009,
 ADR-0013); `vfs` buffers writes per block and commits them copy-on-write
-through Layer 2; `adapter/webdav` and `adapter/sftp` serve folders of
-volumes as shares, asking the control plane who may see what on every
-request.
+through Layer 2; `adapter/webdav`, `adapter/sftp` and `adapter/nfs` serve
+folders of volumes as shares, and `adapter/smb` runs Samba over a FUSE mount
+of them (`adapter/fuse`, ADR-0020), all asking the control plane who may see
+what on every request.
 
 Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
 users, accounts (credentials sealed by Layer 2), shares and the pool's

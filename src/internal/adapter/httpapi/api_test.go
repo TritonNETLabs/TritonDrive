@@ -50,7 +50,7 @@ func newEnv(t *testing.T, tweak ...func(*server.Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	api := &API{S: s, Version: "test", SFTPPort: 2222, Log: cfg.Logger}
+	api := &API{S: s, Version: "test", SFTPPort: 2222, NFSPort: cfg.NFSPort, SMB: cfg.SMB, Log: cfg.Logger}
 	srv := httptest.NewServer(api.Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)

@@ -1,6 +1,7 @@
 # ADR-0011: File shares start with WebDAV and SFTP; SMB and NFS come later
 
-**Status:** Accepted — 2026-11-26
+**Status:** Accepted — 2026-11-26. Amended by ADR-0020: SMB came through
+Samba over a FUSE mount as planned; NFS is served by the daemon itself.
 
 ## Context
 

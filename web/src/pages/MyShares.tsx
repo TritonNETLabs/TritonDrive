@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { FolderOpen, KeyRound, Plug, Share2 } from "lucide-react";
+import { FolderOpen, KeyRound, Plug, Share2, Trash2 } from "lucide-react";
 import { api, type Share, type User } from "../api";
 import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, Loading, PageHeader, useAction, useLoad } from "../components";
-import { Connect, absolute } from "./Shares";
+import { Connect, absolute, uncPath } from "./Shares";
 
 /** MyShares is the home page of someone who is not an administrator: the
  * shares they can use, how to connect, and their share password. */
-export function MyShares({ user, sftpPort, ssoName }: { user: User; sftpPort: number; ssoName?: string }) {
+export function MyShares({ user, sftpPort, smb = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; ssoName?: string }) {
   const shares = useLoad(() => api.myShares());
   const [connecting, setConnecting] = useState<Share | null>(null);
   return (
@@ -14,6 +14,7 @@ export function MyShares({ user, sftpPort, ssoName }: { user: User; sftpPort: nu
       <PageHeader title="My shares" subtitle="Folders shared with you. Map one as a network drive, or connect with an SFTP client." />
       <div className="stack">
         {user.sso && <SharePassword user={user} ssoName={ssoName} />}
+        {smb && <SMBPassword user={user} />}
         <ErrorBanner error={shares.error} />
         {!shares.data && !shares.error && <Loading rows={2} />}
         {shares.data?.length === 0 && (
@@ -40,6 +41,12 @@ export function MyShares({ user, sftpPort, ssoName }: { user: User; sftpPort: nu
                     <div className="copy-label">WebDAV</div>
                     <CopyField value={absolute(s.webdav)} label="WebDAV address" />
                   </div>
+                  {s.smb && (
+                    <div>
+                      <div className="copy-label">SMB</div>
+                      <CopyField value={uncPath(s.smb)} label="SMB address" />
+                    </div>
+                  )}
                   <div className="spread">
                     <span className="faint small">
                       Sign in as <strong>{user.name}</strong>
@@ -56,6 +63,66 @@ export function MyShares({ user, sftpPort, ssoName }: { user: User; sftpPort: nu
       </div>
       {connecting && <Connect share={connecting} sftpPort={sftpPort} onClose={() => setConnecting(null)} />}
     </>
+  );
+}
+
+/** SMBPassword makes the password for SMB shares, which Windows and Mac
+ * network drives use. SMB cannot check other passwords, so it has one of
+ * its own: made here at random, and shown once. */
+export function SMBPassword({ user }: { user: User }) {
+  const [password, setPassword] = useState<string | null>(null);
+  const [has, setHas] = useState(user.smb_password ?? false);
+  const act = useAction();
+  const make = () =>
+    act.run(async () => {
+      const r = await api.smbPassword();
+      setPassword(r.password);
+      setHas(true);
+    });
+  const remove = () =>
+    act.run(async () => {
+      await api.clearSMBPassword();
+      setPassword(null);
+      setHas(false);
+    });
+  return (
+    <Card
+      title={
+        <span className="row" style={{ gap: 8 }}>
+          <KeyRound size={16} aria-hidden />
+          SMB password
+        </span>
+      }
+      subtitle={`Windows and Mac network drives (SMB) sign in with a password of their own. Use it with the user name ${user.name}.`}
+    >
+      <div className="card-body">
+        {password ? (
+          <>
+            <Alert tone="ok" title="Your new SMB password">
+              Copy it now: it won't be shown again. Any older SMB password has stopped working, and drives signed in with it are disconnected.
+            </Alert>
+            <CopyField value={password} label="SMB password" />
+          </>
+        ) : (
+          <p className="muted small" style={{ marginTop: 0 }}>
+            {has ? "You have an SMB password. Make a new one if you've lost it; the old one stops working." : "You don't have an SMB password yet."}
+          </p>
+        )}
+        <ErrorBanner error={act.error} />
+        <div className="row" style={{ gap: 8 }}>
+          {!password && (
+            <Button variant={has ? "secondary" : "primary"} icon={KeyRound} loading={act.busy} onClick={make}>
+              {has ? "Make a new SMB password" : "Make an SMB password"}
+            </Button>
+          )}
+          {has && (
+            <Button variant="ghost" icon={Trash2} onClick={remove}>
+              Remove it
+            </Button>
+          )}
+        </div>
+      </div>
+    </Card>
   );
 }
 

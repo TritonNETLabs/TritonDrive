@@ -22,26 +22,49 @@ type Access struct {
 	Writable bool   `json:"writable"`
 }
 
-// Share exposes a folder of a volume to users over WebDAV and SFTP.
+// NFSAccess lets NFS clients in a network use a share. NFS has no user
+// sign-in: the server trusts the client's address.
+type NFSAccess struct {
+	// Network is an address or a CIDR prefix, such as 192.168.1.0/24.
+	Network  string `json:"network"`
+	Writable bool   `json:"writable"`
+}
+
+// Share exposes a folder of a volume to users over WebDAV, SFTP and SMB,
+// and to networks over NFS.
 type Share struct {
-	Name    string    `json:"name"`
-	Volume  string    `json:"volume"`
-	Path    string    `json:"path"`
-	Access  []Access  `json:"access"`
-	Created time.Time `json:"created"`
+	Name       string      `json:"name"`
+	Volume     string      `json:"volume"`
+	Path       string      `json:"path"`
+	Access     []Access    `json:"access"`
+	NFSClients []NFSAccess `json:"nfs_clients"`
+	Created    time.Time   `json:"created"`
 	// WebDAV is the address to map as a network drive; SFTP the address
-	// for SFTP clients (user@ goes before the host). Empty when the
-	// public URL is unknown.
+	// for SFTP clients (user@ goes before the host); SMB and NFS are
+	// smb:// and nfs:// addresses. Each is empty when the node does not
+	// serve that protocol; WebDAV is relative when the public URL is
+	// unknown.
 	WebDAV string `json:"webdav"`
 	SFTP   string `json:"sftp,omitempty"`
+	SMB    string `json:"smb,omitempty"`
+	NFS    string `json:"nfs,omitempty"`
 }
 
 // ShareRequest creates or changes a share.
 type ShareRequest struct {
-	Name   string   `json:"name"`
-	Volume string   `json:"volume"`
-	Path   string   `json:"path"`
-	Access []Access `json:"access"`
+	Name       string      `json:"name"`
+	Volume     string      `json:"volume"`
+	Path       string      `json:"path"`
+	Access     []Access    `json:"access"`
+	NFSClients []NFSAccess `json:"nfs_clients"`
+}
+
+// host is the public URL's host name, or localhost.
+func (s *Server) host() string {
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Hostname() != "" {
+		return u.Hostname()
+	}
+	return "localhost"
 }
 
 func (s *Server) addresses(sh *Share) {
@@ -50,11 +73,13 @@ func (s *Server) addresses(sh *Share) {
 		sh.WebDAV = strings.TrimRight(s.cfg.PublicURL, "/") + sh.WebDAV
 	}
 	if s.cfg.SFTPPort > 0 {
-		host := "localhost"
-		if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Hostname() != "" {
-			host = u.Hostname()
-		}
-		sh.SFTP = fmt.Sprintf("sftp://%s:%d/%s", host, s.cfg.SFTPPort, sh.Name)
+		sh.SFTP = fmt.Sprintf("sftp://%s:%d/%s", s.host(), s.cfg.SFTPPort, sh.Name)
+	}
+	if s.cfg.SMB {
+		sh.SMB = fmt.Sprintf("smb://%s/%s", s.host(), sh.Name)
+	}
+	if s.cfg.NFSPort > 0 {
+		sh.NFS = fmt.Sprintf("nfs://%s:%d/%s", s.host(), s.cfg.NFSPort, sh.Name)
 	}
 }
 
@@ -64,9 +89,12 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 	err := s.view(ctx, func(tx systemstore.Tx) error {
 		all, err := tx.Shares()
 		for _, r := range all {
-			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}}
+			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
+			}
+			for _, n := range r.NFS {
+				sh.NFSClients = append(sh.NFSClients, NFSAccess(n))
 			}
 			s.addresses(&sh)
 			out = append(out, sh)
@@ -114,6 +142,11 @@ func (s *Server) prepare(ctx context.Context, req *ShareRequest) error {
 		}
 		seen[a.User] = true
 	}
+	nfs, err := cleanNFS(req.NFSClients)
+	if err != nil {
+		return err
+	}
+	req.NFSClients = nfs
 	vol, err := s.Volume(ctx, req.Volume)
 	if err != nil {
 		return err
@@ -128,7 +161,7 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		_, err := tx.CreateShare(systemstore.Share{Name: req.Name, Volume: req.Volume, Path: req.Path,
-			Created: s.now(), Access: toStoreAccess(req.Access)})
+			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients)})
 		return err
 	})
 	if errors.Is(err, systemstore.ErrExists) {
@@ -137,6 +170,7 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	if err != nil {
 		return Share{}, err
 	}
+	s.changes.notify()
 	return s.Share(ctx, req.Name)
 }
 
@@ -147,17 +181,22 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		return Share{}, err
 	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
-		return tx.UpdateShare(systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access)})
+		return tx.UpdateShare(systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients)})
 	})
 	if err != nil {
 		return Share{}, err
 	}
+	s.changes.notify()
 	return s.Share(ctx, name)
 }
 
 // DeleteShare removes a share. Its folder and files stay in the volume.
 func (s *Server) DeleteShare(ctx context.Context, name string) error {
-	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteShare(name) })
+	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteShare(name) }); err != nil {
+		return err
+	}
+	s.changes.notify()
+	return nil
 }
 
 func (s *Server) grants(ctx context.Context, user string) (out []systemstore.Grant, err error) {
@@ -185,7 +224,7 @@ func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, erro
 		if err != nil {
 			continue
 		}
-		out = append(out, adapter.Grant{Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable})
+		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable})
 	}
 	return out, nil
 }
@@ -200,7 +239,7 @@ func (s *Server) SharesFor(ctx context.Context, user string) ([]Share, error) {
 	}
 	out := []Share{}
 	for _, g := range list {
-		sh := Share{Name: g.Share, Created: g.Created, Access: []Access{{User: user, Writable: g.Writable}}}
+		sh := Share{Name: g.Share, Created: g.Created, Access: []Access{{User: user, Writable: g.Writable}}, NFSClients: []NFSAccess{}}
 		s.addresses(&sh)
 		out = append(out, sh)
 	}

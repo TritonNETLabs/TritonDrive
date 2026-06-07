@@ -1,0 +1,254 @@
+package nfs
+
+import (
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path"
+	"time"
+
+	billy "github.com/go-git/go-billy/v5"
+
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// shareFS is one share as the NFS code sees it during one request: paths
+// are relative to the share's folder, and the request's context and
+// credential ride along.
+type shareFS struct {
+	h    *handler
+	ctx  context.Context
+	g    adapter.Grant
+	cred nfsv3.UnixCred
+}
+
+var (
+	_ billy.Filesystem = (*shareFS)(nil)
+	_ billy.Change     = (*shareFS)(nil)
+	_ billy.Capable    = (*shareFS)(nil)
+	_ nfsv3.SameFS     = (*shareFS)(nil)
+)
+
+// stat describes rel. A file with writes not yet committed is described as
+// its open handle sees it, so the client sees its own unstable writes.
+func (s *shareFS) stat(rel string) (vfs.Entry, error) {
+	e, err := s.g.Volume.Stat(s.ctx, s.g.Path(rel))
+	if err != nil || e.IsDir {
+		return e, err
+	}
+	if of := s.h.lookup(fileKey{s.g.ID, e.ID}); of != nil {
+		if of.dirty {
+			if fi, err := of.f.Stat(); err == nil {
+				e.Size, e.ModTime = fi.Size(), fi.ModTime()
+			}
+		}
+		of.mu.Unlock()
+	}
+	return e, nil
+}
+
+func (s *shareFS) info(e vfs.Entry, name string) os.FileInfo {
+	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: 1, UID: s.cred.UID, GID: s.cred.GID, Fileid: uint64(e.ID)}}
+}
+
+func (s *shareFS) writable() error {
+	if !s.g.Writable {
+		return fs.ErrPermission
+	}
+	return nil
+}
+
+// release closes an open handle of the file at rel, if there is one, before
+// the file is changed some other way.
+func (s *shareFS) release(rel string, abort bool) error {
+	e, err := s.g.Volume.Stat(s.ctx, s.g.Path(rel))
+	if err != nil || e.IsDir {
+		return nil
+	}
+	return s.h.release(s.ctx, fileKey{s.g.ID, e.ID}, abort)
+}
+
+// SameFS implements nfsv3.SameFS: renames stay inside a share.
+func (s *shareFS) SameFS(other billy.Filesystem) bool {
+	o, ok := other.(*shareFS)
+	return ok && o.g.ID == s.g.ID
+}
+
+// SupportsLinks tells FSINFO there are no hard or symbolic links.
+func (s *shareFS) SupportsLinks() bool { return false }
+
+// Capabilities implements billy.Capable.
+func (s *shareFS) Capabilities() billy.Capability {
+	if s.g.Writable {
+		return billy.ReadCapability | billy.WriteCapability | billy.ReadAndWriteCapability | billy.SeekCapability | billy.TruncateCapability
+	}
+	return billy.ReadCapability | billy.SeekCapability
+}
+
+// Create implements billy.Basic.
+func (s *shareFS) Create(name string) (billy.File, error) {
+	return s.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0o644)
+}
+
+// Open implements billy.Basic.
+func (s *shareFS) Open(name string) (billy.File, error) { return s.OpenFile(name, os.O_RDONLY, 0) }
+
+// OpenFile implements billy.Basic.
+func (s *shareFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File, error) {
+	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
+		if err := s.writable(); err != nil {
+			return nil, err
+		}
+		if err := s.release(name, false); err != nil {
+			return nil, fsErr(err)
+		}
+	}
+	f, err := s.g.Volume.OpenFile(s.ctx, s.g.Path(name), flag, perm)
+	if err != nil {
+		return nil, fsErr(err)
+	}
+	return &file{f: f, ctx: s.ctx, name: path.Clean(name)}, nil
+}
+
+// Stat implements billy.Basic.
+func (s *shareFS) Stat(name string) (os.FileInfo, error) {
+	e, err := s.stat(name)
+	if err != nil {
+		return nil, fsErr(err)
+	}
+	return s.info(e, path.Base(path.Clean("/"+name))), nil
+}
+
+// Lstat implements billy.Symlink; there are no links.
+func (s *shareFS) Lstat(name string) (os.FileInfo, error) { return s.Stat(name) }
+
+// Rename implements billy.Basic. A file it replaces loses its writes not
+// yet committed.
+func (s *shareFS) Rename(from, to string) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if err := s.release(to, true); err != nil {
+		return fsErr(err)
+	}
+	return fsErr(s.g.Volume.Rename(s.ctx, s.g.Path(from), s.g.Path(to)))
+}
+
+// Remove implements billy.Basic.
+func (s *shareFS) Remove(name string) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if err := s.release(name, true); err != nil {
+		return fsErr(err)
+	}
+	return fsErr(s.g.Volume.Remove(s.ctx, s.g.Path(name)))
+}
+
+// Join implements billy.Basic.
+func (s *shareFS) Join(elem ...string) string { return path.Join(elem...) }
+
+// TempFile implements billy.TempFile; NFS never asks for one.
+func (s *shareFS) TempFile(string, string) (billy.File, error) { return nil, errors.ErrUnsupported }
+
+// ReadDir implements billy.Dir.
+func (s *shareFS) ReadDir(name string) ([]os.FileInfo, error) {
+	list, err := s.g.Volume.List(s.ctx, s.g.Path(name))
+	if err != nil {
+		return nil, fsErr(err)
+	}
+	out := make([]os.FileInfo, len(list))
+	for i, e := range list {
+		out[i] = s.info(e, e.Name)
+	}
+	return out, nil
+}
+
+// MkdirAll implements billy.Dir.
+func (s *shareFS) MkdirAll(name string, perm os.FileMode) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	return fsErr(s.g.Volume.MkdirAll(s.ctx, s.g.Path(name), perm))
+}
+
+// Symlink implements billy.Symlink; there are no links.
+func (s *shareFS) Symlink(string, string) error {
+	return &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusNotSupp, WrappedErr: errors.ErrUnsupported}
+}
+
+// Readlink implements billy.Symlink; there are no links.
+func (s *shareFS) Readlink(string) (string, error) {
+	return "", &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusInval, WrappedErr: errors.ErrUnsupported}
+}
+
+// Chroot implements billy.Chroot; NFS never asks for it.
+func (s *shareFS) Chroot(string) (billy.Filesystem, error) { return nil, errors.ErrUnsupported }
+
+// Root implements billy.Chroot.
+func (s *shareFS) Root() string { return "/" }
+
+// Chmod implements billy.Change. Writes not yet committed are committed
+// first, so they cannot undo the change.
+func (s *shareFS) Chmod(name string, mode os.FileMode) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if err := s.release(name, false); err != nil {
+		return fsErr(err)
+	}
+	return fsErr(s.g.Volume.Chmod(s.ctx, s.g.Path(name), mode))
+}
+
+// Lchown implements billy.Change. Files have no owners: an NFS client's
+// chown -- cp -p sends one -- succeeds and changes nothing.
+func (s *shareFS) Lchown(string, int, int) error { return s.writable() }
+
+// Chown implements billy.Change, as Lchown.
+func (s *shareFS) Chown(string, int, int) error { return s.writable() }
+
+// Chtimes implements billy.Change; only the modification time is kept.
+func (s *shareFS) Chtimes(name string, _ time.Time, mtime time.Time) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if err := s.release(name, false); err != nil {
+		return fsErr(err)
+	}
+	return fsErr(s.g.Volume.Chtimes(s.ctx, s.g.Path(name), mtime))
+}
+
+// fileInfo is a vfs.Entry with the attributes NFS wants besides.
+type fileInfo struct {
+	e    vfs.Entry
+	name string
+	sys  *nfsv3.FileInfo
+}
+
+func (i fileInfo) Name() string       { return i.name }
+func (i fileInfo) Size() int64        { return i.e.Size }
+func (i fileInfo) Mode() fs.FileMode  { return i.e.Mode }
+func (i fileInfo) ModTime() time.Time { return i.e.ModTime }
+func (i fileInfo) IsDir() bool        { return i.e.IsDir }
+func (i fileInfo) Sys() any           { return i.sys }
+
+// file is a billy.File over a VFS handle, for the requests that open files
+// themselves: CREATE and SETATTR's truncate.
+type file struct {
+	f    *vfs.File
+	ctx  context.Context
+	name string
+}
+
+func (f *file) Name() string                              { return f.name }
+func (f *file) Write(p []byte) (int, error)               { n, err := f.f.Write(p); return n, fsErr(err) }
+func (f *file) Read(p []byte) (int, error)                { return f.f.Read(p) }
+func (f *file) ReadAt(p []byte, off int64) (int, error)   { return f.f.ReadAtContext(f.ctx, p, off) }
+func (f *file) Seek(off int64, whence int) (int64, error) { return f.f.Seek(off, whence) }
+func (f *file) Close() error                              { return fsErr(f.f.CloseContext(f.ctx)) }
+func (f *file) Lock() error                               { return nil }
+func (f *file) Unlock() error                             { return nil }
+func (f *file) Truncate(size int64) error                 { return fsErr(f.f.Truncate(size)) }

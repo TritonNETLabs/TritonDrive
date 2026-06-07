@@ -8,6 +8,7 @@ import { Pool } from "./Pool";
 import { Volumes } from "./Volumes";
 import { Files, fileIcon } from "./Files";
 import { Shares } from "./Shares";
+import { MyShares } from "./MyShares";
 import { Settings } from "./Settings";
 import { Dashboard } from "./Dashboard";
 
@@ -466,7 +467,9 @@ describe("Shares", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       name: "films", volume: "media", path: "/films",
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
+      nfs_clients: [],
     });
+    expect(screen.queryByText("NFS clients")).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
     const connect = screen.getByRole("dialog", { name: "Connect to films" });
     expect(within(connect).getByText(`${window.location.origin}/dav/films/`)).toBeInTheDocument();
@@ -484,13 +487,13 @@ describe("Shares", () => {
     });
     render(<Shares sftpPort={0} />);
     await screen.findByRole("article", { name: "films" });
-    expect(screen.getByText("WebDAV only")).toBeInTheDocument();
+    expect(screen.getAllByText("WebDAV")).toHaveLength(2); // the address's label, and the only protocol
     const user = userEvent.setup();
     await pick(user, "Actions for films", "Edit share");
     expect(screen.queryByLabelText(/Share name/)).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Access for alice"), "none");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [] }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [] }));
     await pick(user, "Actions for films", "Delete share");
     await user.click(screen.getByRole("button", { name: "Delete share" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
@@ -527,6 +530,61 @@ describe("Shares", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("last administrator");
   });
 
+  it("lets NFS networks in and shows SMB and NFS addresses", async () => {
+    const share = {
+      name: "films", volume: "media", path: "/films", access: [], created: "", webdav: "/dav/films/",
+      smb: "smb://nas.example.com/films", nfs: "nfs://nas.example.com:2049/films", nfs_clients: [{ network: "192.168.1.0/24", writable: false }],
+    };
+    const calls = fakeServer({
+      "GET /api/shares": [share],
+      "GET /api/users": [],
+      "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
+      "PUT /api/shares/films": (b: unknown) => ({ ...share, ...(b as object) }),
+    });
+    render(<Shares sftpPort={0} nfsPort={2049} smb />);
+    const card = await screen.findByRole("article", { name: "films" });
+    expect(within(card).getByText("WebDAV · SMB · NFS")).toBeInTheDocument();
+    expect(within(card).getByText(/192\.168\.1\.0\/24 · read only/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "How to connect" }));
+    const connect = screen.getByRole("dialog", { name: "Connect to films" });
+    expect(within(connect).getAllByText("\\\\nas.example.com\\films").length).toBeGreaterThan(0);
+    expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas.example.com:/films /mnt/films")).toBeInTheDocument();
+    await user.click(within(connect).getByRole("button", { name: "Close" }));
+
+    await pick(user, "Actions for films", "Edit share");
+    const dialog = screen.getByRole("dialog", { name: "Edit share films" });
+    await user.selectOptions(within(dialog).getByLabelText("NFS access for 192.168.1.0/24"), "rw");
+    await user.type(within(dialog).getByLabelText("Network"), "10.0.0.7");
+    await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
+        volume: "media", path: "/films", access: [],
+        nfs_clients: [{ network: "192.168.1.0/24", writable: true }, { network: "10.0.0.7", writable: false }],
+      }),
+    );
+  });
+
+  it("makes and removes SMB passwords for users", async () => {
+    const calls = fakeServer({
+      "GET /api/shares": [],
+      "GET /api/users": [{ name: "bob", admin: false, created: "", sso: false, share_password: true, smb_password: true }, { name: "cat", admin: false, created: "", sso: false, share_password: true }],
+      "GET /api/volumes": [],
+      "POST /api/users/cat/smb-password": { password: "abcde-fghij-kmnpq-rstuv" },
+      "DELETE /api/users/bob/smb-password": undefined,
+    });
+    render(<Shares sftpPort={0} smb />);
+    expect(await screen.findAllByTitle("Has an SMB password")).toHaveLength(1);
+    const user = userEvent.setup();
+    await pick(user, "Actions for cat", "Make an SMB password");
+    const shown = await screen.findByRole("dialog", { name: "SMB password for cat" });
+    expect(within(shown).getByText("abcde-fghij-kmnpq-rstuv")).toBeInTheDocument();
+    await user.click(within(shown).getByRole("button", { name: "Done" }));
+    await pick(user, "Actions for bob", "Remove SMB password");
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.path === "/api/users/bob/smb-password")).toBe(true));
+  });
+
   it("leaves roles to the identity provider", async () => {
     const calls = fakeServer({
       "GET /api/shares": [],
@@ -554,6 +612,34 @@ describe("Shares", () => {
     await user.type(screen.getByLabelText(/Password/), "password1");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "printer", password: "password1", admin: false }));
+  });
+});
+
+describe("My shares", () => {
+  it("makes an SMB password, shown once, and shows SMB addresses", async () => {
+    const calls = fakeServer({
+      "GET /api/me/shares": [{ name: "films", volume: "", path: "", access: [{ user: "bob", writable: true }], created: "", webdav: "/dav/films/", smb: "smb://nas/films" }],
+      "POST /api/me/smb-password": { password: "abcde-fghij-kmnpq-rstuv" },
+      "DELETE /api/me/smb-password": undefined,
+    });
+    const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
+    render(<MyShares user={bob} sftpPort={0} smb />);
+    const card = await screen.findByRole("article", { name: "films" });
+    expect(within(card).getByText("\\\\nas\\films")).toBeInTheDocument();
+    expect(screen.getByText("You don't have an SMB password yet.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Make an SMB password" }));
+    expect(await screen.findByText("abcde-fghij-kmnpq-rstuv")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove it" }));
+    expect(await screen.findByText("You don't have an SMB password yet.")).toBeInTheDocument();
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /api/me/smb-password");
+  });
+
+  it("hides SMB when it is off", async () => {
+    fakeServer({ "GET /api/me/shares": [] });
+    render(<MyShares user={localAdmin} sftpPort={0} />);
+    expect(await screen.findByText("Nothing is shared with you yet")).toBeInTheDocument();
+    expect(screen.queryByText("SMB password")).not.toBeInTheDocument();
   });
 });
 

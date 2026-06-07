@@ -14,9 +14,10 @@ its REST API, and the React web application served from it.
 | L4-R5 | **Users and shares.** Create users; create shares (volume + folder) with per-user read-write or read-only access over WebDAV and SFTP; show the addresses and how to connect. |
 | L4-R6 | **File browser.** List, upload, download, create folders, rename and delete files in a volume from the browser. |
 | L4-R7 | **Recovery.** Download the recovery key (local KEK) after re-entering the password; the pool's metadata snapshots include the control-plane database, sealed. |
-| L4-R8 | **One container.** The daemon serves the API, the web application, WebDAV and SFTP; state lives in one data directory volume. |
+| L4-R8 | **One container.** The daemon serves the API, the web application, WebDAV, SFTP and NFS; state lives in one data directory volume. SMB runs Samba beside it in the same container, in the `runtime-smb` image (ADR-0020). |
 | L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; the recovery key needs a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
 | L4-R10 | **Speed and monitoring** (ADR-0017). Show each account's download and upload speed, response time, failures and throttling from recent traffic, with a speed test on demand; show the pool's read and write speed and cache hit rate; export these and the pool's state to Prometheus behind a token; serve Go's profiler on a separate, opt-in address. |
+| L4-R11 | **SMB and NFS** (ADR-0020). Shares list NFS client networks (read-only or read-write; never every address); SMB passwords are made at random and shown once, by the person or by an administrator for a user who does not sign in here, and can be removed; `/api/state` says which protocols are on, and shares show their SMB and NFS addresses and how to connect. |
 
 ## Design
 
@@ -86,15 +87,15 @@ its REST API, and the React web application served from it.
 | --- | --- |
 | Session | `GET /api/state` (includes how people sign in), `POST /api/setup`, `POST /api/login`, `POST /api/logout`, `GET /api/me` |
 | Provider sign-in | `GET /api/auth/oidc/start?reauth=1&return=<page>`, `GET /api/auth/oidc/callback`, `GET /api/auth/link?token=` (all redirect back to the web application, with `error=` or `confirmed=1` in the page's query) |
-| Own shares | `GET /api/me/shares`, `POST /api/me/share-password` (any signed-in user) |
+| Own shares | `GET /api/me/shares`, `POST /api/me/share-password`, `POST/DELETE /api/me/smb-password` (any signed-in user) |
 | Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
 | Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` |
-| Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` |
+| Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `POST/DELETE /api/users/{name}/smb-password`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` (with `nfs_clients`) |
 | Files | `GET/DELETE /api/files/{volume}?path=`, `GET/PUT /api/files/{volume}/content?path=`, `POST /api/files/{volume}/mkdir`, `POST /api/files/{volume}/move` |
 | Speed | `GET /api/performance` (every account's recent speed, history and latest speed test; the pool's traffic; the cache), `POST /api/accounts/{name}/speedtest` |
 | Recovery | `POST /api/recovery-key` |
-| Shares | `/dav/<share>/` (WebDAV), SFTP on its own port |
+| Shares | `/dav/<share>/` (WebDAV); SFTP, NFS (`TD_NFS_LISTEN`) and SMB (Samba, port 445 in the `runtime-smb` image) on their own ports |
 | Monitoring | `GET /metrics` (Prometheus, `Authorization: Bearer <TD_METRICS_TOKEN>`); `/debug/pprof/` and `/metrics` on `TD_DEBUG_LISTEN` |
 
 ### Redundancy profiles
@@ -130,13 +131,17 @@ its REST API, and the React web application served from it.
 | With a provider: passwords and role changes off, local share-only users allowed | `server.TestSSOPasswordsAndRolesAreOff` |
 | Recovery key needs a fresh sign-in at the provider (`prompt=login`, `auth_time`) | `server.TestSSORecoveryKeyNeedsAFreshSignIn`, `httpapi.TestSSORecoveryKey` |
 | Share passwords: made by the person, shown once, replace the old one; own shares only | `server.TestSharePasswords` |
+| NFS networks: canonical form, IPv4-mapped and IPv6, every-address and duplicates refused, the most specific network decides, revocation; addresses; share users see none of it | `server.TestNFSShares` |
+| SMB passwords: NT hash known answers, sealed at rest, user ids given once and never again, a new or removed password, a change signal, refused with SMB off; any share by name for Samba's root | `server.TestNTHash`, `TestSMBPasswords`, `TestNFSShares` |
+| SMB and NFS through the API: state, NFS networks, SMB passwords by administrators and by people, SMB off | `httpapi.TestSMBAndNFS` |
+| System store: SMB hashes and user ids (unique, kept when the password goes), NFS networks, grants with share ids, NFS grants; merge copies networks, not SMB passwords | `sqlitesystem.TestConformance` (`systemtest`) |
 | Login links: administrators only, once, 10 minutes; work with the provider down | `server.TestLoginLinks`, `TestSSOLoginLinkWhenTheProviderIsDown`, `httpapi.TestLoginLinkRoute`, `tritond.TestLoginLinkCommand` |
 | Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
 | System store: every record and lookup, errors, all-or-nothing updates, read-only views with a stable snapshot, concurrent sessions, export and merge (identity links, older schemas) | `sqlitesystem.TestConformance` (`systemtest`), `TestDriver` |
-| Daemon options, keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
+| Daemon options (NFS and SMB off by default), keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
 | Speed tracking: windows, history, latency percentiles, failures and throttling counted not timed, cancellations ignored; driver wrapper counters and usage pass-through; token check; API, share and pool metrics | `observability.TestTrackerWindows`, `TestTrackerConcurrent`, `TestBackendMeasured`, `TestSpeedTestsAndForget`, `TestProtect`, `TestAPIAndShareMetrics` |
 | Speed test: measures, cleans up, one at a time, kept across restarts, forgotten with the account; performance report; pool, cache, volume and database metrics; administrators only | `server.TestSpeedTest`, `TestPerformanceAndPoolMetrics`, `httpapi.TestSpeedTestAndPerformance` |
 | Share metrics: WebDAV and SFTP requests by outcome, file bytes in and out, nothing for requests that find no share | `webdav.TestShareMetrics`, `sftp.TestShareMetrics` |
 | `/metrics` needs the token (off without one); pprof and metrics on the debug address; token options | `tritond.TestMetricsEndpoints`, `TestMetricsOptions`, `TestNASEndToEnd` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
-| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests | `web/src/*.test.ts(x)` (vitest) |
+| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests, NFS networks, SMB and NFS addresses, SMB passwords | `web/src/*.test.ts(x)` (vitest) |

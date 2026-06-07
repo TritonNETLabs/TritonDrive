@@ -1,0 +1,34 @@
+# Adds SMB shares (and NFS) to the node in compose.yaml (ADR-0020). From the
+# repository root:
+#
+#   docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d --build
+#
+# SMB needs the runtime-smb image, which runs Samba over a FUSE mount of the
+# shares: it runs as root with /dev/fuse and CAP_SYS_ADMIN, which the
+# default image does not need. Use it only if you want SMB.
+#
+# Windows connects to SMB on port 445 only, so the host's port 445 must be
+# free: it is on a Linux NAS; Windows and macOS hosts serve SMB themselves.
+# NFS has no passwords: list the networks that may use each share in the
+# web application, and keep the port on your own network.
+
+services:
+  tritondrive:
+    build:
+      target: runtime-smb
+    image: tritondrive:local-smb
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    # Samba's state and password file live here: memory only.
+    tmpfs:
+      - /run/tritondrive
+    ports:
+      - "445:445"   # SMB
+      - "2049:2049" # NFS
+    environment:
+      TD_SMB: "on"
+      TD_NFS_LISTEN: ":2049"

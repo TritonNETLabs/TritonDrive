@@ -31,6 +31,19 @@ jobs:
       - name: make check in the Go container
         run: docker compose -f build/docker/compose.test.yaml run --rm test
 
+  shares:
+    name: FUSE and SMB tests (in Docker, with /dev/fuse)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: FUSE device
+        run: sudo modprobe fuse && ls -l /dev/fuse
+      - name: FUSE and Samba tests in the shares container
+        run: docker compose -f build/docker/compose.test.yaml run --rm shares
+
   web:
     name: Web application type-check, tests and build (in Docker)
     runs-on: ubuntu-latest
@@ -43,8 +56,8 @@ jobs:
         run: docker compose -f build/docker/compose.test.yaml run --rm web
 
   image:
-    name: Build, smoke-test and publish the image
-    needs: [test, web]
+    name: Build, smoke-test and publish the images
+    needs: [test, shares, web]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -87,6 +100,29 @@ jobs:
             org.opencontainers.image.title=TritonDrive
             org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts
 
+      # The same tags with -smb: the image with Samba (ADR-0020).
+      - name: Tags and labels of the SMB image
+        id: meta-smb
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: |
+            suffix=-smb,onlatest=true
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=edge,branch=master
+            type=sha,prefix=sha-
+            type=ref,event=pr
+          labels: |
+            org.opencontainers.image.title=TritonDrive with SMB
+            org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts, with SMB shares through Samba
+
+      # The SMB image installs Samba on each platform, which needs emulation
+      # for arm64; the default image does not.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       # The runner's own platform first, loaded into Docker so it can be run.
@@ -118,9 +154,41 @@ jobs:
           # SFTP answers with an SSH banner.
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 20 <&3' | grep -q '^SSH-2.0-TritonDrive'
 
+      - name: Build the SMB image for the smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: build/docker/Dockerfile
+          target: runtime-smb
+          load: true
+          tags: tritondrive:smoke-smb
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test of the SMB image
+        run: |
+          sudo modprobe fuse
+          docker run -d --name smoke-smb -p 8081:8080 -p 4445:445 -p 2049:2049 \
+            --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
+            --tmpfs /run/tritondrive -e TD_NFS_LISTEN=:2049 tritondrive:smoke-smb
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8081/healthz && break
+            sleep 1
+          done
+          set -x
+          curl -fsS http://localhost:8081/api/state | grep -q '"smb":true'
+          curl -fsS http://localhost:8081/api/state | grep -q '"nfs_port":2049'
+          # Samba and the NFS server accept connections.
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4445'
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2049'
+          docker exec smoke-smb sh -c 'grep -q " fuse.tritondrive " /proc/mounts'
+
       - name: Container logs
         if: failure()
-        run: docker logs smoke || true
+        run: |
+          docker logs smoke || true
+          docker logs smoke-smb || true
 
       - name: Log in to Docker Hub
         if: env.PUBLISH == 'true'
@@ -149,10 +217,30 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build the SMB image for all platforms${{ env.PUBLISH == 'true' && ' and publish' || '' }}
+        id: build-smb
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: build/docker/Dockerfile
+          target: runtime-smb
+          platforms: ${{ env.PLATFORMS }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta-smb.outputs.tags }}
+          labels: ${{ steps.meta-smb.outputs.labels }}
+          annotations: ${{ steps.meta-smb.outputs.annotations }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+          provenance: ${{ env.PUBLISH == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.PUBLISH == 'true' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Summary
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          SMB_TAGS: ${{ steps.meta-smb.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
+          SMB_DIGEST: ${{ steps.build-smb.outputs.digest }}
         run: |
           {
             if [ "$PUBLISH" = "true" ]; then
@@ -163,9 +251,9 @@ jobs:
             fi
             echo
             echo "Platforms: \`$PLATFORMS\`  "
-            echo "Digest: \`${DIGEST:-n/a}\`"
+            echo "Digest: \`${DIGEST:-n/a}\`; with SMB: \`${SMB_DIGEST:-n/a}\`"
             echo
             while IFS= read -r tag; do
               [ -n "$tag" ] && echo "- \`$tag\`"
-            done <<< "$TAGS"
+            done <<< "$TAGS"$'\n'"$SMB_TAGS"
           } >> "$GITHUB_STEP_SUMMARY"

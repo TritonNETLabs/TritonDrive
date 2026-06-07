@@ -136,7 +136,9 @@ type Store interface {
 	VolumeFiles(ctx context.Context, volume int64) ([]Inode, error)
 	// Create adds an empty inode under the directory parent, touching the
 	// parent's times; ErrExist if the name is taken, ErrNotDir or
-	// ErrNotExist if parent is not a directory of the volume.
+	// ErrNotExist if parent is not a directory of the volume. Inode ids are
+	// never reused, even after the inode is deleted and the store reopened:
+	// clients keep them in file handles.
 	Create(ctx context.Context, volume, parent int64, name string, kind Kind, mode uint32) (Inode, error)
 	// SetAttr changes an inode's mode and modification time.
 	SetAttr(ctx context.Context, id int64, mode uint32, mtime time.Time) error

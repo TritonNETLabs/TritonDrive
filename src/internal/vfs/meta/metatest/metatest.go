@@ -34,6 +34,7 @@ func Run(t *testing.T, open Opener) {
 	for name, fn := range map[string]func(*testing.T){
 		"Volumes":                  s.volumes,
 		"Inodes":                   s.inodes,
+		"InodeIDsAreNeverReused":   s.idsNeverReused,
 		"ContentAndQuota":          s.contentAndQuota,
 		"BlockReferences":          s.blockReferences,
 		"PinsAndDiscard":           s.pinsAndDiscard,
@@ -245,6 +246,39 @@ func (x *suite) inodes(t *testing.T) {
 	if err := s.SetAttr(ctx, 999, 0, mt); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("SetAttr missing: %v", err)
 	}
+}
+
+// idsNeverReused checks that a deleted inode's id -- even the newest one,
+// even with its whole volume -- is never handed out again: NFS clients
+// keep inode ids in file handles.
+func (x *suite) idsNeverReused(t *testing.T) {
+	s, _ := x.store(t)
+	seen := map[int64]bool{}
+	fresh := func(id int64) {
+		t.Helper()
+		if seen[id] {
+			t.Fatalf("inode id %d handed out twice", id)
+		}
+		seen[id] = true
+	}
+	v := mustVolume(t, s, "v", 0)
+	fresh(v.Root)
+	for range 3 {
+		n := mustCreate(t, s, v, v.Root, "f", meta.File)
+		fresh(n.ID)
+		if err := s.Apply(ctx, meta.Change{Volume: v.ID, Delete: []int64{n.ID}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := mustVolume(t, s, "w", 0)
+	fresh(w.Root)
+	fresh(mustCreate(t, s, w, w.Root, "d", meta.Dir).ID)
+	if err := s.Apply(ctx, meta.Change{Volume: w.ID, DropVolume: true}); err != nil {
+		t.Fatal(err)
+	}
+	u := mustVolume(t, s, "u", 0)
+	fresh(u.Root)
+	fresh(mustCreate(t, s, u, u.Root, "f", meta.File).ID)
 }
 
 func (x *suite) contentAndQuota(t *testing.T) {

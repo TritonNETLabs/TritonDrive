@@ -26,6 +26,11 @@ everything else is set up in the web application and kept in the
 | `TD_LISTEN` | `:8080` | Web application, API, WebDAV |
 | `TD_SFTP_LISTEN` | `:2222` | SFTP, or `off` |
 | `TD_SFTP_PUBLIC_PORT` | listening port | SFTP port shown in share addresses |
+| `TD_NFS_LISTEN` | `off` | NFS (NFSv3 and MOUNT on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
+| `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
+| `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
+| `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
+| `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
 | `TD_KEK` | key file in the data directory | `local:///path` or `env://VAR` |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
@@ -138,11 +143,78 @@ rescues a forgotten password.
    others; set a size limit if wanted.
 4. **Shares** — add users, then share a folder of a volume with chosen users
    read-write or read-only. *How to connect* shows the WebDAV address (map a
-   network drive) and the SFTP address.
+   network drive), the SFTP address, and the SMB and NFS addresses when
+   those are on.
 
 Windows maps WebDAV drives with password sign-in only over HTTPS: put the
 node behind a TLS proxy (or set `TD_TLS_CERT`/`TD_TLS_KEY`) and set
-`TD_PUBLIC_URL` to the `https://` address.
+`TD_PUBLIC_URL` to the `https://` address. SMB has no such limit.
+
+## SMB and NFS shares
+
+SMB (Windows and Mac network drives) and NFS (Linux and Unix mounts) are off
+by default; ADR-0020 explains how they work and why.
+
+**Run the image with Samba** — tags ending in `-smb`, or from source:
+
+```bash
+docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d --build
+```
+
+`compose.smb.yaml` switches to the `runtime-smb` image and gives it what
+Samba over FUSE needs: `/dev/fuse`, `CAP_SYS_ADMIN`, AppArmor unconfined,
+and a tmpfs at `/run/tritondrive`. It runs as root, unlike the default
+image, and is about 370 MB. It publishes SMB on 445 and NFS on 2049, and
+sets `TD_SMB=on` and `TD_NFS_LISTEN=:2049`. For NFS alone, the default image
+is enough: set `TD_NFS_LISTEN` and publish the port.
+
+**SMB.**
+
+- **Passwords.** Each person needs an SMB password, separate from their
+  other passwords: *My shares* or *Settings → SMB password* makes one for
+  yourself, and *Shares → Users → Make an SMB password* makes one for
+  someone else (a share-only user, say). It is random and shown once; a new
+  one, or removing it, disconnects that person's SMB sessions.
+- **Connecting.**
+  - Windows: `\\nas\share` in *Map network drive*.
+  - macOS: `smb://nas/share` in *Connect to Server*.
+  - Linux: `mount -t cifs //nas/share /mnt -o username=you,seal`.
+- **Security.** Connections are SMB3 and always encrypted.
+- **Port.** Windows only connects to port 445, so the container needs the
+  host's port 445. That's fine on a Linux NAS; Windows and macOS hosts use
+  445 for their own sharing.
+
+**NFS.**
+
+- **Access by network.** There are no passwords: *Edit share → NFS clients*
+  lists the networks (or single addresses) that may mount the share,
+  read-only or read-write. The most specific match decides.
+- **Security.** Anyone on a listed network can use the share, and nothing is
+  encrypted: list only your own network or VPN.
+- **Mounting.** Clients mount with the port given for both NFS and MOUNT:
+
+  ```bash
+  sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas:/share /mnt/share
+  ```
+
+  On macOS use `-o vers=3,tcp,port=2049,mountport=2049,nolocks`. Windows'
+  NFS client needs a port mapper; use SMB there.
+
+**What they don't do.**
+
+- **Attributes and links.** There are no extended attributes, owners, ACLs
+  or links: Windows file attributes aren't kept, and macOS keeps its
+  metadata in `._` files.
+- **Locks.** Locks hold within one protocol: Samba's don't stop a WebDAV
+  writer, and NFS clients mount with locks off.
+- **Pool import.** SMB passwords aren't carried over by a pool import; make
+  new ones.
+- **Switching back to the default image.** The default image runs as user
+  65532 and the SMB image as root. Hand the data volume back first:
+
+  ```bash
+  docker run --rm -v tritondrive_data:/d alpine chown -R 65532:65532 /d
+  ```
 
 ## Keep the recovery key
 

@@ -50,10 +50,12 @@ type User struct {
 	SSO bool `json:"sso"`
 	// SharePassword reports whether the user has a password for shares.
 	SharePassword bool `json:"share_password"`
+	// SMBPassword reports whether the user has an SMB password.
+	SMBPassword bool `json:"smb_password"`
 }
 
 func toUser(u systemstore.User) User {
-	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0}
+	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0}
 }
 
 type authEntry struct {
@@ -244,6 +246,7 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 		return err
 	}
 	s.forget(name)
+	s.changes.notify()
 	return nil
 }
 

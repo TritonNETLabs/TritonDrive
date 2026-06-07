@@ -32,9 +32,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R7: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`.
+  L3-R1–R10: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
+- **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
+  (`adapter/nfs/nfsv3`, its README lists the changes), access by client
+  network, file handles from never-reused inode ids, unstable writes held
+  until COMMIT. SMB is Samba over a FUSE mount (`adapter/fuse`) run by
+  `adapter/smb`, in its own image (`runtime-smb`: root, `/dev/fuse`,
+  `CAP_SYS_ADMIN`); each user has a random SMB password (sealed NT hash) and
+  a Unix account `td-<name>` whose id the mount maps back to the user, so
+  grants are checked on every request. Tests needing root and `/dev/fuse`
+  run in the `shares` compose service and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R10: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R11: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -56,10 +66,10 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   so sequential reads of any size cost about one request per block.
   `server.BenchmarkDownload` measures downloads end to end.
 - Not done yet, in rough priority order:
-  - **SMB and NFS** shares, via a FUSE mount with Samba / an NFS server on
-    top (ADR-0011).
   - **Volume snapshots**, **small-file packing** (ADR-0009), symlinks,
-    ownership/ACLs, byte-range locks.
+    ownership/ACLs, extended attributes (macOS metadata over SMB),
+    byte-range locks across protocols.
+  - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
@@ -79,15 +89,17 @@ Everything runs in Docker; no local Go is needed. From the repository root:
 
 ```bash
 docker compose -f build/docker/compose.test.yaml run --rm test           # Go: what CI runs
+docker compose -f build/docker/compose.test.yaml run --rm shares         # FUSE and Samba (root, /dev/fuse)
 docker compose -f build/docker/compose.test.yaml run --rm web            # web app: tsc, vitest, build
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 ```
 
-CI (`.github/workflows/ci.yml`) runs both test services, then builds the
-runtime image for linux/amd64 and linux/arm64, smoke-tests it, and publishes
-it to Docker Hub from `master` (`edge`) and `v*.*.*` tags (semver + `latest`)
+CI (`.github/workflows/ci.yml`) runs the three test services, then builds the
+runtime images (`runtime`, and `runtime-smb` with tags ending in `-smb`) for
+linux/amd64 and linux/arm64, smoke-tests them, and publishes them to Docker
+Hub from `master` (`edge`) and `v*.*.*` tags (semver + `latest`)
 when the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist
 (`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
 workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
@@ -96,7 +108,14 @@ workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`
 Tooling notes:
 
 - Go ≥ 1.26 (the image uses 1.27). Dependencies: `klauspost/reedsolomon`,
-  `modernc.org/sqlite` (pure Go: keep the daemon cgo-free and static).
+  `modernc.org/sqlite` (pure Go: keep the daemon cgo-free and static);
+  `hanwen/go-fuse` (pure Go) and go-nfs (forked in, Apache-2.0) for shares.
+- **The FUSE mount and its own process**: tritond serves the mount, so it
+  must never touch it itself, nor start a program whose working directory
+  is inside it (os/exec's `Dir`): until that program starts, the FUSE
+  server it waits for is busy starting it, and the process wedges in the
+  kernel. The `/dev/fuse` descriptor is marked close-on-exec after mounting
+  (go-fuse does not), or smbd would inherit it and hang on a dead mount.
 - Sources must stay LF (`.gitattributes`); gofmt runs in CI.
 - `.gitignore` starts with the Visual Studio template, which ignores folders
   like `log/`, `debug/`, `out/` and `bin/` anywhere. The block at its end
@@ -145,15 +164,21 @@ Tooling notes:
 10. **Block references change only inside a metadata transaction** that also
     decides them (ADR-0013). Never delete a released block before its grace
     period; never compute a delete's block list outside the transaction.
-11. **Adapters ask the control plane on every request** (`adapter.Directory`)
-    and map paths with `Grant.Path`; never cache grants, never join paths by
-    hand.
+11. **Adapters ask the control plane on every request** (`adapter.Directory`;
+    `HostDirectory` by client address for NFS; `SMBDirectory` by Unix user id
+    for the FUSE mount) and map paths with `Grant.Path`; never cache grants,
+    never join paths by hand.
 12. **Secrets are sealed before they are stored** (ADR-0012). Never log or
     return provider credentials; account details show only non-secret
     fields. Mutating API requests require the `X-TritonDrive: 1` header.
 13. **File content is never compressed** (ADR-0019). Providers see object
     sizes; compressed sizes would reveal the plaintext's compressibility.
     Frames and blocks keep fixed sizes. Revisit only through a new ADR.
+14. **Inode ids and SMB user ids are never reused** (ADR-0020). NFS clients
+    keep inode ids in file handles, and Samba sessions act as a Unix user
+    id: a reused id would hand one file, or one person's access, to
+    another. Every namespace driver passes `metatest`
+    InodeIDsAreNeverReused.
 
 ## Where knowledge lives
 

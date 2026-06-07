@@ -3,7 +3,7 @@ import { Cloud, KeyRound, LogOut, Monitor, Moon, Palette, Sun } from "lucide-rea
 import { ApiError, api, browser, type SignIn, ssoURL, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
-import { SharePassword } from "./MyShares";
+import { SMBPassword, SharePassword } from "./MyShares";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -30,6 +30,7 @@ function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud
 export function Settings({
   user,
   signIn = { password: true },
+  smb = false,
   query,
   onSignOut,
   theme,
@@ -37,6 +38,7 @@ export function Settings({
 }: {
   user: User;
   signIn?: SignIn;
+  smb?: boolean;
   query?: URLSearchParams;
   onSignOut: () => void;
   theme?: Theme;
@@ -65,6 +67,7 @@ export function Settings({
           </Section>
         )}
         {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}
+        {smb && <SMBPassword user={user} />}
         {user.admin && <GoogleClient />}
         {user.admin && <RecoveryKey user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />}
         <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}${user.sso && signIn.sso ? ` through ${signIn.sso}` : ""}.`}>

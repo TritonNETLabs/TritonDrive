@@ -351,6 +351,45 @@ func TestRename(t *testing.T) {
 	}
 }
 
+// TestPathOf finds entries by id: ids survive renames, PathOf follows
+// them, and a deleted entry or another volume's id is not found.
+func TestPathOf(t *testing.T) {
+	x := newFixture(t)
+	v := x.volume("v", 0)
+	other := x.volume("other", 0)
+	v.MkdirAll(ctx, "a/b", 0o755)
+	v.WriteFile(ctx, "a/b/f.txt", []byte("x"), 0o644)
+	f, _ := v.Stat(ctx, "a/b/f.txt")
+	root, _ := v.Stat(ctx, "/")
+	if f.ID == 0 || root.ID == 0 || f.ID == root.ID {
+		t.Fatalf("ids: file %d, root %d", f.ID, root.ID)
+	}
+	for id, want := range map[int64]string{f.ID: "/a/b/f.txt", root.ID: "/"} {
+		if got, err := v.PathOf(ctx, id); err != nil || got != want {
+			t.Fatalf("PathOf(%d) = %q, %v; want %q", id, got, err, want)
+		}
+	}
+	if err := v.Rename(ctx, "a/b", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.PathOf(ctx, f.ID); err != nil || got != "/c/f.txt" {
+		t.Fatalf("after rename PathOf = %q, %v", got, err)
+	}
+	if list, _ := v.List(ctx, "c"); len(list) != 1 || list[0].ID != f.ID {
+		t.Fatalf("List ids = %+v", list)
+	}
+	if _, err := other.PathOf(ctx, f.ID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("another volume's id: %v", err)
+	}
+	v.Remove(ctx, "c/f.txt")
+	if _, err := v.PathOf(ctx, f.ID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("deleted id: %v", err)
+	}
+	if _, err := v.PathOf(ctx, 1<<40); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("unknown id: %v", err)
+	}
+}
+
 func TestPurgeAndReconcile(t *testing.T) {
 	x := newFixture(t, func(o *Options) { o.DeleteGrace = time.Hour; o.PinTTL = 10 * time.Minute })
 	v := x.volume("v", 0)

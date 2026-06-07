@@ -31,9 +31,11 @@ type API struct {
 	SecureCookies bool
 	// Version is reported by /api/state.
 	Version string
-	// SFTPPort is reported by /api/state; 0 when SFTP is off.
-	SFTPPort int
-	Log      *slog.Logger
+	// SFTPPort and NFSPort are reported by /api/state; 0 when the protocol
+	// is off. SMB reports whether SMB shares are on.
+	SFTPPort, NFSPort int
+	SMB               bool
+	Log               *slog.Logger
 }
 
 type ctxKey struct{}
@@ -64,6 +66,8 @@ func (a *API) Handler() http.Handler {
 	user("GET /api/me", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, userOf(r)) })
 	user("GET /api/me/shares", a.myShares)
 	user("POST /api/me/share-password", a.sharePassword)
+	user("POST /api/me/smb-password", a.mySMBPassword)
+	user("DELETE /api/me/smb-password", a.clearMySMBPassword)
 
 	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
 	auth("GET /api/accounts", a.accounts)
@@ -99,6 +103,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/users", a.createUser)
 	auth("PATCH /api/users/{name}", a.patchUser)
 	auth("DELETE /api/users/{name}", a.deleteUser)
+	auth("POST /api/users/{name}/smb-password", a.userSMBPassword)
+	auth("DELETE /api/users/{name}/smb-password", a.clearUserSMBPassword)
 
 	auth("GET /api/shares", a.shares)
 	auth("POST /api/shares", a.createShare)
@@ -249,6 +255,8 @@ type stateReply struct {
 	Pool        bool          `json:"pool"`
 	Version     string        `json:"version"`
 	SFTPPort    int           `json:"sftp_port"`
+	NFSPort     int           `json:"nfs_port"`
+	SMB         bool          `json:"smb"`
 	SignIn      server.SignIn `json:"sign_in"`
 }
 
@@ -258,7 +266,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, SignIn: a.S.SignIn()}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, SMB: a.SMB, SignIn: a.S.SignIn()}
 	if c, err := r.Cookie(CookieName); err == nil {
 		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
 			st.User = &u
@@ -436,6 +444,26 @@ func (a *API) myShares(w http.ResponseWriter, r *http.Request) {
 func (a *API) sharePassword(w http.ResponseWriter, r *http.Request) {
 	pw, err := a.S.SetSharePassword(r.Context(), userOf(r).Name)
 	a.respond(w, r, http.StatusOK, map[string]string{"password": pw}, err)
+}
+
+// SMB passwords are made by the person, or by an administrator for a user
+// who does not sign in here; either way they are shown once.
+func (a *API) mySMBPassword(w http.ResponseWriter, r *http.Request) {
+	pw, err := a.S.SetSMBPassword(r.Context(), userOf(r).Name)
+	a.respond(w, r, http.StatusOK, map[string]string{"password": pw}, err)
+}
+
+func (a *API) clearMySMBPassword(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.ClearSMBPassword(r.Context(), userOf(r).Name))
+}
+
+func (a *API) userSMBPassword(w http.ResponseWriter, r *http.Request) {
+	pw, err := a.S.SetSMBPassword(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]string{"password": pw}, err)
+}
+
+func (a *API) clearUserSMBPassword(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.ClearSMBPassword(r.Context(), r.PathValue("name")))
 }
 
 // ---- Accounts ---------------------------------------------------------------------

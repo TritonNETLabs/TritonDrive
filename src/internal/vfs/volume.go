@@ -3,10 +3,12 @@ package vfs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +22,9 @@ type Entry struct {
 	Mode    fs.FileMode // permission bits, plus fs.ModeDir for directories
 	ModTime time.Time
 	IsDir   bool
+	// ID identifies the file or directory for as long as it exists,
+	// across renames; ids are never reused. PathOf finds it again.
+	ID int64
 }
 
 // FileInfo returns the entry as an fs.FileInfo.
@@ -35,7 +40,7 @@ func (i fileInfo) IsDir() bool        { return i.e.IsDir }
 func (i fileInfo) Sys() any           { return nil }
 
 func entryOf(n meta.Inode, name string) Entry {
-	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir}
+	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID}
 	if e.IsDir {
 		e.Mode |= fs.ModeDir
 		e.Size = 0
@@ -140,6 +145,35 @@ func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 		return Entry{}, pathErr("stat", c, err)
 	}
 	return entryOf(n, path.Base(c)), nil
+}
+
+// maxDepth bounds the walk from an inode up to the root, so a damaged tree
+// cannot loop.
+const maxDepth = 4096
+
+// PathOf returns the current path of the file or directory with the given
+// id (Entry.ID): "/" for the root. It fails with fs.ErrNotExist if there is
+// no such entry in this volume.
+func (v *Volume) PathOf(ctx context.Context, id int64) (string, error) {
+	var names []string
+	for range maxDepth {
+		n, err := v.fs.meta.Get(ctx, id)
+		if err == nil && n.Volume != v.rec.ID {
+			err = fs.ErrNotExist
+		}
+		if err != nil {
+			return "", pathErr("lookup", fmt.Sprintf("#%d", id), err)
+		}
+		if n.ID == v.rec.Root {
+			slices.Reverse(names)
+			return "/" + strings.Join(names, "/"), nil
+		}
+		if n.Parent == 0 {
+			return "", pathErr("lookup", fmt.Sprintf("#%d", id), fs.ErrNotExist)
+		}
+		names, id = append(names, n.Name), n.Parent
+	}
+	return "", pathErr("lookup", fmt.Sprintf("#%d", id), errors.New("directory tree too deep"))
 }
 
 // List returns a directory's entries sorted by name.

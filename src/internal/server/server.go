@@ -88,6 +88,11 @@ type Config struct {
 	// SFTPPort is shown in share addresses; 0 hides SFTP.
 	SFTPPort int
 
+	// NFSPort is shown in share addresses; 0 hides NFS. SMB shows SMB
+	// addresses and SMB passwords.
+	NFSPort int
+	SMB     bool
+
 	// CacheBytes sizes the local block cache; 0 runs without one.
 	CacheBytes int64
 
@@ -156,6 +161,8 @@ type Server struct {
 
 	metrics    *observability.Metrics
 	speedTests sync.Map // account name -> *sync.Mutex, one test at a time
+
+	changes notifier // users, shares and SMB passwords
 }
 
 // Open opens a node's control plane, creating its database on first use,

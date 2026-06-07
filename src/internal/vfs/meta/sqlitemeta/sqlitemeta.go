@@ -53,6 +53,28 @@ var migrations = []string{
 	CREATE TABLE blocks   (id BLOB PRIMARY KEY, refs    INTEGER NOT NULL) WITHOUT ROWID;
 	CREATE TABLE pins     (id BLOB PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
 	CREATE TABLE released (id BLOB PRIMARY KEY, at      INTEGER NOT NULL) WITHOUT ROWID;`,
+
+	// 2: inode ids are never reused. Without AUTOINCREMENT SQLite hands
+	// the id of a deleted newest row to the next one, and a file handle a
+	// client keeps -- NFS handles name inodes -- would reach the new file.
+	`CREATE TABLE inodes_new (
+		id      INTEGER PRIMARY KEY AUTOINCREMENT,
+		volume  INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+		parent  INTEGER NOT NULL,
+		name    TEXT    NOT NULL,
+		kind    INTEGER NOT NULL,
+		mode    INTEGER NOT NULL,
+		size    INTEGER NOT NULL DEFAULT 0,
+		mtime   INTEGER NOT NULL,
+		ctime   INTEGER NOT NULL,
+		content BLOB
+	);
+	INSERT INTO inodes_new (id, volume, parent, name, kind, mode, size, mtime, ctime, content)
+		SELECT id, volume, parent, name, kind, mode, size, mtime, ctime, content FROM inodes;
+	DROP TABLE inodes;
+	ALTER TABLE inodes_new RENAME TO inodes;
+	CREATE UNIQUE INDEX inodes_by_name ON inodes (parent, name) WHERE parent <> 0;
+	CREATE INDEX inodes_by_volume ON inodes (volume);`,
 }
 
 // Store is the SQLite namespace store.

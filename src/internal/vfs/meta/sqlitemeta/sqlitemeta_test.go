@@ -2,6 +2,7 @@ package sqlitemeta_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -47,6 +48,63 @@ func TestOpen(t *testing.T) {
 	defer s.Close()
 	if vs, _ := s.Volumes(ctx); len(vs) != 1 {
 		t.Fatalf("reopened volumes = %v", vs)
+	}
+}
+
+// TestInodeIDsSurviveMigration opens a namespace made with the first schema,
+// whose inode ids SQLite could reuse: the tree stays as it was, and after
+// the upgrade a deleted newest inode's id is not handed out again, even
+// across a reopen.
+func TestInodeIDsSurviveMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meta.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE volumes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, profile TEXT NOT NULL,
+			quota INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, root INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+		CREATE TABLE inodes (id INTEGER PRIMARY KEY, volume INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+			parent INTEGER NOT NULL, name TEXT NOT NULL, kind INTEGER NOT NULL, mode INTEGER NOT NULL,
+			size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, content BLOB);
+		CREATE UNIQUE INDEX inodes_by_name ON inodes (parent, name) WHERE parent <> 0;
+		CREATE INDEX inodes_by_volume ON inodes (volume);
+		CREATE TABLE blocks   (id BLOB PRIMARY KEY, refs    INTEGER NOT NULL) WITHOUT ROWID;
+		CREATE TABLE pins     (id BLOB PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
+		CREATE TABLE released (id BLOB PRIMARY KEY, at      INTEGER NOT NULL) WITHOUT ROWID;
+		INSERT INTO volumes VALUES (1, 'v', 'mirror', 0, 0, 1, 1);
+		INSERT INTO inodes (id, volume, parent, name, kind, mode, mtime, ctime) VALUES
+			(1, 1, 0, '', 1, 493, 1, 1), (2, 1, 1, 'docs', 1, 493, 1, 1), (7, 1, 2, 'a.txt', 2, 420, 1, 1);
+		PRAGMA user_version = 1;`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := meta.Options{BlocksOf: metatest.Decode}
+	s, err := sqlitemeta.Open(ctx, path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Volume(ctx, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Lookup(ctx, 2, "a.txt"); err != nil || n.ID != 7 || n.Mode != 0o644 {
+		t.Fatalf("after migration a.txt = %+v, %v", n, err)
+	}
+	n, err := s.Create(ctx, v.ID, v.Root, "new", meta.File, 0o644)
+	if err != nil || n.ID != 8 {
+		t.Fatalf("first new inode = %+v, %v", n, err)
+	}
+	if err := s.Apply(ctx, meta.Change{Volume: v.ID, Delete: []int64{n.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if s, err = sqlitemeta.Open(ctx, path, opts); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n, err := s.Create(ctx, v.ID, v.Root, "newer", meta.File, 0o644); err != nil || n.ID != 9 {
+		t.Fatalf("after deleting inode 8 and reopening, the next inode = %+v, %v", n, err)
 	}
 }
 

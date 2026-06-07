@@ -15,10 +15,13 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
 | L3-R6 | **Metadata durability**: the namespace database is sealed by Layer 2 and attached to every pool snapshot, so importing the pool restores every volume and file. | Pool import |
 | L3-R7 | **File shares** over WebDAV (mountable as a network drive on Windows, macOS, Linux) and SFTP, each share a volume folder with per-user read-write or read-only access. | SMB/AFP/NFS shares |
+| L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. | SMB shares |
+| L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
+| L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its path can be found from it (`Entry.ID`, `Volume.PathOf`). | Inode numbers |
 
-Out of scope for now, recorded in ADR-0011: SMB and NFS (route: a FUSE
-mount of a volume with Samba and an NFS server on top), snapshots of
-volumes, small-file packing, symlinks and hard links, POSIX ACLs, ownership.
+Out of scope for now: snapshots of volumes, small-file packing (ADR-0009),
+symlinks and hard links, POSIX ACLs, ownership, extended attributes, and
+byte-range locks across protocols.
 
 ## Design
 
@@ -100,6 +103,33 @@ The server remembers a correct share password for five minutes (WebDAV
 clients send it on every request and bcrypt is deliberately slow) and
 forgets it when the password changes.
 
+### NFS and SMB (`adapter/nfs`, `adapter/fuse`, `adapter/smb`; ADR-0020)
+
+- **NFS** is a fork of go-nfs (`adapter/nfs/nfsv3`) over the VFS, on
+  `TD_NFS_LISTEN`. NFS has no sign-in, so the control plane answers by
+  client address (`adapter.HostDirectory`): each share lists networks, and
+  the most specific one holding the address decides. MOUNT and every later
+  request ask again. A file handle is the share's id and the inode's id
+  (20 bytes); `Volume.PathOf` finds the inode's path and the handle works
+  only while that is inside the share's folder. Files stay open between
+  requests: READs share a handle and read ahead; unstable WRITEs gather in
+  its buffers until COMMIT, a stable write, or ten idle seconds, and a
+  failed background commit is reported at the client's next COMMIT.
+- **SMB** is Samba serving a FUSE mount of the shares (`adapter/fuse`), run
+  by `adapter/smb`. Each SMB user has a Unix account `td-<name>` with a user
+  id of its own; Samba acts as it, and the mount maps the id back to the
+  user (`SMBDirectory.SMBUser`) and checks their grants on every operation,
+  open files included. Root -- Samba resolving a share's path -- may look up
+  names and read attributes, nothing else. Nodes keep their share and inode
+  id and find their path on every request, so renames by other protocols
+  are followed. Writes are committed when the client flushes, when the file
+  is closed, or when writes pause for two seconds. smb.conf, the password
+  file, the user map and the accounts are rewritten at every change, and
+  smbd reloads.
+
+Neither protocol has links, owners or extended attributes; locks hold within
+a protocol only.
+
 ## Scenario-to-test matrix
 
 | Scenario | Test |
@@ -131,3 +161,14 @@ forgets it when the password changes.
 | WebDAV: auth, read-write and read-only shares, range GET, MOVE/COPY/LOCK, confinement | `webdav.TestAuthenticationAndShares`, `TestReadWriteShare`, `TestReadOnlyShare`, `TestShareIsConfinedToItsFolder`, `TestFileSystemDirect` |
 | SFTP: sign-in, share listing, every operation, read-only, confinement, revocation, quota errors, shutdown | `sftp.TestSignIn`, `TestTopDirectoryListsShares`, `TestFileOperations`, `TestReadOnlyShareAndConfinement`, `TestQuotaErrorReachesClient`, `TestServerLifecycle` |
 | The whole system through WebDAV and SFTP across a restart | `tritond.TestNASEndToEnd` |
+| File ids survive renames, `PathOf` finds them, deleted and foreign ids are not found; inode ids are never reused, across a deletion, a dropped volume, a reopen and the schema migration | `vfs.TestPathOf`, `metatest` InodeIDsAreNeverReused, `sqlitemeta.TestInodeIDsSurviveMigration` |
+| NFS: MOUNT and every request check the client's address; revoking stops a mounted client; unknown shares and subfolders refused | `nfs.TestMountAndAccessOnEveryRequest` |
+| NFS: create, write, read back, mkdir, rename, readdirplus, rmdir of a full directory refused, no way out of the share | `nfs.TestFilesAndDirectories` |
+| NFS: unstable writes wait for COMMIT, gather into whole blocks, are seen by the client before; stable writes stored at once; the verifier changes on restart; idle files committed | `nfs.TestUnstableWritesWaitForCommit`, `TestIdleFilesAreCommitted` |
+| NFS: handles follow renames and restarts, go stale outside the share or when deleted; forged and garbage handles refused | `nfs.TestHandles` |
+| NFS: ACCESS and owners as kernel clients need them; read-only shares; exclusive create; quota and NOTEMPTY errors | `nfs.TestAccessAndOwner`, `TestReadOnlyShare`, `TestExclusiveCreateAndErrors` |
+| FUSE: reading, writing, the tree, truncation, times; nothing outside the share | `fuse.TestReadWriteAndTree` |
+| FUSE: read-only users, callers without a user, and root's metadata-only access | `fuse.TestReadOnlyAndUnknownCallers` |
+| FUSE: access checked on every request, open files included; renames elsewhere followed; full volumes; writes of files held open stored; children never inherit the device | `fuse.TestAccessIsCheckedOnEveryRequest`, `TestRenamedElsewhere`, `TestFullVolume`, `TestFilesHeldOpenAreStored`, `TestChildrenDoNotInheritTheDevice` |
+| SMB: smb.conf, the password file, the user map and the accounts, from users and shares | `smb.TestRenderConf`, `TestRenderAccounts` |
+| SMB through Samba: read-write and read-only users, wrong passwords, root, SMB2 refused, sessions encrypted, revocation, a password change ends live sessions | `smb.TestSMBReadWrite`, `TestSMBRefusals`, `TestSMBPasswordChange` |

@@ -1,12 +1,16 @@
 # syntax=docker/dockerfile:1
 #
-# TritonDrive -- one Dockerfile, four uses:
+# TritonDrive -- one Dockerfile, six uses:
 #
-#   dev      Go toolchain + sources. Tests and tooling run here (gcc is
-#            present, so the race detector works).
-#   web      Node toolchain: builds the web application (Layer 4).
-#   build    Static binaries, no cgo, with the web application embedded.
-#   runtime  The daemon alone on distroless: tens of megabytes, no shell.
+#   dev          Go toolchain + sources. Tests and tooling run here (gcc is
+#                present, so the race detector works).
+#   shares       Go toolchain + Samba, for the FUSE and SMB tests.
+#   web          Node toolchain: builds the web application (Layer 4).
+#   build        Static binaries, no cgo, with the web application embedded.
+#   runtime-smb  The daemon with Samba, for SMB shares (ADR-0020): runs as
+#                root with /dev/fuse and CAP_SYS_ADMIN.
+#   runtime      The daemon alone on distroless: tens of megabytes, no
+#                shell, no root. The default target.
 #
 # Build context is the repository root:
 #   docker build -f build/docker/Dockerfile --target runtime -t tritondrive .
@@ -27,6 +31,16 @@ RUN go mod download
 COPY . .
 CMD ["make", "check"]
 
+# shares: the Go toolchain plus Samba, for the FUSE and SMB tests. They
+# mount a filesystem and run smbd, so they run as root with /dev/fuse and
+# CAP_SYS_ADMIN (compose.test.yaml, service "shares"). Sources are mounted.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS shares
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends samba smbclient \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+ENV GOFLAGS=-buildvcs=false
+
 FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-bookworm-slim AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
@@ -43,6 +57,24 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
       -ldflags "-s -w -X main.version=${VERSION}" \
       -o /out/ ./src/cmd/... \
  && mkdir -p /out/data
+
+# The daemon with Samba (ADR-0020). It mounts the shares with FUSE and runs
+# smbd as each SMB user's own account, so it runs as root and needs
+# /dev/fuse and CAP_SYS_ADMIN: deployments/compose.smb.yaml shows how. tini
+# reaps the processes Samba leaves behind. Keep /run/tritondrive on a
+# tmpfs: Samba's password file lives there.
+FROM debian:bookworm-slim AS runtime-smb
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends samba tini \
+ && rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf
+COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/
+COPY --from=build /out/data /var/lib/tritondrive
+ENV TD_DATA_DIR=/var/lib/tritondrive TD_SMB=on
+VOLUME ["/var/lib/tritondrive"]
+# Web application, API and WebDAV; SFTP; SMB; NFS (when TD_NFS_LISTEN=:2049).
+EXPOSE 8080 2222 445 2049
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["/usr/local/bin/tritond", "healthcheck"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/tritond"]
 
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/

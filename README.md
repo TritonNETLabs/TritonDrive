@@ -20,7 +20,7 @@ how to use.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
-    <img src="docs/assets/how-it-works-light.svg" alt="Your devices connect to TritonDrive over WebDAV, SFTP or the web app. TritonDrive keeps volumes and files, encrypts them, and spreads them across Google Drive accounts, S3-compatible buckets and local disks." width="100%">
+    <img src="docs/assets/how-it-works-light.svg" alt="Your devices connect to TritonDrive as network drives over SMB or WebDAV, mount it over NFS, or use SFTP or the web app. TritonDrive keeps volumes and files, encrypts them, and spreads them across Google Drive accounts, S3-compatible buckets and local disks." width="100%">
   </picture>
 </p>
 
@@ -35,17 +35,19 @@ how to use.
   double parity across six (like RAID 6). Missing or damaged copies are found
   by regular checks and repaired automatically.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write
-  shares. Map a share as a network drive on Windows, macOS or Linux over
-  WebDAV, or use any SFTP client. Manage everything from a clean web app,
-  and sign in with authentik or any OpenID Connect provider if you run one.
+  shares. Map a share as a network drive on Windows, macOS or Linux over SMB
+  or WebDAV, mount it over NFS from the machines on your network, or use any
+  SFTP client. Manage everything from a clean web app, and sign in with
+  authentik or any OpenID Connect provider if you run one.
 - **Use storage you already pay for, or get free.** Mix Google Drive, any
   S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
   local or USB disks. Add accounts as you grow; drain one to retire it.
 - **Never locked in.** Lose the machine? Start TritonDrive anywhere, point it
   at your accounts with your recovery key, and import the whole pool:
   volumes, files, shares and users come back from the cloud.
-- **One small container.** About 35 MB, web app included, for x86-64 and
-  ARM64, so it runs on a home server, a NAS box or a Raspberry Pi.
+- **One small container.** About 40 MB, web app included, for x86-64 and
+  ARM64, so it runs on a home server, a NAS box or a Raspberry Pi. SMB comes
+  in a second image with Samba, for those who want it.
 
 ## See it
 
@@ -105,6 +107,18 @@ Then open **http://localhost:8080**, create the administrator, and follow
 *Getting started*: add accounts, create the pool, create a volume, share a
 folder. Shares are on port 8080 (WebDAV) and 2222 (SFTP).
 
+**For SMB and NFS shares**, use the image with Samba (tags ending in `-smb`)
+and add `deployments/compose.smb.yaml`:
+
+```bash
+docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d --build
+```
+
+SMB needs a privileged container (`/dev/fuse` and `SYS_ADMIN`) and the host's
+port 445; NFS (port 2049) has no passwords, so each share lists the networks
+that may mount it. The [operations guide](docs/operations/README.md#smb-and-nfs-shares)
+explains both.
+
 Before you rely on it:
 
 - **Download the recovery key** from *Settings* and keep it somewhere safe.
@@ -128,13 +142,12 @@ hardware are covered in the [operations guide](docs/operations/README.md).
 ## Status
 
 TritonDrive works end to end today: accounts, pool, volumes, encryption,
-redundancy and repair, WebDAV and SFTP shares, the web app, and importing a
-pool on new hardware, all covered by automated tests. It's young software:
-keep an independent backup of anything you can't afford to lose.
+redundancy and repair, SMB, NFS, WebDAV and SFTP shares, the web app, and
+importing a pool on new hardware, all covered by automated tests. It's young
+software: keep an independent backup of anything you can't afford to lose.
 
-Not there yet: SMB and NFS shares (planned through a FUSE mount with Samba),
-volume snapshots, and cloud key management (KMS). See the
-[roadmap notes](AGENTS.md#status).
+Not there yet: volume snapshots, symbolic links and file ownership, and
+cloud key management (KMS). See the [roadmap notes](AGENTS.md#status).
 
 ## For developers
 
@@ -142,6 +155,7 @@ Everything builds and tests in Docker; no local Go or Node is needed.
 
 ```bash
 docker compose -f build/docker/compose.test.yaml run --rm test   # Go: format, vet, race-enabled tests
+docker compose -f build/docker/compose.test.yaml run --rm shares # FUSE and SMB tests (needs /dev/fuse)
 docker compose -f build/docker/compose.test.yaml run --rm web    # web app: type-check, tests, build
 ```
 
@@ -152,7 +166,7 @@ scenario-to-test matrix:
 | --- | --- | --- |
 | 1. Pool | Provider drivers, placement, mirroring and parity, repair, cache | [layer1.md](docs/architecture/layer1.md) |
 | 2. Encryption | Per-file keys, authenticated encrypted frames, sealed secrets | [layer2.md](docs/architecture/layer2.md) |
-| 3. Files and shares | Volumes, directories, quotas, copy-on-write, WebDAV, SFTP | [layer3.md](docs/architecture/layer3.md) |
+| 3. Files and shares | Volumes, directories, quotas, copy-on-write, SMB, NFS, WebDAV, SFTP | [layer3.md](docs/architecture/layer3.md) |
 | 4. Server and web app | Users, accounts, pool lifecycle, JSON API, React app | [layer4.md](docs/architecture/layer4.md) |
 
 Start with [AGENTS.md](AGENTS.md), the project guide for people and AI tools;
@@ -166,7 +180,7 @@ and [releasing](docs/operations/releasing.md).
 ```
 build/       Container and packaging inputs
 configs/     Example configuration
-deployments/ Compose file for running a node
+deployments/ Compose files for running a node (compose.smb.yaml adds SMB and NFS)
 docs/        Architecture, decision records, operations, session history
 src/         Go module sources
   cmd/         tritond (daemon), tritonctl (admin CLI, not written yet)
@@ -175,7 +189,8 @@ src/         Go module sources
                      cache, pool format, stack lifecycle
     crypto/      L2  framed AEAD, per-file keys, sealed blobs; keys/ for KEKs
     vfs/         L3a volumes, files, copy-on-write; meta/ is the namespace DB
-    adapter/     L3b webdav/, sftp/ shares; httpapi/ for the web app
+    adapter/     L3b webdav/, sftp/, nfs/, smb/ (Samba over fuse/) shares;
+                     httpapi/ for the web app
     server/      L4  control plane
     webui/       L4  the embedded web app
     e2e/             tests spanning layers

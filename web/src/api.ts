@@ -9,6 +9,8 @@ export interface User {
   /** Linked to the identity provider: signs in there; their password is for shares only. */
   sso: boolean;
   share_password: boolean;
+  /** Has an SMB password: SMB shares need one of their own. */
+  smb_password?: boolean;
 }
 
 /** How people sign in to the web application. */
@@ -26,6 +28,10 @@ export interface State {
   pool: boolean;
   version: string;
   sftp_port: number;
+  /** 0 when NFS is off. */
+  nfs_port?: number;
+  /** Whether SMB shares are on. */
+  smb?: boolean;
   sign_in: SignIn;
 }
 
@@ -152,14 +158,32 @@ export interface Access {
   writable: boolean;
 }
 
+/** NFS clients in a network may use a share; NFS has no user sign-in. */
+export interface NFSAccess {
+  network: string;
+  writable: boolean;
+}
+
 export interface Share {
   name: string;
   volume: string;
   path: string;
   access: Access[];
+  nfs_clients?: NFSAccess[];
   created: string;
   webdav: string;
   sftp?: string;
+  /** smb://host/share, when SMB is on. */
+  smb?: string;
+  /** nfs://host:port/share, when NFS is on. */
+  nfs?: string;
+}
+
+export interface ShareRequest {
+  volume: string;
+  path: string;
+  access: Access[];
+  nfs_clients?: NFSAccess[];
 }
 
 export interface GoogleSettings {
@@ -300,9 +324,10 @@ export const api = {
   deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
 
   shares: () => request<Share[]>("GET", "/api/shares"),
-  createShare: (s: { name: string; volume: string; path: string; access: Access[] }) => request<Share>("POST", "/api/shares", s),
-  updateShare: (name: string, s: { volume: string; path: string; access: Access[] }) =>
-    request<Share>("PUT", `/api/shares/${enc(name)}`, s),
+  createShare: (s: ShareRequest & { name: string }) => request<Share>("POST", "/api/shares", s),
+  updateShare: (name: string, s: ShareRequest) => request<Share>("PUT", `/api/shares/${enc(name)}`, s),
+  userSMBPassword: (name: string) => request<{ password: string }>("POST", `/api/users/${enc(name)}/smb-password`),
+  clearUserSMBPassword: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}/smb-password`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
 
   list: (volume: string, path: string) => request<Entry[]>("GET", `/api/files/${enc(volume)}?path=${enc(path)}`),
@@ -336,6 +361,8 @@ export const api = {
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
+  smbPassword: () => request<{ password: string }>("POST", "/api/me/smb-password"),
+  clearSMBPassword: () => request<void>("DELETE", "/api/me/smb-password"),
 };
 
 /** browser leaves the app for another address; tests replace go. */

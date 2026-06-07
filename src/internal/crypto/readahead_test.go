@@ -137,7 +137,11 @@ func TestReadAheadConcurrentReadsOutOfOrder(t *testing.T) {
 		}
 		wg.Wait()
 	}
-	if gets, _ := f.store.takeGets(); gets > 2*17 {
+	// Reads served out of order sometimes fetch a frame twice: how often
+	// depends on scheduling, and under the race detector runs here take
+	// 35-53 requests. Four per block still catches thrashing (spans evicting
+	// each other took 141) and is far below one per piece.
+	if gets, _ := f.store.takeGets(); gets > 4*17 {
 		t.Fatalf("%d requests for %d pieces of 17 blocks", gets, pieces)
 	}
 

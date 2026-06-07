@@ -31,18 +31,26 @@ func TestOptions(t *testing.T) {
 	if err != nil || o.dataDir != "/var/lib/tritondrive" || o.listen != ":8080" || o.sftpListen != ":2222" || o.cacheBytes != 2<<30 || o.logLevel != slog.LevelInfo {
 		t.Fatalf("defaults = %+v, %v", o, err)
 	}
-	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222"}))
-	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 {
+	if o.nfsListen != "off" || o.smb || o.smbRunDir != "/run/tritondrive" || o.smbPort != 0 {
+		t.Fatalf("NFS and SMB are off by default: %+v", o)
+	}
+	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222",
+		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td"}))
+	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 ||
+		o.nfsListen != ":2049" || o.nfsPublicPort != 20490 || !o.smb || o.smbPort != 4450 || o.smbRunDir != "/tmp/td" {
 		t.Fatalf("options = %+v, %v", o, err)
 	}
 	for name, m := range map[string]map[string]string{
-		"bad size":   {"TD_CACHE_SIZE": "lots"},
-		"bad level":  {"TD_LOG_LEVEL": "loud"},
-		"bad url":    {"TD_PUBLIC_URL": "nas.example.com"},
-		"half tls":   {"TD_TLS_CERT": "/c.pem"},
-		"ftp scheme": {"TD_PUBLIC_URL": "ftp://x"},
-		"bad port":   {"TD_SFTP_PUBLIC_PORT": "70000"},
-		"sqlite url": {"TD_DATABASE_URL": "postgres://db/tritondrive"},
+		"bad size":     {"TD_CACHE_SIZE": "lots"},
+		"bad level":    {"TD_LOG_LEVEL": "loud"},
+		"bad url":      {"TD_PUBLIC_URL": "nas.example.com"},
+		"half tls":     {"TD_TLS_CERT": "/c.pem"},
+		"ftp scheme":   {"TD_PUBLIC_URL": "ftp://x"},
+		"bad port":     {"TD_SFTP_PUBLIC_PORT": "70000"},
+		"bad nfs port": {"TD_NFS_PUBLIC_PORT": "0"},
+		"bad smb port": {"TD_SMB_PORT": "x"},
+		"smb yes":      {"TD_SMB": "yes"},
+		"sqlite url":   {"TD_DATABASE_URL": "postgres://db/tritondrive"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -187,11 +195,11 @@ func TestKeys(t *testing.T) {
 
 // daemon runs tritond on loopback ports in a temporary data directory.
 type daemon struct {
-	t          *testing.T
-	o          options
-	http, sftp string
-	cancel     context.CancelFunc
-	done       chan error
+	t               *testing.T
+	o               options
+	http, sftp, nfs string
+	cancel          context.CancelFunc
+	done            chan error
 }
 
 func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
@@ -206,11 +214,11 @@ func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &daemon{t: t, o: o, cancel: cancel, done: make(chan error, 1)}
-	addrs := make(chan [2]string, 1)
-	go func() { d.done <- serve(ctx, o, io.Discard, func(h, s string) { addrs <- [2]string{h, s} }) }()
+	addrs := make(chan listening, 1)
+	go func() { d.done <- serve(ctx, o, io.Discard, func(a listening) { addrs <- a }) }()
 	select {
 	case a := <-addrs:
-		d.http, d.sftp = "http://"+a[0], a[1]
+		d.http, d.sftp, d.nfs = "http://"+a.http, a.sftp, a.nfs
 	case err := <-d.done:
 		t.Fatalf("daemon did not start: %v", err)
 	case <-time.After(30 * time.Second):

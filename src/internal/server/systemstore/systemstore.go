@@ -38,6 +38,12 @@ type User struct {
 	// Issuer and Subject link the user to an identity provider; empty when
 	// not linked.
 	Issuer, Subject string
+	// SMB is the sealed NT hash of the user's SMB password; empty when they
+	// have none. SMBUID is the Unix user id Samba acts as for them,
+	// allocated with their first SMB password and never given to anyone
+	// else; 0 if none.
+	SMB    []byte
+	SMBUID int64
 }
 
 // Session is a signed-in browser.
@@ -86,7 +92,8 @@ type Share struct {
 	ID                 int64
 	Name, Volume, Path string
 	Created            time.Time
-	Access             []Access // by user name
+	Access             []Access    // by user name
+	NFS                []NFSAccess // by network
 }
 
 // Access is one user's access to a share.
@@ -95,11 +102,26 @@ type Access struct {
 	Writable bool
 }
 
+// NFSAccess lets NFS clients in a network use a share. NFS has no user
+// sign-in, so access is by client address.
+type NFSAccess struct {
+	Network  string // a CIDR prefix, such as 192.168.1.0/24
+	Writable bool
+}
+
 // Grant is a share as one of its users may use it.
 type Grant struct {
+	ID                  int64 // the share's id
 	Share, Volume, Path string
 	Writable            bool
 	Created             time.Time
+}
+
+// NFSGrant is one network's access to a share.
+type NFSGrant struct {
+	ID                           int64 // the share's id
+	Share, Volume, Path, Network string
+	Writable                     bool
 }
 
 // OAuthState is a Google sign-in in progress, started by an administrator.
@@ -149,6 +171,11 @@ type Tx interface {
 	CreateUser(u User) (int64, error)
 	SetUserHash(id int64, hash []byte) error
 	SetUserAdmin(id int64, admin bool) error
+	// SetUserSMB sets a user's sealed SMB hash (nil removes it) and SMB
+	// user id; ErrExists if another user has that id.
+	SetUserSMB(id int64, sealed []byte, uid int64) error
+	// UserBySMBUID returns the user Samba acts as with a Unix user id.
+	UserBySMBUID(uid int64) (User, error)
 	// DeleteUser removes a user with their sessions, share access and
 	// login links.
 	DeleteUser(id int64) error
@@ -179,14 +206,17 @@ type Tx interface {
 	DeletePool() error
 
 	// Shares.
-	Shares() ([]Share, error) // by name, access by user name
+	Shares() ([]Share, error) // by name, access by user name, NFS access by network
 	CreateShare(sh Share) (int64, error)
-	// UpdateShare changes a share's volume, folder and access list.
+	// UpdateShare changes a share's volume, folder and access lists.
 	UpdateShare(sh Share) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.
 	GrantsFor(user string) ([]Grant, error)
+	// NFSGrants lists every network's access to every share, by share
+	// name and network.
+	NFSGrants() ([]NFSGrant, error)
 
 	// Short-lived states. Put removes expired ones; Take returns one and
 	// removes it, whatever its expiry.

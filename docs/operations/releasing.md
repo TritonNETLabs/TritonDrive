@@ -1,10 +1,14 @@
 # Releasing: images on Docker Hub
 
-`.github/workflows/ci.yml` builds, tests and publishes the image. On every
-push and pull request it runs the Go tests, the web tests, then builds the
-runtime image for **linux/amd64 and linux/arm64** and smoke-tests it (starts
-it; checks `/healthz`, the API, the embedded web app, the SFTP banner and the
-image's health check). It **publishes** only when both are true:
+`.github/workflows/ci.yml` builds, tests and publishes two images: the
+default one, and the one with Samba for SMB shares (ADR-0020), whose tags
+end in `-smb` (`edge-smb`, `1.4.2-smb`, `latest-smb`, ...). On every push
+and pull request it runs the Go tests, the FUSE and SMB tests, the web
+tests, then builds both runtime images for **linux/amd64 and linux/arm64**
+(the SMB image under QEMU for arm64) and smoke-tests them: `/healthz`, the
+API, the embedded web app, the SFTP banner and the image's health check;
+for the SMB image, that SMB and NFS answer and the shares are mounted. It
+**publishes** only when both are true:
 
 - the run is for `master` or a version tag `v1.2.3`, and
 - the Docker Hub secrets below are set.
@@ -18,6 +22,8 @@ test the image without publishing. If any test fails, nothing is published.
 | tag `v1.4.2` | `1.4.2`, `1.4`, `1`, `latest`, `sha-<commit>` |
 | tag `v0.3.0` | `0.3.0`, `0.3`, `latest`, `sha-<commit>` (no `0`) |
 | tag `v2.0.0-rc.1` | `2.0.0-rc.1`, `sha-<commit>` (pre-releases never become `latest`) |
+
+The SMB image gets each of these with `-smb` appended.
 
 Published images carry OCI labels, build provenance and an SBOM.
 

@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users } from "lucide-react";
-import { api, type Access, type Share, type SignIn, type User, type Volume } from "../api";
+import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users } from "lucide-react";
+import { api, type Access, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
 import {
   Alert,
   Avatar,
@@ -29,8 +29,25 @@ export function absolute(addr: string) {
   return addr.startsWith("/") ? window.location.origin + addr : addr;
 }
 
+/** uncPath turns smb://host/share into \\host\share, as Windows writes it. */
+export function uncPath(smb: string) {
+  const m = /^smb:\/\/([^/]+)\/(.+)$/.exec(smb);
+  return m ? `\\\\${m[1]}\\${m[2]}` : smb;
+}
+
+/** nfsParts splits nfs://host:port/share. */
+export function nfsParts(nfs: string) {
+  const m = /^nfs:\/\/(.+):(\d+)\/(.+)$/.exec(nfs);
+  return m ? { host: m[1], port: Number(m[2]), share: m[3] } : null;
+}
+
+/** protocols names the ways a share can be reached. */
+function protocols(s: Share, sftpPort: number) {
+  return ["WebDAV", (s.sftp || sftpPort) && "SFTP", s.smb && "SMB", s.nfs && "NFS"].filter(Boolean).join(" · ");
+}
+
 /** Shares manages share users and the shares they can reach. */
-export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: number; signIn?: SignIn }) {
+export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password: true } }: { sftpPort: number; nfsPort?: number; smb?: boolean; signIn?: SignIn }) {
   const shares = useLoad(() => api.shares());
   const users = useLoad(() => api.users());
   const volumes = useLoad(() => api.volumes());
@@ -46,7 +63,11 @@ export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: nu
   );
   return (
     <>
-      <PageHeader title="Shares" subtitle="A share exposes a folder of a volume to chosen users. Map it as a network drive over WebDAV, or connect with any SFTP client." actions={create} />
+      <PageHeader
+        title="Shares"
+        subtitle={`A share exposes a folder of a volume to chosen users. Map it as a network drive over ${smb ? "SMB or " : ""}WebDAV, or connect with any SFTP client${nfsPort ? "; computers on your network can also mount it over NFS" : ""}.`}
+        actions={create}
+      />
       <ErrorBanner error={shares.error} />
       {!shares.data && !shares.error && <Loading rows={2} />}
       {volumes.data?.length === 0 && (
@@ -93,6 +114,12 @@ export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: nu
                       {a.user} · {a.writable ? "read & write" : "read only"}
                     </span>
                   ))}
+                  {(s.nfs_clients ?? []).map((n) => (
+                    <span key={n.network} className="badge mono" style={{ height: 26 }} title="NFS clients in this network">
+                      <Network size={12} aria-hidden />
+                      {n.network} · {n.writable ? "read & write" : "read only"}
+                    </span>
+                  ))}
                 </div>
               </div>
               <div>
@@ -100,7 +127,7 @@ export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: nu
                 <CopyField value={absolute(s.webdav)} label="WebDAV address" />
               </div>
               <div className="spread">
-                <span className="faint small">{s.sftp || sftpPort ? "Also over SFTP" : "WebDAV only"}</span>
+                <span className="faint small">{protocols(s, sftpPort)}</span>
                 <Button size="sm" variant="ghost" icon={Plug} onClick={() => setConnecting(s)}>
                   How to connect
                 </Button>
@@ -110,13 +137,14 @@ export function Shares({ sftpPort, signIn = { password: true } }: { sftpPort: nu
         </div>
       )}
       <div style={{ marginTop: 24 }}>
-        <UsersSection users={users} signIn={signIn} />
+        <UsersSection users={users} signIn={signIn} smb={smb} />
       </div>
       {editing && volumes.data && users.data && (
         <ShareDialog
           share={editing === "new" ? null : editing}
           volumes={volumes.data}
           users={users.data}
+          nfs={nfsPort > 0}
           onClose={() => setEditing(null)}
           onSaved={(name, created) => {
             setEditing(null);
@@ -148,6 +176,7 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
   const dav = absolute(share.webdav);
   const host = window.location.hostname;
   const sftp = share.sftp ?? (sftpPort > 0 ? `sftp://${host}:${sftpPort}/${share.name}` : "");
+  const nfs = share.nfs ? nfsParts(share.nfs) : null;
   const os = [
     { icon: Monitor, name: "Windows", text: <>File Explorer → This PC → <em>Map network drive</em>, paste the address, and tick <em>Connect using different credentials</em>.</> },
     { icon: Apple, name: "macOS", text: <>Finder → Go → <em>Connect to Server</em> (⌘K), and paste the address.</> },
@@ -171,6 +200,27 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
           </div>
           <Alert tone="warn">Windows only signs in to WebDAV over HTTPS unless reconfigured.</Alert>
         </div>
+        {share.smb && (
+          <div>
+            <div className="copy-label">SMB — Windows and Mac network drives</div>
+            <CopyField value={uncPath(share.smb)} label="SMB address" />
+            <div className="stack" style={{ gap: 10, marginTop: 12 }}>
+              {[
+                { icon: Monitor, name: "Windows", text: <>File Explorer → This PC → <em>Map network drive</em>, and paste <code>{uncPath(share.smb)}</code>.</> },
+                { icon: Apple, name: "macOS", text: <>Finder → Go → <em>Connect to Server</em> (⌘K), and paste <code>{share.smb}</code>.</> },
+                { icon: Terminal, name: "Linux", text: <><code>sudo mount -t cifs //{share.smb.slice(6)} /mnt/{share.name} -o username=you,seal</code></> },
+              ].map((o) => (
+                <div key={o.name} className="row" style={{ alignItems: "flex-start" }}>
+                  <o.icon size={16} className="faint" style={{ marginTop: 2, flex: "none" }} aria-hidden />
+                  <div className="small">
+                    <strong>{o.name}:</strong> <span className="muted">{o.text}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <Alert tone="info">SMB signs in with your SMB password, not your share password: make one on your My shares or Settings page.</Alert>
+          </div>
+        )}
         {sftp && (
           <div>
             <div className="copy-label">SFTP</div>
@@ -180,24 +230,40 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
             </p>
           </div>
         )}
+        {nfs && (
+          <div>
+            <div className="copy-label">NFS — Linux and macOS, on your own network</div>
+            <CopyField value={`sudo mount -t nfs -o vers=3,proto=tcp,port=${nfs.port},mountport=${nfs.port},nolock ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFS mount command" />
+            <p className="muted small" style={{ marginTop: 8 }}>
+              On macOS use <code>-o vers=3,tcp,port={nfs.port},mountport={nfs.port},nolocks</code>. NFS has no passwords: only computers in the networks listed on the share can mount it.
+            </p>
+          </div>
+        )}
       </div>
     </Modal>
   );
 }
 
-function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: User[]; onClose: () => void; onSaved: (name: string, created: boolean) => void }) {
+function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: User[]; nfs?: boolean; onClose: () => void; onSaved: (name: string, created: boolean) => void }) {
   const s = props.share;
   const [name, setName] = useState(s?.name ?? "");
   const [volume, setVolume] = useState(s?.volume ?? props.volumes[0]?.name ?? "");
   const [path, setPath] = useState(s?.path ?? "/");
   const [access, setAccess] = useState<Access[]>(s?.access ?? []);
+  const [clients, setClients] = useState<NFSAccess[]>(s?.nfs_clients ?? []);
+  const [network, setNetwork] = useState("");
   const act = useAction();
   const level = (u: string) => access.find((a) => a.user === u);
   const setLevel = (u: string, v: "none" | "ro" | "rw") =>
     setAccess((list) => [...list.filter((a) => a.user !== u), ...(v === "none" ? [] : [{ user: u, writable: v === "rw" }])]);
+  const addNetwork = () => {
+    const n = network.trim();
+    if (n && !clients.some((c) => c.network === n)) setClients([...clients, { network: n, writable: false }]);
+    setNetwork("");
+  };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { volume, path, access };
+    const body = { volume, path, access, nfs_clients: clients };
     const n = s ? s.name : name.trim();
     if (await act.run(() => (s ? api.updateShare(s.name, body) : api.createShare({ name: n, ...body })))) props.onSaved(n, !s);
   };
@@ -233,6 +299,44 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
               })}
             </div>
           </fieldset>
+          {props.nfs && (
+            <fieldset>
+              <legend>NFS clients</legend>
+              <p className="muted small" style={{ marginTop: 0 }}>
+                NFS has no passwords and no encryption: any computer in these networks can mount the share. List only your own network or VPN.
+              </p>
+              {clients.length > 0 && (
+                <div className="card" style={{ boxShadow: "none", marginBottom: 10 }}>
+                  {clients.map((c, i) => (
+                    <div key={c.network} className="spread" style={{ padding: "8px 12px", borderTop: i ? "1px solid var(--border)" : undefined }}>
+                      <span className="mono">{c.network}</span>
+                      <span className="row" style={{ gap: 6 }}>
+                        <select
+                          className="input"
+                          style={{ width: 150, height: 32 }}
+                          aria-label={`NFS access for ${c.network}`}
+                          value={c.writable ? "rw" : "ro"}
+                          onChange={(e) => setClients(clients.map((x) => (x.network === c.network ? { ...x, writable: e.target.value === "rw" } : x)))}
+                        >
+                          <option value="ro">Read only</option>
+                          <option value="rw">Read & write</option>
+                        </select>
+                        <Button type="button" size="sm" variant="ghost" icon={Trash2} aria-label={`Remove ${c.network}`} onClick={() => setClients(clients.filter((x) => x.network !== c.network))} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+                <div style={{ flex: 1 }}>
+                  <TextField label="Network" value={network} onChange={setNetwork} placeholder="192.168.1.0/24 or 192.168.1.20" mono />
+                </div>
+                <Button type="button" icon={Plus} onClick={addNetwork} disabled={!network.trim()}>
+                  Add
+                </Button>
+              </div>
+            </fieldset>
+          )}
           <ErrorBanner error={act.error} />
         </div>
         <div className="modal-foot">
@@ -248,13 +352,28 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   );
 }
 
-function UsersSection({ users, signIn }: { users: ReturnType<typeof useLoad<User[]>>; signIn: SignIn }) {
+function UsersSection({ users, signIn, smb = false }: { users: ReturnType<typeof useLoad<User[]>>; signIn: SignIn; smb?: boolean }) {
   const sso = signIn.sso;
   const [adding, setAdding] = useState(false);
   const [password, setPassword] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
+  const [smbMade, setSMBMade] = useState<{ user: string; password: string } | null>(null);
   const act = useAction();
   const toast = useToast();
+  const makeSMB = (u: User) =>
+    act
+      .run(async () => {
+        const r = await api.userSMBPassword(u.name);
+        setSMBMade({ user: u.name, password: r.password });
+      })
+      .then(users.reload);
+  const clearSMB = (u: User) =>
+    act
+      .run(async () => {
+        await api.clearUserSMBPassword(u.name);
+        toast("ok", `${u.name} has no SMB password now`);
+      })
+      .then(users.reload);
   const setRole = (u: User) =>
     act
       .run(async () => {
@@ -308,6 +427,7 @@ function UsersSection({ users, signIn }: { users: ReturnType<typeof useLoad<User
                 <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                   {u.admin ? <Badge tone="accent">Administrator</Badge> : <Badge>Share user</Badge>}
                   {u.sso && !u.share_password && <Badge tone="warn">No share password</Badge>}
+                  {smb && u.smb_password && <Badge title="Has an SMB password">SMB</Badge>}
                 </span>
               </td>
               <td className="actions-cell">
@@ -315,6 +435,8 @@ function UsersSection({ users, signIn }: { users: ReturnType<typeof useLoad<User
                   label={`Actions for ${u.name}`}
                   items={[
                     { label: sso ? "Set share password" : "Set password", icon: KeyRound, onSelect: () => setPassword(u) },
+                    smb && { label: u.smb_password ? "Make a new SMB password" : "Make an SMB password", icon: KeyRound, onSelect: () => makeSMB(u) },
+                    smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
                     !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
                     { label: "Delete user", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
                   ]}
@@ -335,6 +457,21 @@ function UsersSection({ users, signIn }: { users: ReturnType<typeof useLoad<User
         />
       )}
       {password && <UserDialog user={password} onClose={() => setPassword(null)} onSaved={users.reload} />}
+      {smbMade && (
+        <Modal title={`SMB password for ${smbMade.user}`} icon={KeyRound} onClose={() => setSMBMade(null)}>
+          <div className="modal-body">
+            <Alert tone="ok" title="Copy it now: it won't be shown again">
+              Give it to {smbMade.user} to sign in to SMB shares as <strong>{smbMade.user}</strong>. Any older SMB password has stopped working.
+            </Alert>
+            <CopyField value={smbMade.password} label="SMB password" />
+          </div>
+          <div className="modal-foot">
+            <Button variant="primary" onClick={() => setSMBMade(null)}>
+              Done
+            </Button>
+          </div>
+        </Modal>
+      )}
       {deleting && (
         <Confirm
           title={`Delete ${deleting.name}?`}

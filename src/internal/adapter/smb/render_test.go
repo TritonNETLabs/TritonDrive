@@ -1,0 +1,99 @@
+package smb
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+)
+
+var testUsers = []adapter.SMBUser{
+	{Name: "alice", UID: 100001, NT: []byte{0x88, 0x46, 0xf7, 0xea, 0xee, 0x8f, 0xb1, 0x17, 0xad, 0x06, 0xbd, 0xd8, 0x30, 0xb7, 0x58, 0x6c}},
+	{Name: "bob", UID: 100002, NT: make([]byte, 16)},
+}
+
+func TestRenderConf(t *testing.T) {
+	p := paths{dir: "/run/td/smb"}
+	conf, skipped := renderConf(p, "/run/td/shares", 4450, testUsers, map[string]map[string]bool{
+		"Media":    {"alice": true, "bob": false, "carol": true}, // carol has no SMB password
+		"docs":     {"bob": true},
+		"nobody":   {"carol": true}, // nobody with an SMB password: left out
+		"homes":    {"alice": true}, // a name Samba reserves
+		"media":    {"alice": true}, // clashes with Media, which sorts first: SMB names ignore case
+		"readonly": {"alice": false},
+	})
+	for _, want := range []string{
+		"smb ports = 4450",
+		"passdb backend = smbpasswd:/run/td/smb/smbpasswd",
+		"username map = /run/td/smb/users.map",
+		"server min protocol = SMB3_00",
+		"server smb encrypt = required",
+		"ntlm auth = ntlmv2-only",
+		"map to guest = Never",
+		"invalid users = root",
+		"\n[Media]\n\tpath = /run/td/shares/Media\n\tvalid users = td-alice td-bob\n\tread only = yes\n\twrite list = td-alice\n",
+		"\n[docs]\n\tpath = /run/td/shares/docs\n\tvalid users = td-bob\n\tread only = yes\n\twrite list = td-bob\n",
+		"\n[readonly]\n\tpath = /run/td/shares/readonly\n\tvalid users = td-alice\n\tread only = yes\n\tbrowseable",
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("smb.conf lacks %q", want)
+		}
+	}
+	for _, absent := range []string{"[nobody]", "[homes]", "[media]", "carol"} {
+		if strings.Contains(conf, absent) {
+			t.Errorf("smb.conf has %q", absent)
+		}
+	}
+	if len(skipped) != 2 || !strings.HasPrefix(skipped[0], "homes:") || !strings.HasPrefix(skipped[1], "media: SMB names ignore case, and Media") {
+		t.Errorf("skipped = %q", skipped)
+	}
+	// Nothing but users and shares: the same input, the same file.
+	again, _ := renderConf(p, "/run/td/shares", 4450, testUsers, map[string]map[string]bool{
+		"Media": {"bob": false, "alice": true, "carol": true}, "docs": {"bob": true}, "nobody": {"carol": true},
+		"homes": {"alice": true}, "media": {"alice": true}, "readonly": {"alice": false},
+	})
+	if again != conf {
+		t.Error("rendering is not deterministic")
+	}
+}
+
+func TestRenderAccounts(t *testing.T) {
+	when := time.Unix(0x6543210F, 0)
+	if got, want := renderPassdb(testUsers, when),
+		"td-alice:100001:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:8846F7EAEE8FB117AD06BDD830B7586C:[U          ]:LCT-6543210F:\n"+
+			"td-bob:100002:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:00000000000000000000000000000000:[U          ]:LCT-6543210F:\n"; got != want {
+		t.Errorf("smbpasswd =\n%s\nwant\n%s", got, want)
+	}
+	if got := renderUserMap(testUsers); got != "!td-alice = alice\n!td-bob = bob\n" {
+		t.Errorf("user map = %q", got)
+	}
+
+	base := "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" +
+		"td-old:x:100009:100000:TritonDrive SMB user:/nonexistent:/usr/sbin/nologin\n"
+	got := string(mergePasswd([]byte(base), testUsers))
+	want := "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" +
+		"td-alice:x:100001:100000:TritonDrive SMB user:/nonexistent:/usr/sbin/nologin\n" +
+		"td-bob:x:100002:100000:TritonDrive SMB user:/nonexistent:/usr/sbin/nologin\n"
+	if got != want {
+		t.Errorf("passwd =\n%s\nwant\n%s", got, want)
+	}
+	if again := string(mergePasswd([]byte(got), testUsers)); again != got {
+		t.Error("merging twice changed the file")
+	}
+	if got := string(mergePasswd([]byte(got), nil)); got != "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" {
+		t.Errorf("without users = %q", got)
+	}
+	group := "root:x:0:\nusers:x:100:"
+	g := string(mergeGroup([]byte(group)))
+	if g != "root:x:0:\nusers:x:100:\ntritondrive:x:100000:\n" {
+		t.Errorf("group = %q", g)
+	}
+	if string(mergeGroup([]byte(g))) != g {
+		t.Error("the group was added twice")
+	}
+	// A TritonDrive user called root is never the system's root.
+	if UnixName("root") != "td-root" {
+		t.Error(UnixName("root"))
+	}
+}

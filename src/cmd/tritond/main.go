@@ -6,6 +6,14 @@
 //	TD_LISTEN        web, API and WebDAV address     :8080
 //	TD_SFTP_LISTEN   SFTP address, or "off"          :2222
 //	TD_SFTP_PUBLIC_PORT  SFTP port shown to people   the listening port
+//	TD_NFS_LISTEN    NFS address (NFSv3 and MOUNT    off
+//	                 on one port), e.g. :2049
+//	TD_NFS_PUBLIC_PORT   NFS port shown to people    the listening port
+//	TD_SMB           SMB shares through Samba:       off
+//	                 on needs Linux, root, /dev/fuse and CAP_SYS_ADMIN
+//	                 (the runtime-smb image)
+//	TD_SMB_PORT      Samba's port                    445
+//	TD_SMB_RUN_DIR   mount and Samba state (tmpfs)   /run/tritondrive
 //	TD_PUBLIC_URL    how people reach the web app    (none)
 //	TD_KEK           key URI (local:///..., env://)  local key file in TD_DATA_DIR, created on first start
 //	TD_CACHE_SIZE    local block cache, e.g. 4GiB    2GiB; 0 disables
@@ -62,7 +70,9 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/sftp"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/smb"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/webdav"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
@@ -105,8 +115,10 @@ func main() {
 // options is the daemon's configuration.
 type options struct {
 	dataDir, listen, sftpListen, publicURL, kek string
+	nfsListen, smbRunDir                        string
+	smb                                         bool
 	cacheBytes                                  int64
-	sftpPublicPort                              int
+	sftpPublicPort, nfsPublicPort, smbPort      int
 	tlsCert, tlsKey                             string
 	logLevel                                    slog.Level
 	oidc                                        *server.OIDCConfig
@@ -128,6 +140,8 @@ func loadOptions(env func(string) string) (options, error) {
 		dataDir:     get("TD_DATA_DIR", "/var/lib/tritondrive"),
 		listen:      get("TD_LISTEN", ":8080"),
 		sftpListen:  get("TD_SFTP_LISTEN", ":2222"),
+		nfsListen:   get("TD_NFS_LISTEN", "off"),
+		smbRunDir:   get("TD_SMB_RUN_DIR", "/run/tritondrive"),
 		publicURL:   strings.TrimRight(get("TD_PUBLIC_URL", ""), "/"),
 		kek:         get("TD_KEK", ""),
 		tlsCert:     get("TD_TLS_CERT", ""),
@@ -146,9 +160,18 @@ func loadOptions(env func(string) string) (options, error) {
 	if o.metricsToken != "" && len(o.metricsToken) < 16 {
 		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
 	}
-	if p := get("TD_SFTP_PUBLIC_PORT", ""); p != "" {
-		if o.sftpPublicPort, err = strconv.Atoi(p); err != nil || o.sftpPublicPort <= 0 || o.sftpPublicPort > 65535 {
-			return o, fmt.Errorf("TD_SFTP_PUBLIC_PORT %q: want a port number", p)
+	switch v := get("TD_SMB", "off"); v {
+	case "on":
+		o.smb = true
+	case "off":
+	default:
+		return o, fmt.Errorf("TD_SMB %q: want on or off", v)
+	}
+	for name, port := range map[string]*int{"TD_SFTP_PUBLIC_PORT": &o.sftpPublicPort, "TD_NFS_PUBLIC_PORT": &o.nfsPublicPort, "TD_SMB_PORT": &o.smbPort} {
+		if p := get(name, ""); p != "" {
+			if *port, err = strconv.Atoi(p); err != nil || *port <= 0 || *port > 65535 {
+				return o, fmt.Errorf("%s %q: want a port number", name, p)
+			}
 		}
 	}
 	if o.cacheBytes, err = parseSize(get("TD_CACHE_SIZE", "2GiB")); err != nil {
@@ -364,8 +387,13 @@ func healthcheck(env func(string) string) error {
 	return nil
 }
 
+// listening is where a started daemon listens; empty for what is off.
+type listening struct {
+	http, sftp, nfs string
+}
+
 // run serves until ctx ends. ready, if set, is told the listening addresses.
-func run(ctx context.Context, env func(string) string, logOut io.Writer, ready func(httpAddr, sftpAddr string)) error {
+func run(ctx context.Context, env func(string) string, logOut io.Writer, ready func(listening)) error {
 	o, err := loadOptions(env)
 	if err != nil {
 		return err
@@ -373,7 +401,23 @@ func run(ctx context.Context, env func(string) string, logOut io.Writer, ready f
 	return serve(ctx, o, logOut, ready)
 }
 
-func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr, sftpAddr string)) error {
+// listen opens a protocol's listener unless addr is "off", and returns it
+// with the port to show people: public if set, else the listening one.
+func listen(name, addr string, public int) (net.Listener, int, error) {
+	if addr == "off" {
+		return nil, 0, nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%s: %w", name, err)
+	}
+	if public > 0 {
+		return ln, public, nil
+	}
+	return ln, ln.Addr().(*net.TCPAddr).Port, nil
+}
+
+func serve(ctx context.Context, o options, logOut io.Writer, ready func(listening)) error {
 	log := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: o.logLevel}))
 	if err := os.MkdirAll(o.dataDir, 0o700); err != nil {
 		return err
@@ -382,21 +426,23 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	if err != nil {
 		return err
 	}
-	sftpPort := 0
-	var sftpLn net.Listener
-	if o.sftpListen != "off" {
-		if sftpLn, err = net.Listen("tcp", o.sftpListen); err != nil {
-			return fmt.Errorf("SFTP: %w", err)
-		}
+	sftpLn, sftpPort, err := listen("SFTP", o.sftpListen, o.sftpPublicPort)
+	if err != nil {
+		return err
+	}
+	if sftpLn != nil {
 		defer sftpLn.Close()
-		sftpPort = sftpLn.Addr().(*net.TCPAddr).Port
-		if o.sftpPublicPort > 0 {
-			sftpPort = o.sftpPublicPort
-		}
+	}
+	nfsLn, nfsPort, err := listen("NFS", o.nfsListen, o.nfsPublicPort)
+	if err != nil {
+		return err
+	}
+	if nfsLn != nil {
+		defer nfsLn.Close()
 	}
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
-		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort,
+		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb,
 		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
 	})
@@ -405,8 +451,20 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	}
 	defer srv.Close()
 
+	if o.smb {
+		smbSrv, err := smb.Start(ctx, smb.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, RunDir: o.smbRunDir, Port: o.smbPort})
+		if err != nil {
+			return fmt.Errorf("SMB: %w", err)
+		}
+		defer func() {
+			if err := smbSrv.Close(); err != nil {
+				log.Warn("SMB: stopping failed", "err", err)
+			}
+		}()
+	}
+
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
-		Version: version, SFTPPort: sftpPort, Log: log}
+		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, Log: log}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", metrics.API(api.Handler()))
 	mux.Handle("/dav/", &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Log: func(r *http.Request, err error) {
@@ -428,7 +486,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	}
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 
-	errs := make(chan error, 2)
+	errs := make(chan error, 4)
 	go func() {
 		if o.tlsCert != "" {
 			errs <- hs.ServeTLS(httpLn, o.tlsCert, o.tlsKey)
@@ -436,8 +494,8 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 			errs <- hs.Serve(httpLn)
 		}
 	}()
+	at := listening{http: httpLn.Addr().String()}
 	var ss *sftp.Server
-	sftpAddr := ""
 	if sftpLn != nil {
 		key, err := sftp.LoadOrCreateHostKey(filepath.Join(o.dataDir, "ssh_host_ed25519_key"))
 		if err != nil {
@@ -446,16 +504,22 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 		}
 		ss = &sftp.Server{Dir: srv, HostKey: key, Observe: metrics.Shares(), Logf: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) }}
 		go func() { errs <- ss.Serve(ctx, sftpLn) }()
-		sftpAddr = sftpLn.Addr().String()
+		at.sftp = sftpLn.Addr().String()
+	}
+	var ns *nfs.Server
+	if nfsLn != nil {
+		ns = nfs.New(nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log})
+		go func() { errs <- ns.Serve(nfsLn) }()
+		at.nfs = nfsLn.Addr().String()
 	}
 	signIn := "password"
 	if o.oidc != nil {
 		signIn = "oidc " + o.oidc.Issuer
 	}
-	log.Info("tritond started", "version", version, "http", httpLn.Addr().String(), "sftp", sftpAddr, "data", o.dataDir, "sign_in", signIn,
+	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "data", o.dataDir, "sign_in", signIn,
 		"metrics", o.metricsToken != "")
 	if ready != nil {
-		ready(httpLn.Addr().String(), sftpAddr)
+		ready(at)
 	}
 
 	var runErr error
@@ -469,6 +533,11 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(httpAddr
 	hs.Shutdown(shutdown)
 	if ss != nil {
 		ss.Shutdown(shutdown)
+	}
+	if ns != nil {
+		if err := ns.Close(); err != nil {
+			log.Warn("NFS: committing open files failed", "err", err)
+		}
 	}
 	if errors.Is(runErr, http.ErrServerClosed) || errors.Is(runErr, sftp.ErrClosed) {
 		runErr = nil

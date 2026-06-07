@@ -9,6 +9,9 @@ Everything runs in Docker, the same way locally and in CI
 # Everything CI runs: gofmt check, go vet, all unit tests with -race
 docker compose -f build/docker/compose.test.yaml run --rm test
 
+# The FUSE mount and SMB through real Samba: root, /dev/fuse, CAP_SYS_ADMIN
+docker compose -f build/docker/compose.test.yaml run --rm shares
+
 # The web application: type-check, vitest, production build
 docker compose -f build/docker/compose.test.yaml run --rm web
 
@@ -89,6 +92,9 @@ Each scenario is listed against its test in
 | `adapter` | Share paths cannot escape their folder. |
 | `adapter/webdav` | Real HTTP requests: Basic auth, read-write and read-only shares, PUT/GET/range/MKCOL/MOVE/COPY/LOCK/DELETE, confinement. |
 | `adapter/sftp` | A real SSH + SFTP client: sign-in, the share list, every file operation, read-only shares, confinement, revocation mid-session, quota errors, shutdown, host keys. |
+| `adapter/nfs` | A real NFSv3 client over TCP: access by client address on every request, files and directories, unstable writes held until COMMIT and gathered into whole blocks, the write verifier across restarts, idle commits, handles across renames and restarts and refused when forged or outside the share, ACCESS and owners, read-only shares, exclusive create, NOSPC and NOTEMPTY. |
+| `adapter/fuse` | A real FUSE mount (the `shares` service: root, `/dev/fuse`), used as different Unix users: reading and writing, read-only and unknown callers, root's metadata-only access, access checked on every request including open files, renames by other protocols, full volumes, files held open stored, children never inheriting the device. |
+| `adapter/smb` | smb.conf, the password file and the accounts as rendered (everywhere); then real Samba and smbclient (the `shares` service): read-write and read-only users, refused passwords and root, SMB2 refused, sessions encrypted, revocation, a password change ending a live session. |
 | `server` | The control plane: setup, sessions, users, accounts (folder, S3, Google sign-in against a fake Google), the pool lifecycle including growing with an open file and draining, shares, import on a new machine, recovery key, maintenance. |
 | `adapter/httpapi` | Every endpoint over HTTP, CSRF, error statuses, the Google redirect. |
 | `webui` | The embedded application, the placeholder, security headers. |

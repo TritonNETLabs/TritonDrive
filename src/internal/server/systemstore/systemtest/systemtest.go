@@ -128,9 +128,36 @@ func users(t *testing.T, s systemstore.Store) {
 		}
 		return nil
 	})
+	// SMB passwords: a sealed hash and a Unix user id no one else has.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSMB(alice, []byte("sealed-nt"), 100001) })
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetUserSMB(admin, []byte("x"), 100001) }); !errors.Is(err, systemstore.ErrExists) {
+		t.Errorf("a second user with the same SMB user id: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		u, err := tx.UserBySMBUID(100001)
+		if err != nil || u.ID != alice || string(u.SMB) != "sealed-nt" || u.SMBUID != 100001 {
+			t.Errorf("UserBySMBUID = %+v, %v", u, err)
+		}
+		if u, _ := tx.UserByName("admin"); len(u.SMB) != 0 || u.SMBUID != 0 {
+			t.Errorf("a user without an SMB password = %+v", u)
+		}
+		if _, err := tx.UserBySMBUID(100002); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("unknown SMB user id: %v", err)
+		}
+		return nil
+	})
+	// Removing the password keeps the id, so it is never handed out again.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSMB(alice, nil, 100001) })
+	view(t, s, func(tx systemstore.Tx) error {
+		if u, err := tx.UserBySMBUID(100001); err != nil || len(u.SMB) != 0 {
+			t.Errorf("after removing the password = %+v, %v", u, err)
+		}
+		return nil
+	})
 	for name, fn := range map[string]func(systemstore.Tx) error{
 		"SetUserHash":  func(tx systemstore.Tx) error { return tx.SetUserHash(999, nil) },
 		"SetUserAdmin": func(tx systemstore.Tx) error { return tx.SetUserAdmin(999, true) },
+		"SetUserSMB":   func(tx systemstore.Tx) error { return tx.SetUserSMB(999, nil, 0) },
 		"DeleteUser":   func(tx systemstore.Tx) error { return tx.DeleteUser(999) },
 	} {
 		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
@@ -399,12 +426,20 @@ func shares(t *testing.T, s systemstore.Store) {
 	mustUser(t, s, systemstore.User{Name: "amy", Hash: []byte("h"), Created: t0})
 	update(t, s, func(tx systemstore.Tx) error {
 		if _, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/photos", Created: t0,
-			Access: []systemstore.Access{{User: "bob", Writable: false}, {User: "amy", Writable: true}}}); err != nil {
+			Access: []systemstore.Access{{User: "bob", Writable: false}, {User: "amy", Writable: true}},
+			NFS:    []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}, {Network: "10.0.0.7/32"}}}); err != nil {
 			return err
 		}
 		_, err := tx.CreateShare(systemstore.Share{Name: "docs", Volume: "office", Path: "/", Created: t0})
 		return err
 	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateShare(systemstore.Share{Name: "twice", Volume: "v", Path: "/", Created: t0,
+			NFS: []systemstore.NFSAccess{{Network: "10.0.0.0/8"}, {Network: "10.0.0.0/8", Writable: true}}})
+		return err
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Fatalf("a network listed twice: %v", err)
+	}
 	if err := s.Update(ctx, func(tx systemstore.Tx) error {
 		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "x", Path: "/", Created: t0})
 		return err
@@ -433,21 +468,35 @@ func shares(t *testing.T, s systemstore.Store) {
 			t.Errorf("CountSharesOn = %d", n)
 		}
 		g, _ := tx.GrantsFor("amy")
-		if len(g) != 1 || g[0].Share != "photos" || g[0].Volume != "media" || g[0].Path != "/photos" || !g[0].Writable || !g[0].Created.Equal(t0) {
+		if len(g) != 1 || g[0].ID != all[1].ID || g[0].Share != "photos" || g[0].Volume != "media" || g[0].Path != "/photos" || !g[0].Writable || !g[0].Created.Equal(t0) {
 			t.Errorf("GrantsFor = %+v", g)
+		}
+		if n := all[1].NFS; len(n) != 2 || n[0] != (systemstore.NFSAccess{Network: "10.0.0.7/32"}) || n[1] != (systemstore.NFSAccess{Network: "192.168.1.0/24", Writable: true}) {
+			t.Errorf("NFS access = %+v", n)
+		}
+		if all[0].NFS == nil || len(all[0].NFS) != 0 {
+			t.Errorf("a share without NFS access = %+v", all[0].NFS)
+		}
+		ng, _ := tx.NFSGrants()
+		if len(ng) != 2 || ng[0] != (systemstore.NFSGrant{ID: all[1].ID, Share: "photos", Volume: "media", Path: "/photos", Network: "10.0.0.7/32"}) || !ng[1].Writable {
+			t.Errorf("NFSGrants = %+v", ng)
 		}
 		return nil
 	})
 	update(t, s, func(tx systemstore.Tx) error {
-		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}}})
+		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}},
+			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}})
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		all, _ := tx.Shares()
-		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable {
+		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" {
 			t.Errorf("after update: %+v", p)
 		}
 		if g, _ := tx.GrantsFor("amy"); len(g) != 0 {
 			t.Errorf("amy kept access: %+v", g)
+		}
+		if ng, _ := tx.NFSGrants(); len(ng) != 1 || ng[0].Volume != "media2" || ng[0].Path != "/p" {
+			t.Errorf("NFSGrants after update = %+v", ng)
 		}
 		return nil
 	})
@@ -463,6 +512,9 @@ func shares(t *testing.T, s systemstore.Store) {
 	view(t, s, func(tx systemstore.Tx) error {
 		if g, _ := tx.GrantsFor("bob"); len(g) != 0 {
 			t.Errorf("access outlived its share: %+v", g)
+		}
+		if g, _ := tx.NFSGrants(); len(g) != 0 {
+			t.Errorf("NFS access outlived its share: %+v", g)
 		}
 		return nil
 	})
@@ -623,12 +675,17 @@ func concurrent(t *testing.T, s systemstore.Store) {
 // into another, adding only what is missing there.
 func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	mustUser(t, from, systemstore.User{Name: "alice", Hash: []byte("pw"), Admin: true, Created: t0, Issuer: "https://idp", Subject: "s1"})
-	mustUser(t, from, systemstore.User{Name: "bob", Hash: []byte("pw"), Created: t0})
+	bob := mustUser(t, from, systemstore.User{Name: "bob", Hash: []byte("pw"), Created: t0})
+	mustUser(t, from, systemstore.User{Name: "carol", Hash: []byte("pw"), Created: t0})
 	update(t, from, func(tx systemstore.Tx) error {
 		if err := tx.SetSetting("google.client", []byte("sealed")); err != nil {
 			return err
 		}
-		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}}})
+		if err := tx.SetUserSMB(bob, []byte("sealed-nt"), 100001); err != nil {
+			return err
+		}
+		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
+			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}}})
 		return err
 	})
 	snap := filepath.Join(t.TempDir(), "system.db")
@@ -640,7 +697,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	}
 	mustUser(t, into, systemstore.User{Name: "bob", Hash: []byte("local"), Created: t0}) // already here: kept
 	users, shares, err := into.Merge(ctx, snap)
-	if err != nil || users != 1 || shares != 1 {
+	if err != nil || users != 2 || shares != 1 {
 		t.Fatalf("Merge = %d users, %d shares, %v", users, shares, err)
 	}
 	view(t, into, func(tx systemstore.Tx) error {
@@ -653,6 +710,12 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		if g, _ := tx.GrantsFor("bob"); len(g) != 1 || !g[0].Writable {
 			t.Errorf("merged access = %+v", g)
+		}
+		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].Network != "192.168.1.0/24" || !g[0].Writable {
+			t.Errorf("merged NFS access = %+v", g)
+		}
+		if _, err := tx.UserBySMBUID(100001); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("an SMB password was merged: %v", err)
 		}
 		if v, ok, _ := tx.Setting("google.client"); !ok || string(v) != "sealed" {
 			t.Errorf("merged setting = %q %v", v, ok)

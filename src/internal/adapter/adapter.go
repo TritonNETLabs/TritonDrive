@@ -11,14 +11,17 @@
 //	webdav   golang.org/x/net/webdav   implement webdav.FileSystem
 //	sftp     pkg/sftp + x/crypto/ssh   implement its request handlers
 //	httpapi  -- ours --                the web application's JSON API
+//	nfs      a fork of willscott/go-nfs  NFSv3 straight onto the VFS
+//	fuse     hanwen/go-fuse             the shares as a local filesystem
+//	smb      Samba                      serving the FUSE mount
 //
-// SMB and NFS come later through a FUSE mount (ADR-0011); S3 needs SigV4
-// and object semantics of its own.
+// NFS and SMB are ADR-0020. S3 needs SigV4 and object semantics of its own.
 package adapter
 
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"path"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
@@ -29,6 +32,9 @@ var ErrDenied = errors.New("adapter: access denied")
 
 // Grant is one share a user may access.
 type Grant struct {
+	// ID identifies the share; a share deleted and made again under the
+	// same name gets a new one. NFS file handles carry it.
+	ID int64
 	// Share is the share's name: the first path element clients see.
 	Share string
 	// Volume and Root are the folder the share exposes.
@@ -52,6 +58,40 @@ type Directory interface {
 	Authenticate(ctx context.Context, user, password string) error
 	// Grants lists the shares the user may access.
 	Grants(ctx context.Context, user string) ([]Grant, error)
+}
+
+// HostDirectory is what the NFS adapter asks: NFS has no user sign-in, so
+// access is by client address.
+type HostDirectory interface {
+	// HostGrants lists the shares a client address may access over NFS.
+	HostGrants(ctx context.Context, addr netip.Addr) ([]Grant, error)
+}
+
+// SMBUser is a user with an SMB password, as Samba needs them.
+type SMBUser struct {
+	Name string
+	UID  int64  // the Unix user id Samba acts as for them
+	NT   []byte // the NT hash of their SMB password
+}
+
+// SMBDirectory is what the SMB adapter asks.
+type SMBDirectory interface {
+	Directory
+	// SMBUsers lists the users who have an SMB password.
+	SMBUsers(ctx context.Context) ([]SMBUser, error)
+	// SMBUser returns the user Samba acts as with a Unix user id; ErrDenied
+	// if there is none, or they no longer have an SMB password.
+	SMBUser(ctx context.Context, uid int64) (string, error)
+	// ShareGrant returns a share by name, read-only, whoever may use it:
+	// Samba resolves a share's path as root before it acts as the user.
+	ShareGrant(ctx context.Context, share string) (Grant, error)
+	// ShareUsers lists every share by name, with the users who may use
+	// each and whether they may write, so Samba can turn everyone else
+	// away before asking.
+	ShareUsers(ctx context.Context) (map[string]map[string]bool, error)
+	// Changed returns a channel that is closed at the next change to
+	// users, shares or SMB passwords.
+	Changed() <-chan struct{}
 }
 
 // Find returns the grant for a share.

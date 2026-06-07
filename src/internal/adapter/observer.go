@@ -17,6 +17,15 @@ type Observer interface {
 	ShareBytes(share, protocol, direction string, n int64)
 }
 
+// NopObserver ignores share traffic.
+type NopObserver struct{}
+
+// ShareRequest implements Observer.
+func (NopObserver) ShareRequest(share, protocol, op, outcome string) {}
+
+// ShareBytes implements Observer.
+func (NopObserver) ShareBytes(share, protocol, direction string, n int64) {}
+
 // Outcomes of a share operation.
 const (
 	OutcomeOK       = "ok"
