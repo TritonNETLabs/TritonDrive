@@ -51,13 +51,56 @@ func entryOf(n meta.Inode, name string) Entry {
 // Volume is one volume's namespace. Paths are slash-separated and relative
 // to the volume's root; "", "/" and "." all name the root, and ".." cannot
 // climb above it.
+//
+// A Volume from Snapshot is that snapshot's read-only view: it reads
+// entries as they were, ids included, and every change fails with
+// ErrReadOnly.
 type Volume struct {
-	fs  *FS
-	rec meta.Volume
+	fs   *FS
+	rec  meta.Volume
+	at   *meta.View // nil: the live volume
+	snap Snapshot
 }
 
 // Name returns the volume's name.
 func (v *Volume) Name() string { return v.rec.Name }
+
+// ReadOnly reports whether this is a snapshot's view.
+func (v *Volume) ReadOnly() bool { return v.at != nil }
+
+// SnapshotInfo describes the snapshot a view shows; false for the live
+// volume.
+func (v *Volume) SnapshotInfo() (Snapshot, bool) { return v.snap, v.at != nil }
+
+// get, child and children read the live namespace or the snapshot's view.
+func (v *Volume) get(ctx context.Context, id int64) (meta.Inode, error) {
+	if v.at != nil {
+		return v.fs.meta.GetAt(ctx, *v.at, id)
+	}
+	return v.fs.meta.Get(ctx, id)
+}
+
+func (v *Volume) child(ctx context.Context, parent int64, name string) (meta.Inode, error) {
+	if v.at != nil {
+		return v.fs.meta.LookupAt(ctx, *v.at, parent, name)
+	}
+	return v.fs.meta.Lookup(ctx, parent, name)
+}
+
+func (v *Volume) children(ctx context.Context, parent int64) ([]meta.Inode, error) {
+	if v.at != nil {
+		return v.fs.meta.ChildrenAt(ctx, *v.at, parent)
+	}
+	return v.fs.meta.Children(ctx, parent)
+}
+
+// writable fails on a snapshot's view.
+func (v *Volume) writable() error {
+	if v.at != nil {
+		return ErrReadOnly
+	}
+	return nil
+}
 
 // Profile returns the volume's durability profile.
 func (v *Volume) Profile() string { return v.rec.Profile }
@@ -97,7 +140,7 @@ func validName(name string) bool {
 
 // lookup resolves a cleaned path.
 func (v *Volume) lookup(ctx context.Context, p string) (meta.Inode, error) {
-	n, err := v.fs.meta.Get(ctx, v.rec.Root)
+	n, err := v.get(ctx, v.rec.Root)
 	if err != nil {
 		return meta.Inode{}, err
 	}
@@ -108,7 +151,7 @@ func (v *Volume) lookup(ctx context.Context, p string) (meta.Inode, error) {
 		if n.Kind != meta.Dir {
 			return meta.Inode{}, ErrNotDir
 		}
-		if n, err = v.fs.meta.Lookup(ctx, n.ID, name); err != nil {
+		if n, err = v.child(ctx, n.ID, name); err != nil {
 			return meta.Inode{}, err
 		}
 	}
@@ -157,7 +200,7 @@ const maxDepth = 4096
 func (v *Volume) PathOf(ctx context.Context, id int64) (string, error) {
 	var names []string
 	for range maxDepth {
-		n, err := v.fs.meta.Get(ctx, id)
+		n, err := v.get(ctx, id)
 		if err == nil && n.Volume != v.rec.ID {
 			err = fs.ErrNotExist
 		}
@@ -189,7 +232,7 @@ func (v *Volume) List(ctx context.Context, p string) ([]Entry, error) {
 	if n.Kind != meta.Dir {
 		return nil, pathErr("readdir", c, ErrNotDir)
 	}
-	kids, err := v.fs.meta.Children(ctx, n.ID)
+	kids, err := v.children(ctx, n.ID)
 	if err != nil {
 		return nil, pathErr("readdir", c, err)
 	}
@@ -203,6 +246,9 @@ func (v *Volume) List(ctx context.Context, p string) ([]Entry, error) {
 // Mkdir creates a directory; its parent must exist.
 func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("mkdir", p, err)
 	}
@@ -217,6 +263,9 @@ func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
 // directory exists.
 func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("mkdir", p, err)
 	}
@@ -249,6 +298,9 @@ func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error
 // Remove deletes a file or an empty directory.
 func (v *Volume) Remove(ctx context.Context, p string) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("remove", p, err)
 	}
@@ -266,6 +318,9 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 // exist. On the root it empties the volume.
 func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("removeall", p, err)
 	}
@@ -298,6 +353,9 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 // move below itself.
 func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	oc, err := clean(oldPath)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("rename", oldPath, err)
 	}
@@ -339,6 +397,9 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 // Chmod changes the permission bits of p.
 func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("chmod", p, err)
 	}
@@ -352,6 +413,9 @@ func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 // Chtimes changes the modification time of p.
 func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 	c, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
 	if err != nil {
 		return pathErr("chtimes", p, err)
 	}
@@ -391,6 +455,9 @@ func (v *Volume) Create(ctx context.Context, p string) (*File, error) {
 // it outlives the request that opened it.
 func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileMode) (*File, error) {
 	c, err := clean(p)
+	if err == nil && flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
+		err = v.writable()
+	}
 	if err != nil {
 		return nil, pathErr("open", p, err)
 	}

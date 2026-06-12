@@ -135,6 +135,11 @@ Before you rely on it:
 - **Speed and monitoring:** each account's speed shows in the web app, with
   a speed test button. Set `TD_METRICS_TOKEN` to let Prometheus scrape
   `/metrics`.
+- **Snapshots:** every volume keeps hourly, daily and weekly snapshots from
+  the start; restore a file, a folder or the whole volume from the file
+  browser, or from *Previous Versions* on Windows. Consider *locking* them
+  for a few days, so even a stolen administrator sign-in can't delete them
+  ([operations guide](docs/operations/README.md#volume-snapshots)).
 
 All options, HTTPS, Google sign-in, authentik, Prometheus, and moving to new
 hardware are covered in the [operations guide](docs/operations/README.md).
@@ -142,12 +147,15 @@ hardware are covered in the [operations guide](docs/operations/README.md).
 ## Status
 
 TritonDrive works end to end today: accounts, pool, volumes, encryption,
-redundancy and repair, SMB, NFS, WebDAV and SFTP shares, the web app, and
-importing a pool on new hardware, all covered by automated tests. It's young
-software: keep an independent backup of anything you can't afford to lose.
+redundancy and repair, volume snapshots (scheduled, lockable, restorable,
+and Previous Versions on Windows), SMB, NFS, WebDAV and SFTP shares, the web
+app, and importing a pool on new hardware, all covered by automated tests.
+It's young software: keep an independent backup of anything you can't
+afford to lose; snapshots live in the same pool, so they aren't one.
 
-Not there yet: volume snapshots, symbolic links and file ownership, and
-cloud key management (KMS). See the [roadmap notes](AGENTS.md#status).
+Not there yet: symbolic links and file ownership, packing small files
+together, and cloud key management (KMS). See the
+[roadmap notes](AGENTS.md#status).
 
 ## For developers
 

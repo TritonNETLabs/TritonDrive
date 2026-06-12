@@ -143,6 +143,31 @@ export interface Volume {
   used: number;
   free: number;
   created: string;
+  snapshots: SnapshotPolicy;
+}
+
+/** SnapshotPolicy is a volume's snapshot schedule: how many automatic
+ * snapshots to keep per period, and how many days each is locked. */
+export interface SnapshotPolicy {
+  hourly: number;
+  daily: number;
+  weekly: number;
+  monthly: number;
+  lock_days: number;
+}
+
+export interface Snapshot {
+  id: number;
+  name: string;
+  auto: boolean;
+  created: string;
+  locked_until?: string;
+}
+
+export interface SnapshotList {
+  snapshots: Snapshot[];
+  /** Bytes only snapshots hold; present when asked for. */
+  held?: number;
 }
 
 export interface Entry {
@@ -315,7 +340,13 @@ export const api = {
   volumes: () => request<Volume[]>("GET", "/api/volumes"),
   createVolume: (name: string, profile: string, quota: number) => request<Volume>("POST", "/api/volumes", { name, profile, quota }),
   setVolumeQuota: (name: string, quota: number) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { quota }),
+  setSnapshotPolicy: (name: string, snapshots: SnapshotPolicy) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { snapshots }),
   deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),
+  snapshots: (volume: string, held = false) => request<SnapshotList>("GET", `/api/volumes/${enc(volume)}/snapshots${held ? "?held=true" : ""}`),
+  takeSnapshot: (volume: string, name: string) => request<Snapshot>("POST", `/api/volumes/${enc(volume)}/snapshots`, { name }),
+  deleteSnapshot: (volume: string, id: number) => request<void>("DELETE", `/api/volumes/${enc(volume)}/snapshots/${id}`),
+  restore: (volume: string, snapshot: number, path: string, replace: boolean) =>
+    request<{ path: string }>("POST", `/api/files/${enc(volume)}/restore`, { snapshot, path, replace }),
 
   users: () => request<User[]>("GET", "/api/users"),
   createUser: (name: string, password: string, admin: boolean) => request<User>("POST", "/api/users", { name, password, admin }),
@@ -330,11 +361,14 @@ export const api = {
   clearUserSMBPassword: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}/smb-password`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
 
-  list: (volume: string, path: string) => request<Entry[]>("GET", `/api/files/${enc(volume)}?path=${enc(path)}`),
+  /** list and downloadURL read a snapshot's view when given its id. */
+  list: (volume: string, path: string, snapshot?: number) =>
+    request<Entry[]>("GET", `/api/files/${enc(volume)}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
   mkdir: (volume: string, path: string) => request<void>("POST", `/api/files/${enc(volume)}/mkdir`, { path }),
   move: (volume: string, from: string, to: string) => request<void>("POST", `/api/files/${enc(volume)}/move`, { from, to }),
   remove: (volume: string, path: string) => request<void>("DELETE", `/api/files/${enc(volume)}?path=${enc(path)}`),
-  downloadURL: (volume: string, path: string) => `/api/files/${enc(volume)}/content?path=${enc(path)}`,
+  downloadURL: (volume: string, path: string, snapshot?: number) =>
+    `/api/files/${enc(volume)}/content?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`,
   upload: (volume: string, path: string, file: Blob, onProgress?: (fraction: number) => void) =>
     new Promise<Entry>((resolve, reject) => {
       const xhr = new XMLHttpRequest();

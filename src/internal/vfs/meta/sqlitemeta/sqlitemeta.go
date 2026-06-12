@@ -3,6 +3,17 @@
 // database's parallel readers; changes are transactions on its single
 // writer. Its database file is also the portable snapshot format every
 // namespace driver writes and reads.
+//
+// Volume snapshots (ADR-0021) are generations. Every live inode records the
+// generation its record was written in (born); a snapshot freezes its
+// volume's current generation, and the volume moves to the next. Before a
+// record a snapshot can see -- born at or before the newest frozen
+// generation -- changes, it is copied to the history table with the
+// generation it died in, and its blocks gain a reference; a deleted inode
+// moves there with the references it had. A snapshot's view of generation g
+// is the live records born at or before g, plus the history records alive
+// at g. Deleting a snapshot drops the history no remaining snapshot falls
+// within, and its references.
 package sqlitemeta
 
 import (
@@ -75,6 +86,43 @@ var migrations = []string{
 	ALTER TABLE inodes_new RENAME TO inodes;
 	CREATE UNIQUE INDEX inodes_by_name ON inodes (parent, name) WHERE parent <> 0;
 	CREATE INDEX inodes_by_volume ON inodes (volume);`,
+
+	// 3: volume snapshots (ADR-0021). The schedule's defaults are
+	// meta.DefaultPolicy, for existing volumes too.
+	`ALTER TABLE volumes ADD COLUMN gen          INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE volumes ADD COLUMN keep_hourly  INTEGER NOT NULL DEFAULT 24;
+	ALTER TABLE volumes ADD COLUMN keep_daily   INTEGER NOT NULL DEFAULT 14;
+	ALTER TABLE volumes ADD COLUMN keep_weekly  INTEGER NOT NULL DEFAULT 8;
+	ALTER TABLE volumes ADD COLUMN keep_monthly INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE volumes ADD COLUMN lock_days    INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE inodes  ADD COLUMN born         INTEGER NOT NULL DEFAULT 1;
+	CREATE TABLE snapshots (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		volume       INTEGER NOT NULL,
+		gen          INTEGER NOT NULL,
+		name         TEXT    NOT NULL,
+		auto         INTEGER NOT NULL,
+		created      INTEGER NOT NULL,
+		locked_until INTEGER NOT NULL
+	);
+	CREATE UNIQUE INDEX snapshots_by_gen ON snapshots (volume, gen);
+	CREATE TABLE history (
+		id      INTEGER NOT NULL,
+		volume  INTEGER NOT NULL,
+		parent  INTEGER NOT NULL,
+		name    TEXT    NOT NULL,
+		kind    INTEGER NOT NULL,
+		mode    INTEGER NOT NULL,
+		size    INTEGER NOT NULL,
+		mtime   INTEGER NOT NULL,
+		ctime   INTEGER NOT NULL,
+		content BLOB,
+		born    INTEGER NOT NULL,
+		died    INTEGER NOT NULL,
+		UNIQUE (id, born)
+	);
+	CREATE INDEX history_by_name   ON history (parent, name);
+	CREATE INDEX history_by_volume ON history (volume, died);`,
 }
 
 // Store is the SQLite namespace store.
@@ -118,8 +166,30 @@ func (s *Store) SnapshotTo(ctx context.Context, path string) error {
 
 func ts(t time.Time) int64     { return t.UnixNano() }
 func fromTS(n int64) time.Time { return time.Unix(0, n).UTC() }
+
+// lockTS and fromLockTS store a lock time, zero for none.
+func lockTS(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return ts(t)
+}
+
+func fromLockTS(n int64) time.Time {
+	if n == 0 {
+		return time.Time{}
+	}
+	return fromTS(n)
+}
+
 func isUnique(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "UNIQUE constraint failed")
+}
+
+// querier is a reader pool or a transaction.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
 // ---- Volumes -------------------------------------------------------------------
@@ -147,18 +217,19 @@ func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota in
 		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET root = ? WHERE id = ?`, root, vid); err != nil {
 			return err
 		}
-		v = meta.Volume{ID: vid, Name: name, Profile: profile, Quota: quota, Root: root, Created: fromTS(ts(now))}
-		return nil
+		v, err = scanVolume(tx.QueryRowContext(ctx, `SELECT `+volumeCols+` FROM volumes WHERE id = ?`, vid))
+		return err
 	})
 	return v, err
 }
 
-const volumeCols = `id, name, profile, quota, used, root, created`
+const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days`
 
 func scanVolume(row interface{ Scan(...any) error }) (meta.Volume, error) {
 	var v meta.Volume
 	var created int64
-	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created)
+	p := &v.Policy
+	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays)
 	v.Created = fromTS(created)
 	return v, err
 }
@@ -211,21 +282,32 @@ func (s *Store) SetQuota(ctx context.Context, id int64, quota int64) error {
 	return nil
 }
 
-// ---- Inodes --------------------------------------------------------------------
-
-const inodeCols = `id, volume, parent, name, kind, mode, size, mtime, ctime, content`
-
-func scanInode(row interface{ Scan(...any) error }) (meta.Inode, error) {
-	var n meta.Inode
-	var mt, ct int64
-	err := row.Scan(&n.ID, &n.Volume, &n.Parent, &n.Name, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content)
-	n.MTime, n.CTime = fromTS(mt), fromTS(ct)
-	return n, err
+// SetPolicy implements meta.Store.
+func (s *Store) SetPolicy(ctx context.Context, id int64, p meta.Policy) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET keep_hourly = ?, keep_daily = ?, keep_weekly = ?, keep_monthly = ?, lock_days = ? WHERE id = ?`,
+		p.Hourly, p.Daily, p.Weekly, p.Monthly, p.LockDays, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
 }
 
-// querier is a reader pool or a transaction.
-type querier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+// ---- Inodes --------------------------------------------------------------------
+
+const (
+	inodeCols = `id, volume, parent, name, kind, mode, size, mtime, ctime, content`
+	histCols  = inodeCols + `, born, died`
+)
+
+func scanInode(row interface{ Scan(...any) error }, extra ...any) (meta.Inode, error) {
+	var n meta.Inode
+	var mt, ct int64
+	err := row.Scan(append([]any{&n.ID, &n.Volume, &n.Parent, &n.Name, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content}, extra...)...)
+	n.MTime, n.CTime = fromTS(mt), fromTS(ct)
+	return n, err
 }
 
 func inodes(ctx context.Context, q querier, query string, args ...any) ([]meta.Inode, error) {
@@ -297,9 +379,13 @@ func (s *Store) Create(ctx context.Context, volume, parent int64, name string, k
 		if err := checkDir(ctx, tx, volume, parent); err != nil {
 			return err
 		}
+		if err := s.preserve(ctx, tx, parent); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content) VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL)`,
-			volume, parent, name, kind, mode, ts(now), ts(now))
+			`INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, born)
+			VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, (SELECT gen FROM volumes WHERE id = ?))`,
+			volume, parent, name, kind, mode, ts(now), ts(now), volume)
 		if isUnique(err) {
 			return fmt.Errorf("%w: %q", meta.ErrExist, name)
 		}
@@ -319,13 +405,99 @@ func (s *Store) Create(ctx context.Context, volume, parent int64, name string, k
 
 // SetAttr implements meta.Store.
 func (s *Store) SetAttr(ctx context.Context, id int64, mode uint32, mtime time.Time) error {
-	res, err := s.db.ExecContext(ctx, `UPDATE inodes SET mode = ?, mtime = ?, ctime = ? WHERE id = ?`,
-		mode, ts(mtime), ts(s.now()), id)
-	if err != nil {
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.preserve(ctx, tx, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE inodes SET mode = ?, mtime = ?, ctime = ? WHERE id = ?`,
+			mode, ts(mtime), ts(s.now()), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
+		}
+		return nil
+	})
+}
+
+// ---- Generations -----------------------------------------------------------------
+
+// preserve readies inode id for a change. If a snapshot can see its record
+// -- written in a generation at or before the newest one frozen -- the
+// record is first copied to the history, dying in the current generation,
+// and its blocks gain a reference for the copy. Either way the live record
+// then belongs to the current generation, so further changes before the
+// next snapshot skip all this. A missing inode is left to the caller.
+func (s *Store) preserve(ctx context.Context, tx *sql.Tx, id int64) error {
+	var born, gen, frozen int64
+	err := tx.QueryRowContext(ctx, `SELECT i.born, v.gen, COALESCE((SELECT MAX(gen) FROM snapshots WHERE volume = i.volume), 0)
+		FROM inodes i JOIN volumes v ON v.id = i.volume WHERE i.id = ?`, id).Scan(&born, &gen, &frozen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || born == gen {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
+	if born <= frozen {
+		var content []byte
+		if err := tx.QueryRowContext(ctx, `SELECT content FROM inodes WHERE id = ?`, id).Scan(&content); err != nil {
+			return err
+		}
+		if content != nil {
+			ids, err := s.blocksOf(content)
+			if err != nil {
+				return fmt.Errorf("meta: inode %d: %w", id, err)
+			}
+			if err := addRefs(ctx, tx, ids); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO history (`+histCols+`) SELECT `+inodeCols+`, born, ? FROM inodes WHERE id = ?`, gen, id); err != nil {
+			return err
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE inodes SET born = ? WHERE id = ?`, gen, id)
+	return err
+}
+
+// generation returns a volume's current generation and the newest frozen
+// one (0 if no snapshot), inside tx.
+func generation(ctx context.Context, tx *sql.Tx, volume int64) (gen, frozen int64, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT gen, COALESCE((SELECT MAX(gen) FROM snapshots WHERE volume = ?), 0) FROM volumes WHERE id = ?`,
+		volume, volume).Scan(&gen, &frozen)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = fmt.Errorf("%w: volume %d", meta.ErrNotExist, volume)
+	}
+	return gen, frozen, err
+}
+
+func addRefs(ctx context.Context, tx *sql.Tx, ids []blockstore.BlockID) error {
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO blocks (id, refs) VALUES (?, 1) ON CONFLICT (id) DO UPDATE SET refs = refs + 1`, id[:]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropRefs takes a reference from each block; blocks left with none move to
+// the released list.
+func dropRefs(ctx context.Context, tx *sql.Tx, ids []blockstore.BlockID, now time.Time) error {
+	for _, id := range ids {
+		var refs int64
+		err := tx.QueryRowContext(ctx, `UPDATE blocks SET refs = refs - 1 WHERE id = ? RETURNING refs`, id[:]).Scan(&refs)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue // never counted: nothing to release
+		}
+		if err != nil {
+			return err
+		}
+		if refs <= 0 {
+			if err := release(ctx, tx, id, now); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -335,6 +507,30 @@ func (s *Store) SetAttr(ctx context.Context, id int64, mode uint32, mtime time.T
 // Apply implements meta.Store.
 func (s *Store) Apply(ctx context.Context, c meta.Change) error {
 	return s.db.Write(ctx, func(tx *sql.Tx) error { return s.apply(ctx, tx, c) })
+}
+
+// rec is an inode with the generation its record was written in.
+type rec struct {
+	meta.Inode
+	born int64
+}
+
+func subtree(ctx context.Context, tx *sql.Tx, id int64) ([]rec, error) {
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE t(id) AS (SELECT ? UNION ALL SELECT i.id FROM inodes i JOIN t ON i.parent = t.id)
+		SELECT `+inodeCols+`, born FROM inodes WHERE id IN (SELECT id FROM t)`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []rec
+	for rows.Next() {
+		var r rec
+		if r.Inode, err = scanInode(rows, &r.born); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
@@ -355,6 +551,9 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
 		if !bytes.Equal(old, u.Old) {
 			return fmt.Errorf("%w: inode %d", meta.ErrConflict, u.Inode)
 		}
+		if err := s.preserve(ctx, tx, u.Inode); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE inodes SET size = ?, content = ?, mtime = ?, ctime = ? WHERE id = ?`,
 			u.Size, u.Content, ts(u.MTime), ts(now), u.Inode); err != nil {
 			return err
@@ -362,43 +561,46 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
 		delta += u.Size - size
 	}
 
-	var gone []meta.Inode
-	for _, id := range c.Delete {
-		sub, err := subtree(ctx, tx, id)
+	if len(c.Delete) > 0 && !c.DropVolume {
+		gen, frozen, err := generation(ctx, tx, c.Volume)
 		if err != nil {
 			return err
 		}
-		if len(sub) == 0 {
-			return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
-		}
-		if c.RequireEmpty && len(sub) > 1 {
-			return fmt.Errorf("%w: inode %d", meta.ErrNotEmpty, id)
-		}
-		gone = append(gone, sub...)
-	}
-	if c.DropVolume {
-		all, err := inodes(ctx, tx, `SELECT `+inodeCols+` FROM inodes WHERE volume = ?`, c.Volume)
-		if err != nil {
-			return err
-		}
-		gone = append(gone, all...)
-	}
-	for _, n := range gone {
-		if n.Content != nil {
-			ids, err := s.blocksOf(n.Content)
+		for _, id := range c.Delete {
+			sub, err := subtree(ctx, tx, id)
 			if err != nil {
-				return fmt.Errorf("meta: inode %d: %w", n.ID, err)
+				return err
 			}
-			removed = append(removed, ids...)
-		}
-		if n.Kind == meta.File {
-			delta -= n.Size
-		}
-	}
-	for _, id := range c.Delete {
-		if _, err := tx.ExecContext(ctx, `WITH RECURSIVE t(id) AS (SELECT ? UNION ALL SELECT i.id FROM inodes i JOIN t ON i.parent = t.id)
-			DELETE FROM inodes WHERE id IN (SELECT id FROM t)`, id); err != nil {
-			return err
+			if len(sub) == 0 || sub[0].Volume != c.Volume {
+				return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
+			}
+			if c.RequireEmpty && len(sub) > 1 {
+				return fmt.Errorf("%w: inode %d", meta.ErrNotEmpty, id)
+			}
+			for _, n := range sub {
+				if n.Kind == meta.File {
+					delta -= n.Size
+				}
+				if n.born <= frozen {
+					// A snapshot sees it: it moves to the history, with
+					// its references.
+					if _, err := tx.ExecContext(ctx, `INSERT INTO history (`+histCols+`) SELECT `+inodeCols+`, born, ? FROM inodes WHERE id = ?`, gen, n.ID); err != nil {
+						return err
+					}
+					continue
+				}
+				if n.Content != nil {
+					ids, err := s.blocksOf(n.Content)
+					if err != nil {
+						return fmt.Errorf("meta: inode %d: %w", n.ID, err)
+					}
+					removed = append(removed, ids...)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `WITH RECURSIVE t(id) AS (SELECT ? UNION ALL SELECT i.id FROM inodes i JOIN t ON i.parent = t.id)
+				DELETE FROM inodes WHERE id IN (SELECT id FROM t)`, id); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -421,6 +623,11 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
 			}
 			return err
 		}
+		for _, id := range []int64{r.Inode, oldParent, r.NewParent} {
+			if err := s.preserve(ctx, tx, id); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE inodes SET parent = ?, name = ?, ctime = ? WHERE id = ?`, r.NewParent, r.NewName, ts(now), r.Inode)
 		if isUnique(err) {
 			return fmt.Errorf("%w: %q", meta.ErrExist, r.NewName)
@@ -433,9 +640,40 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
 		}
 	}
 
-	if c.DropVolume {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM volumes WHERE id = ?`, c.Volume); err != nil {
+	if r := c.Restore; r != nil {
+		grew, err := s.restore(ctx, tx, c.Volume, r, now)
+		if err != nil {
 			return err
+		}
+		delta += grew
+	}
+
+	if c.DropVolume {
+		var locked int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM snapshots WHERE volume = ? AND locked_until > ?`, c.Volume, ts(now)).Scan(&locked); err != nil {
+			return err
+		}
+		if locked > 0 {
+			return fmt.Errorf("%w: volume %d has %d locked snapshots", meta.ErrLocked, c.Volume, locked)
+		}
+		for _, table := range []string{"inodes", "history"} {
+			all, err := inodes(ctx, tx, `SELECT `+inodeCols+` FROM `+table+` WHERE volume = ? AND content IS NOT NULL`, c.Volume)
+			if err != nil {
+				return err
+			}
+			for _, n := range all {
+				ids, err := s.blocksOf(n.Content)
+				if err != nil {
+					return fmt.Errorf("meta: inode %d: %w", n.ID, err)
+				}
+				removed = append(removed, ids...)
+			}
+		}
+		for _, q := range []string{`DELETE FROM inodes WHERE volume = ?`, `DELETE FROM history WHERE volume = ?`,
+			`DELETE FROM snapshots WHERE volume = ?`, `DELETE FROM volumes WHERE id = ?`} {
+			if _, err := tx.ExecContext(ctx, q, c.Volume); err != nil {
+				return err
+			}
 		}
 	} else if delta != 0 {
 		var quota, used int64
@@ -461,27 +699,85 @@ func (s *Store) apply(ctx context.Context, tx *sql.Tx, c meta.Change) error {
 			return err
 		}
 	}
-	for _, id := range removed {
-		var refs int64
-		err := tx.QueryRowContext(ctx, `UPDATE blocks SET refs = refs - 1 WHERE id = ? RETURNING refs`, id[:]).Scan(&refs)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue // never counted: nothing to release
-		}
-		if err != nil {
-			return err
-		}
-		if refs <= 0 {
-			if err := release(ctx, tx, id, now); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return dropRefs(ctx, tx, removed, now)
 }
 
-func subtree(ctx context.Context, tx *sql.Tx, id int64) ([]meta.Inode, error) {
-	return inodes(ctx, tx, `WITH RECURSIVE t(id) AS (SELECT ? UNION ALL SELECT i.id FROM inodes i JOIN t ON i.parent = t.id)
-		SELECT `+inodeCols+` FROM inodes WHERE id IN (SELECT id FROM t)`, id)
+// restore copies snapshot entries into a directory, and returns how many
+// bytes of file content the copies add.
+func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.RestoreUpdate, now time.Time) (int64, error) {
+	if r.From.Volume != volume {
+		return 0, fmt.Errorf("%w: snapshot of volume %d restored into volume %d", meta.ErrNotExist, r.From.Volume, volume)
+	}
+	if r.Name != "" && len(r.Sources) != 1 {
+		return 0, errors.New("meta: a restore name needs exactly one source")
+	}
+	if err := checkDir(ctx, tx, volume, r.Into); err != nil {
+		return 0, err
+	}
+	if err := s.preserve(ctx, tx, r.Into); err != nil {
+		return 0, err
+	}
+	gen, _, err := generation(ctx, tx, volume)
+	if err != nil {
+		return 0, err
+	}
+	var grew int64
+	type item struct {
+		src    meta.Inode
+		parent int64
+		name   string
+	}
+	var queue []item
+	for _, id := range r.Sources {
+		n, err := getAt(ctx, tx, r.From, id)
+		if err != nil {
+			return 0, err
+		}
+		name := n.Name
+		if r.Name != "" {
+			name = r.Name
+		}
+		if name == "" {
+			return 0, errors.New("meta: a restored volume root needs a name")
+		}
+		queue = append(queue, item{n, r.Into, name})
+	}
+	for len(queue) > 0 {
+		it := queue[0]
+		queue = queue[1:]
+		n := it.src
+		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, born) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			volume, it.parent, it.name, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, gen)
+		if isUnique(err) {
+			return 0, fmt.Errorf("%w: %q", meta.ErrExist, it.name)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if n.Content != nil {
+			ids, err := s.blocksOf(n.Content)
+			if err != nil {
+				return 0, fmt.Errorf("meta: inode %d: %w", n.ID, err)
+			}
+			if err := addRefs(ctx, tx, ids); err != nil {
+				return 0, err
+			}
+		}
+		if n.Kind == meta.File {
+			grew += n.Size
+			continue
+		}
+		id, _ := res.LastInsertId()
+		kids, err := childrenAt(ctx, tx, r.From, n.ID)
+		if err != nil {
+			return 0, err
+		}
+		for _, k := range kids {
+			queue = append(queue, item{k, id, k.Name})
+		}
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE inodes SET mtime = ?, ctime = ? WHERE id = ?`, ts(now), ts(now), r.Into)
+	return grew, err
 }
 
 func release(ctx context.Context, tx *sql.Tx, id blockstore.BlockID, now time.Time) error {
@@ -493,6 +789,179 @@ func release(ctx context.Context, tx *sql.Tx, id blockstore.BlockID, now time.Ti
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO released (id, at) VALUES (?, ?) ON CONFLICT (id) DO NOTHING`, id[:], ts(now))
 	return err
+}
+
+// ---- Snapshots -------------------------------------------------------------------
+
+const snapCols = `id, volume, gen, name, auto, created, locked_until`
+
+func scanSnapshot(row interface{ Scan(...any) error }) (meta.Snapshot, error) {
+	var sn meta.Snapshot
+	var created, locked int64
+	err := row.Scan(&sn.ID, &sn.Volume, &sn.Gen, &sn.Name, &sn.Auto, &created, &locked)
+	sn.Created, sn.LockedUntil = fromTS(created), fromLockTS(locked)
+	return sn, err
+}
+
+// TakeSnapshot implements meta.Store.
+func (s *Store) TakeSnapshot(ctx context.Context, volume int64, name string, auto bool, lockedUntil time.Time) (meta.Snapshot, error) {
+	now := s.now()
+	var sn meta.Snapshot
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		gen, _, err := generation(ctx, tx, volume)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO snapshots (volume, gen, name, auto, created, locked_until) VALUES (?, ?, ?, ?, ?, ?)`,
+			volume, gen, name, auto, ts(now), lockTS(lockedUntil))
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE volumes SET gen = gen + 1 WHERE id = ?`, volume); err != nil {
+			return err
+		}
+		id, _ := res.LastInsertId()
+		sn = meta.Snapshot{ID: id, Volume: volume, Gen: gen, Name: name, Auto: auto, Created: fromTS(ts(now)), LockedUntil: fromLockTS(lockTS(lockedUntil))}
+		return nil
+	})
+	return sn, err
+}
+
+// Snapshots implements meta.Store.
+func (s *Store) Snapshots(ctx context.Context, volume int64) ([]meta.Snapshot, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+snapCols+` FROM snapshots WHERE volume = ? ORDER BY gen`, volume)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []meta.Snapshot
+	for rows.Next() {
+		sn, err := scanSnapshot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sn)
+	}
+	return out, rows.Err()
+}
+
+// SnapshotByID implements meta.Store.
+func (s *Store) SnapshotByID(ctx context.Context, id int64) (meta.Snapshot, error) {
+	sn, err := scanSnapshot(s.db.QueryRowContext(ctx, `SELECT `+snapCols+` FROM snapshots WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return meta.Snapshot{}, fmt.Errorf("%w: snapshot %d", meta.ErrNotExist, id)
+	}
+	return sn, err
+}
+
+// DeleteSnapshot implements meta.Store.
+func (s *Store) DeleteSnapshot(ctx context.Context, id int64) error {
+	now := s.now()
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		sn, err := scanSnapshot(tx.QueryRowContext(ctx, `SELECT `+snapCols+` FROM snapshots WHERE id = ?`, id))
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: snapshot %d", meta.ErrNotExist, id)
+		}
+		if err != nil {
+			return err
+		}
+		if sn.LockedUntil.After(now) {
+			return fmt.Errorf("%w: snapshot %d until %s", meta.ErrLocked, id, sn.LockedUntil.Format(time.RFC3339))
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM snapshots WHERE id = ?`, id); err != nil {
+			return err
+		}
+		// Only records alive at this snapshot's generation can have lost
+		// their last snapshot.
+		rows, err := tx.QueryContext(ctx, `SELECT id, born, content FROM history h
+			WHERE volume = ? AND born <= ? AND died > ?
+			AND NOT EXISTS (SELECT 1 FROM snapshots s WHERE s.volume = h.volume AND s.gen >= h.born AND s.gen < h.died)`,
+			sn.Volume, sn.Gen, sn.Gen)
+		if err != nil {
+			return err
+		}
+		type key struct{ id, born int64 }
+		var gone []key
+		var removed []blockstore.BlockID
+		for rows.Next() {
+			var k key
+			var content []byte
+			if err := rows.Scan(&k.id, &k.born, &content); err != nil {
+				rows.Close()
+				return err
+			}
+			if content != nil {
+				ids, err := s.blocksOf(content)
+				if err != nil {
+					rows.Close()
+					return fmt.Errorf("meta: inode %d: %w", k.id, err)
+				}
+				removed = append(removed, ids...)
+			}
+			gone = append(gone, k)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, k := range gone {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM history WHERE id = ? AND born = ?`, k.id, k.born); err != nil {
+				return err
+			}
+		}
+		return dropRefs(ctx, tx, removed, now)
+	})
+}
+
+// The view of generation g: live records written at or before g, and
+// history records alive at g.
+const (
+	atLive = `SELECT ` + inodeCols + ` FROM inodes WHERE volume = ? AND born <= ? AND `
+	atHist = `SELECT ` + inodeCols + ` FROM history WHERE volume = ? AND born <= ? AND died > ? AND `
+)
+
+func getAt(ctx context.Context, q querier, at meta.View, id int64) (meta.Inode, error) {
+	ns, err := inodes(ctx, q, atLive+`id = ? UNION ALL `+atHist+`id = ?`, at.Volume, at.Gen, id, at.Volume, at.Gen, at.Gen, id)
+	if err != nil {
+		return meta.Inode{}, err
+	}
+	if len(ns) == 0 {
+		return meta.Inode{}, fmt.Errorf("%w: inode %d in generation %d", meta.ErrNotExist, id, at.Gen)
+	}
+	return ns[0], nil
+}
+
+func childrenAt(ctx context.Context, q querier, at meta.View, parent int64) ([]meta.Inode, error) {
+	return inodes(ctx, q, atLive+`parent = ? UNION ALL `+atHist+`parent = ? ORDER BY name`,
+		at.Volume, at.Gen, parent, at.Volume, at.Gen, at.Gen, parent)
+}
+
+// GetAt implements meta.Store.
+func (s *Store) GetAt(ctx context.Context, at meta.View, id int64) (meta.Inode, error) {
+	return getAt(ctx, s.db, at, id)
+}
+
+// LookupAt implements meta.Store.
+func (s *Store) LookupAt(ctx context.Context, at meta.View, parent int64, name string) (meta.Inode, error) {
+	ns, err := inodes(ctx, s.db, atLive+`parent = ? AND name = ? UNION ALL `+atHist+`parent = ? AND name = ?`,
+		at.Volume, at.Gen, parent, name, at.Volume, at.Gen, at.Gen, parent, name)
+	if err != nil {
+		return meta.Inode{}, err
+	}
+	if len(ns) == 0 {
+		return meta.Inode{}, fmt.Errorf("%w: %q", meta.ErrNotExist, name)
+	}
+	return ns[0], nil
+}
+
+// ChildrenAt implements meta.Store.
+func (s *Store) ChildrenAt(ctx context.Context, at meta.View, parent int64) ([]meta.Inode, error) {
+	return childrenAt(ctx, s.db, at, parent)
+}
+
+// HistoryFiles implements meta.Store.
+func (s *Store) HistoryFiles(ctx context.Context, volume int64) ([]meta.Inode, error) {
+	return inodes(ctx, s.db, `SELECT `+inodeCols+` FROM history WHERE volume = ? AND content IS NOT NULL`, volume)
 }
 
 // ---- Pins and released blocks ---------------------------------------------------

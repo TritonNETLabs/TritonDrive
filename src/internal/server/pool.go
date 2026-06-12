@@ -376,7 +376,11 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 	go func() {
 		defer close(m.done)
 		var wg sync.WaitGroup
-		wg.Add(2)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			s.snapshotLoop(ctx)
+		}()
 		go func() {
 			defer wg.Done()
 			st.RunMaintenance(ctx, stack.MaintenanceOptions{

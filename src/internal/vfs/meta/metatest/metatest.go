@@ -1,7 +1,8 @@
 // Package metatest is the conformance suite every namespace driver (package
 // meta) must pass: the semantics of volumes, the directory tree, content
 // updates, block references, pins and released blocks, behaviour under
-// concurrent use, and a snapshot that opens with the SQLite driver.
+// concurrent use, volume snapshots (views, history, deletion, locks and
+// restores), and a portable copy that opens with the SQLite driver.
 //
 // A driver's test calls Run with a function that opens a fresh, empty store.
 package metatest
@@ -46,6 +47,12 @@ func Run(t *testing.T, open Opener) {
 		"ClosedStore":              s.closed,
 		"ConcurrentTreeChanges":    s.concurrentTree,
 		"ConcurrentContentUpdates": s.concurrentContent,
+		"VolumeSnapshotViews":      s.snapshotViews,
+		"VolumeSnapshotDeletion":   s.snapshotDeletion,
+		"VolumeSnapshotLocks":      s.snapshotLocks,
+		"VolumeSnapshotRestore":    s.snapshotRestore,
+		"DropVolumeWithSnapshots":  s.dropWithSnapshots,
+		"SnapshotsWhileWriting":    s.snapshotsWhileWriting,
 	} {
 		t.Run(name, fn)
 	}
@@ -176,6 +183,19 @@ func (x *suite) volumes(t *testing.T) {
 	got, err := s.Volume(ctx, "media")
 	if err != nil || got != v {
 		t.Fatalf("Volume = %+v, %v; want %+v", got, err, v)
+	}
+	if v.Policy != meta.DefaultPolicy {
+		t.Fatalf("new volume's policy = %+v", v.Policy)
+	}
+	p := meta.Policy{Hourly: 1, Daily: 2, Weekly: 3, Monthly: 4, LockDays: 5}
+	if err := s.SetPolicy(ctx, v.ID, p); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, v.ID); got.Policy != p {
+		t.Fatalf("policy = %+v", got.Policy)
+	}
+	if err := s.SetPolicy(ctx, 99, p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SetPolicy on missing volume: %v", err)
 	}
 	if _, err := s.Volume(ctx, "nope"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing volume: %v", err)
@@ -584,6 +604,8 @@ func (x *suite) closed(t *testing.T) {
 	checks["SetQuota"] = s.SetQuota(ctx, v.ID, 1)
 	checks["SetAttr"] = s.SetAttr(ctx, v.Root, 0, time.Now())
 	_, checks["Refs"] = s.Refs(ctx, bid(1))
+	_, checks["TakeSnapshot"] = s.TakeSnapshot(ctx, v.ID, "", false, time.Time{})
+	_, checks["ChildrenAt"] = s.ChildrenAt(ctx, meta.View{Volume: v.ID, Gen: 1}, v.Root)
 	for name, err := range checks {
 		if err == nil {
 			t.Errorf("%s on a closed store succeeded", name)

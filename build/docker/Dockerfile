@@ -36,7 +36,7 @@ CMD ["make", "check"]
 # CAP_SYS_ADMIN (compose.test.yaml, service "shares"). Sources are mounted.
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS shares
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba smbclient \
+ && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV GOFLAGS=-buildvcs=false
@@ -62,10 +62,12 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # smbd as each SMB user's own account, so it runs as root and needs
 # /dev/fuse and CAP_SYS_ADMIN: deployments/compose.smb.yaml shows how. tini
 # reaps the processes Samba leaves behind. Keep /run/tritondrive on a
-# tmpfs: Samba's password file lives there.
+# tmpfs: Samba's password file lives there. samba-vfs-modules brings
+# shadow_copy2, which shows volume snapshots as Windows' Previous Versions
+# (ADR-0021).
 FROM debian:bookworm-slim AS runtime-smb
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba tini \
+ && apt-get install -y --no-install-recommends samba samba-vfs-modules tini \
  && rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf
 COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/
 COPY --from=build /out/data /var/lib/tritondrive

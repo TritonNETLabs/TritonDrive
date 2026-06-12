@@ -178,6 +178,9 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 	if err != 0 {
 		return nil, err
 	}
+	if name == adapter.SnapshotDir && p == path.Clean("/"+g.Root) {
+		return n.snapshotsDir(ctx, out), 0 // hidden: Readdir does not list it
+	}
 	e, serr := g.Volume.Stat(ctx, path.Join(p, name))
 	if serr != nil {
 		return nil, errno(serr)
@@ -323,6 +326,11 @@ func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	if err != 0 {
 		return err
 	}
+	return statfs(ctx, g, out)
+}
+
+// statfs reports the space of a share's volume.
+func statfs(ctx context.Context, g adapter.Grant, out *fuse.StatfsOut) syscall.Errno {
 	info, ierr := g.Volume.Info(ctx)
 	if ierr != nil {
 		return errno(ierr)

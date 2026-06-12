@@ -156,6 +156,11 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 			fmt.Fprintf(&b, "\twrite list = %s\n", strings.Join(write, " "))
 		}
 		b.WriteString("\tbrowseable = yes\n\tguest ok = no\n")
+		// Volume snapshots as Previous Versions (ADR-0021): the mount shows
+		// them in a hidden directory at the top of the share, one @GMT-...
+		// directory each, in shadow_copy2's default format.
+		fmt.Fprintf(&b, "\tvfs objects = shadow_copy2\n\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",
+			filepath.Join(mount, name), adapter.SnapshotDir)
 	}
 	return b.String(), skipped
 }

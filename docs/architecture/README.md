@@ -138,7 +138,8 @@ Bottom up, and resist adding adapters early:
 4. `crypto` ✅ — see [layer2.md](layer2.md)
 5. `vfs` + `meta` ✅ — see [layer3.md](layer3.md)
 6. Adapters ✅ (WebDAV, SFTP), then the web application ✅ — see
-   [layer4.md](layer4.md). Next: SMB/NFS through FUSE, volume snapshots.
+   [layer4.md](layer4.md); SMB ✅ and NFS ✅ (ADR-0020); volume snapshots ✅
+   (ADR-0021). Next: small-file packing, cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

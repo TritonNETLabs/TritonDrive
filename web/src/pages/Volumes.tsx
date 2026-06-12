@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from "react";
-import { Database, FolderOpen, Gauge, Layers, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FolderOpen, Gauge, History, Layers, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
 import { api, type Profile, type Volume } from "../api";
 import {
   Badge,
@@ -30,6 +31,7 @@ export function Volumes() {
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Volume | null>(null);
   const [deleting, setDeleting] = useState<Volume | null>(null);
+  const [snapshots, setSnapshots] = useState<Volume | null>(null);
 
   const noPool = pool.data && !pool.data.exists;
   const create = (
@@ -74,6 +76,7 @@ export function Volumes() {
                     label={`Actions for ${v.name}`}
                     items={[
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
+                      { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
                       { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
                     ]}
                   />
@@ -88,6 +91,17 @@ export function Volumes() {
                   </div>
                   <UsageMeter used={v.used} total={total} />
                 </div>
+                {v.snapshots && (
+                  <div className="spread">
+                    <span className="muted small row" style={{ gap: 6 }}>
+                      <History size={14} aria-hidden />
+                      {scheduleSummary(v.snapshots)}
+                    </span>
+                    <Button size="sm" icon={History} onClick={() => setSnapshots(v)}>
+                      Snapshots
+                    </Button>
+                  </div>
+                )}
                 <div className="spread">
                   <span className="muted small row" style={{ gap: 6 }}>
                     <ShieldCheck size={14} aria-hidden />
@@ -114,6 +128,7 @@ export function Volumes() {
       )}
       {editing && <VolumeLimit volume={editing} onClose={() => setEditing(null)} onSaved={volumes.reload} />}
       {deleting && <DeleteVolume volume={deleting} onClose={() => setDeleting(null)} onDeleted={volumes.reload} />}
+      {snapshots && <SnapshotsDialog volume={snapshots} onClose={() => setSnapshots(null)} onSaved={volumes.reload} />}
     </>
   );
 }
@@ -235,7 +250,7 @@ function DeleteVolume({ volume, onClose, onDeleted }: { volume: Volume; onClose:
       }}
     >
       <p style={{ marginBottom: 14 }}>
-        Every file in <strong>{volume.name}</strong> ({formatBytes(volume.used)}) will be deleted. This can't be undone.
+        Every file in <strong>{volume.name}</strong> ({formatBytes(volume.used)}) and all its snapshots will be deleted. This can't be undone.
       </p>
       <TextField label="Type the volume's name to confirm" value={typed} onChange={setTyped} />
     </Confirm>

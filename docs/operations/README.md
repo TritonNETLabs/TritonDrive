@@ -216,6 +216,47 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
   docker run --rm -v tritondrive_data:/d alpine chown -R 65532:65532 /d
   ```
 
+## Volume snapshots
+
+A snapshot is a read-only copy of a whole volume as it was at one moment
+(ADR-0021). Taking one is instant whatever the volume's size; it takes
+space only as files it saw change or are deleted. They protect against
+deleted and overwritten files and ransomware reaching a share; they are
+not a backup, since they live in the same pool under the same key.
+
+- **Schedule.** Every volume starts with one: keep 24 hourly, 14 daily and
+  8 weekly snapshots, about two months. *Volumes → Snapshots* changes how
+  many of each are kept; one is taken in each hour, day, week or month,
+  whichever is the shortest you keep, and older ones beyond the counts are
+  deleted. Setting them all to 0 stops new ones and keeps those already
+  taken. Days start at midnight in the server's time zone (`TZ`).
+- **By hand.** *Take snapshot now*, with an optional label; these are kept
+  until you delete them.
+- **Space.** A volume's size limit counts its current files only; the
+  snapshots dialog shows how much only snapshots hold. When the pool is
+  full, writes fail until you delete snapshots or add space: snapshots are
+  never deleted to make room, so filling the disk cannot flush them out.
+- **Lock.** *Lock each snapshot for N days*: until a snapshot is that old,
+  nobody can delete it -- administrators included -- and its volume cannot
+  be deleted. This protects your files if an administrator's sign-in is
+  stolen. Lowering the setting doesn't unlock snapshots already taken, and
+  locked snapshots can't be deleted to free space. Off by default.
+- **Restore** from the file browser: pick a snapshot in the *Version* list,
+  then *Restore* a file or folder, or *Restore volume* at the top. Either as
+  a copy beside it (named like `report (restored 2026-11-27 10.00).docx`),
+  or in place; in place first takes a "Before restore" snapshot, so you can
+  undo it. Restores are instant: nothing is copied or uploaded.
+- **Previous Versions on Windows** (SMB image): right-click a file or folder
+  on a mapped share, *Properties → Previous Versions*, to open, copy or
+  restore an earlier version. People see the snapshots of the shares they
+  may read, read-only. On Linux, `mount -t cifs ... -o snapshot=<time>`
+  mounts one; `smbclient`'s `allinfo` lists them. Over NFS, WebDAV and SFTP
+  use the web app.
+- **Purging something everywhere.** A file deleted today stays in the
+  snapshots that saw it until they are deleted. To remove it for good,
+  delete those snapshots.
+- **Deletions, restores and schedule changes** are logged at the info level.
+
 ## Keep the recovery key
 
 Everything — file contents, file names in snapshots, provider credentials —
@@ -231,8 +272,8 @@ Without it a pool cannot be imported anywhere, by anyone.
    register the pool's accounts under **the same account names** as before.
 3. *Storage pool → Look for pools*, then *Import*. The node restores the
    newest metadata snapshot (taken every 15 minutes and at shutdown):
-   volumes, files, shares and share users. Changes after that snapshot are
-   lost; blocks written after it are cleaned up.
+   volumes and their snapshots, files, shares and share users. Changes
+   after that snapshot are lost; blocks written after it are cleaned up.
 
 ## Day to day
 
@@ -248,7 +289,8 @@ Without it a pool cannot be imported anywhere, by anyone.
   never drops meanwhile); when it shows *Drained*, *Remove* it. The pool
   refuses to drain below what the volumes' profiles need.
 - **Space**: deleted files' blocks are kept for at least three snapshot
-  intervals (ADR-0013), then deleted.
+  intervals (ADR-0013), then deleted -- or, if a volume snapshot saw them,
+  until the last such snapshot is deleted.
 
 ## Speed and monitoring
 

@@ -65,10 +65,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   verified), and each `vfs.File` reads through its own `crypto.ReadAhead`,
   so sequential reads of any size cost about one request per block.
   `server.BenchmarkDownload` measures downloads end to end.
+- **Volume snapshots** (ADR-0021): generations in the namespace -- a
+  snapshot freezes one; the first change to a record a snapshot can see
+  keeps it in `history` with its block references (rule 15). Views
+  (`Volume.Snapshot`) are read-only `vfs.Volume`s; `Volume.Restore` copies
+  entries back as new inodes over the same blocks. `FS.RunSchedule` (every
+  minute, from the server) keeps N hourly/daily/weekly/monthly per volume;
+  locks; quota counts live data only. Over SMB the FUSE mount shows them
+  in each share's hidden `.tritondrive-snapshots`, which Samba's
+  `shadow_copy2` offers as Previous Versions.
 - Not done yet, in rough priority order:
-  - **Volume snapshots**, **small-file packing** (ADR-0009), symlinks,
-    ownership/ACLs, extended attributes (macOS metadata over SMB),
-    byte-range locks across protocols.
+  - **Small-file packing** (ADR-0009), symlinks, ownership/ACLs, extended
+    attributes (macOS metadata over SMB), byte-range locks across
+    protocols, snapshots over NFS, WebDAV and SFTP.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
@@ -179,6 +188,13 @@ Tooling notes:
     id: a reused id would hand one file, or one person's access, to
     another. Every namespace driver passes `metatest`
     InodeIDsAreNeverReused.
+15. **A record a volume snapshot can see is kept before it changes**
+    (ADR-0021). Every write path in a namespace driver -- content,
+    attributes, renames, entries added to a directory, deletes -- first
+    keeps the old record in the history with its block references
+    (`sqlitemeta`'s `preserve`); a new write path that skips it silently
+    rewrites the past. Snapshots are never deleted to free space, and a
+    locked one never before its lock runs out.
 
 ## Where knowledge lives
 

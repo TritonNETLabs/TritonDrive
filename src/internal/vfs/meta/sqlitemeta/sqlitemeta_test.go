@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta/metatest"
@@ -57,28 +58,7 @@ func TestOpen(t *testing.T) {
 // across a reopen.
 func TestInodeIDsSurviveMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "meta.db")
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec(`CREATE TABLE volumes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, profile TEXT NOT NULL,
-			quota INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, root INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
-		CREATE TABLE inodes (id INTEGER PRIMARY KEY, volume INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
-			parent INTEGER NOT NULL, name TEXT NOT NULL, kind INTEGER NOT NULL, mode INTEGER NOT NULL,
-			size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, content BLOB);
-		CREATE UNIQUE INDEX inodes_by_name ON inodes (parent, name) WHERE parent <> 0;
-		CREATE INDEX inodes_by_volume ON inodes (volume);
-		CREATE TABLE blocks   (id BLOB PRIMARY KEY, refs    INTEGER NOT NULL) WITHOUT ROWID;
-		CREATE TABLE pins     (id BLOB PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
-		CREATE TABLE released (id BLOB PRIMARY KEY, at      INTEGER NOT NULL) WITHOUT ROWID;
-		INSERT INTO volumes VALUES (1, 'v', 'mirror', 0, 0, 1, 1);
-		INSERT INTO inodes (id, volume, parent, name, kind, mode, mtime, ctime) VALUES
-			(1, 1, 0, '', 1, 493, 1, 1), (2, 1, 1, 'docs', 1, 493, 1, 1), (7, 1, 2, 'a.txt', 2, 420, 1, 1);
-		PRAGMA user_version = 1;`)
-	db.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
+	schemaOne(t, path)
 	opts := meta.Options{BlocksOf: metatest.Decode}
 	s, err := sqlitemeta.Open(ctx, path, opts)
 	if err != nil {
@@ -105,6 +85,64 @@ func TestInodeIDsSurviveMigration(t *testing.T) {
 	defer s.Close()
 	if n, err := s.Create(ctx, v.ID, v.Root, "newer", meta.File, 0o644); err != nil || n.ID != 9 {
 		t.Fatalf("after deleting inode 8 and reopening, the next inode = %+v, %v", n, err)
+	}
+}
+
+// TestSnapshotsOfAnUpgradedNamespace upgrades a namespace from before
+// snapshots: its volumes get the default schedule, and a snapshot keeps the
+// entries that were there before the upgrade.
+func TestSnapshotsOfAnUpgradedNamespace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meta.db")
+	schemaOne(t, path)
+	s, err := sqlitemeta.Open(ctx, path, meta.Options{BlocksOf: metatest.Decode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, err := s.Volume(ctx, "v")
+	if err != nil || v.Policy != meta.DefaultPolicy {
+		t.Fatalf("upgraded volume = %+v, %v", v, err)
+	}
+	sn, err := s.TakeSnapshot(ctx, v.ID, "", false, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Apply(ctx, meta.Change{Volume: v.ID, Delete: []int64{2}}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.LookupAt(ctx, sn.View(), 2, "a.txt"); err != nil || n.ID != 7 {
+		t.Fatalf("a.txt in the snapshot = %+v, %v", n, err)
+	}
+	if _, err := s.Lookup(ctx, 1, "docs"); err == nil {
+		t.Fatal("delete did not happen")
+	}
+}
+
+// schemaOne writes a namespace with the first schema at path: volume v with
+// /docs/a.txt (inode 7).
+func schemaOne(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE volumes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, profile TEXT NOT NULL,
+			quota INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, root INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
+		CREATE TABLE inodes (id INTEGER PRIMARY KEY, volume INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+			parent INTEGER NOT NULL, name TEXT NOT NULL, kind INTEGER NOT NULL, mode INTEGER NOT NULL,
+			size INTEGER NOT NULL DEFAULT 0, mtime INTEGER NOT NULL, ctime INTEGER NOT NULL, content BLOB);
+		CREATE UNIQUE INDEX inodes_by_name ON inodes (parent, name) WHERE parent <> 0;
+		CREATE INDEX inodes_by_volume ON inodes (volume);
+		CREATE TABLE blocks   (id BLOB PRIMARY KEY, refs    INTEGER NOT NULL) WITHOUT ROWID;
+		CREATE TABLE pins     (id BLOB PRIMARY KEY, expires INTEGER NOT NULL) WITHOUT ROWID;
+		CREATE TABLE released (id BLOB PRIMARY KEY, at      INTEGER NOT NULL) WITHOUT ROWID;
+		INSERT INTO volumes VALUES (1, 'v', 'mirror', 0, 0, 1, 1);
+		INSERT INTO inodes (id, volume, parent, name, kind, mode, mtime, ctime) VALUES
+			(1, 1, 0, '', 1, 493, 1, 1), (2, 1, 1, 'docs', 1, 493, 1, 1), (7, 1, 2, 'a.txt', 2, 420, 1, 1);
+		PRAGMA user_version = 1;`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

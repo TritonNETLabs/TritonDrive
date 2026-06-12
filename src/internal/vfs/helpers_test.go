@@ -217,8 +217,9 @@ func (x *fixture) volume(name string, quota int64) *Volume {
 }
 
 // checkInvariants verifies block lifetime bookkeeping against reality: every
-// block a file references is stored and counted exactly once per reference,
-// and every stored block is known to the namespace.
+// block a file references -- live or kept for a snapshot -- is stored and
+// counted exactly once per reference, and every stored block is known to
+// the namespace.
 func (x *fixture) checkInvariants() {
 	t := x.t
 	t.Helper()
@@ -232,8 +233,12 @@ func (x *fixture) checkInvariants() {
 		if err != nil {
 			t.Fatal(err)
 		}
+		kept, err := x.fs.meta.HistoryFiles(ctx, v.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		var used int64
-		for _, n := range files {
+		for i, n := range append(files, kept...) {
 			ids, err := blocksOf(n.Content)
 			if err != nil {
 				t.Fatal(err)
@@ -241,7 +246,9 @@ func (x *fixture) checkInvariants() {
 			for _, id := range ids {
 				want[id]++
 			}
-			used += n.Size
+			if i < len(files) {
+				used += n.Size
+			}
 		}
 		if used != v.Used {
 			t.Errorf("volume %s: used %d, files add up to %d", v.Name, v.Used, used)

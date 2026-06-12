@@ -35,6 +35,8 @@ func TestRenderConf(t *testing.T) {
 		"\n[Media]\n\tpath = /run/td/shares/Media\n\tvalid users = td-alice td-bob\n\tread only = yes\n\twrite list = td-alice\n",
 		"\n[docs]\n\tpath = /run/td/shares/docs\n\tvalid users = td-bob\n\tread only = yes\n\twrite list = td-bob\n",
 		"\n[readonly]\n\tpath = /run/td/shares/readonly\n\tvalid users = td-alice\n\tread only = yes\n\tbrowseable",
+		// Previous Versions (ADR-0021), per share.
+		"\tvfs objects = shadow_copy2\n\tshadow:mountpoint = /run/td/shares/docs\n\tshadow:snapdir = .tritondrive-snapshots\n\tshadow:sort = desc\n",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("smb.conf lacks %q", want)

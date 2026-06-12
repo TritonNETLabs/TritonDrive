@@ -98,6 +98,9 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/volumes", a.createVolume)
 	auth("PATCH /api/volumes/{name}", a.patchVolume)
 	auth("DELETE /api/volumes/{name}", a.deleteVolume)
+	auth("GET /api/volumes/{name}/snapshots", a.snapshots)
+	auth("POST /api/volumes/{name}/snapshots", a.takeSnapshot)
+	auth("DELETE /api/volumes/{name}/snapshots/{id}", a.deleteSnapshot)
 
 	auth("GET /api/users", a.users)
 	auth("POST /api/users", a.createUser)
@@ -117,6 +120,7 @@ func (a *API) Handler() http.Handler {
 	auth("PUT /api/files/{volume}/content", a.upload)
 	auth("POST /api/files/{volume}/mkdir", a.mkdir)
 	auth("POST /api/files/{volume}/move", a.move)
+	auth("POST /api/files/{volume}/restore", a.restore)
 
 	auth("POST /api/recovery-key", a.recoveryKey)
 	m.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -187,6 +191,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "no_pool"
 	case errors.Is(err, vfs.ErrNoSpace):
 		return http.StatusInsufficientStorage, "no_space"
+	case errors.Is(err, vfs.ErrLocked):
+		return http.StatusConflict, "locked"
 	case errors.Is(err, server.ErrReauth):
 		return http.StatusForbidden, "reauth"
 	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir):
@@ -644,16 +650,28 @@ func (a *API) profiles(w http.ResponseWriter, r *http.Request) {
 // ---- Volumes ------------------------------------------------------------------------
 
 type volumeJSON struct {
-	Name    string    `json:"name"`
-	Profile string    `json:"profile"`
-	Quota   int64     `json:"quota"`
-	Used    int64     `json:"used"`
-	Free    int64     `json:"free"`
-	Created time.Time `json:"created"`
+	Name      string     `json:"name"`
+	Profile   string     `json:"profile"`
+	Quota     int64      `json:"quota"`
+	Used      int64      `json:"used"`
+	Free      int64      `json:"free"`
+	Created   time.Time  `json:"created"`
+	Snapshots policyJSON `json:"snapshots"`
+}
+
+// policyJSON is a volume's snapshot schedule.
+type policyJSON struct {
+	Hourly   int `json:"hourly"`
+	Daily    int `json:"daily"`
+	Weekly   int `json:"weekly"`
+	Monthly  int `json:"monthly"`
+	LockDays int `json:"lock_days"`
 }
 
 func volumeOut(v vfs.VolumeInfo) volumeJSON {
-	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created}
+	p := v.Policy
+	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created,
+		Snapshots: policyJSON{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays}}
 }
 
 func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
@@ -681,17 +699,84 @@ func (a *API) createVolume(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// patchVolume changes the quota, the snapshot schedule, or both; a field
+// left out stays as it is.
 func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Quota int64 `json:"quota"`
+		Quota     *int64      `json:"quota"`
+		Snapshots *policyJSON `json:"snapshots"`
 	}
-	if decode(w, r, &body) {
-		a.respond(w, r, 0, nil, a.S.SetVolumeQuota(r.Context(), r.PathValue("name"), body.Quota))
+	if !decode(w, r, &body) {
+		return
 	}
+	name := r.PathValue("name")
+	if p := body.Snapshots; p != nil {
+		err := a.S.SetSnapshotPolicy(r.Context(), name, vfs.Policy{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays})
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+	}
+	var err error
+	if body.Quota != nil {
+		err = a.S.SetVolumeQuota(r.Context(), name, *body.Quota)
+	}
+	a.respond(w, r, 0, nil, err)
 }
 
 func (a *API) deleteVolume(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.DeleteVolume(r.Context(), r.PathValue("name")))
+}
+
+// ---- Snapshots -----------------------------------------------------------------------
+
+type snapshotJSON struct {
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Auto        bool       `json:"auto"`
+	Created     time.Time  `json:"created"`
+	LockedUntil *time.Time `json:"locked_until,omitempty"`
+}
+
+func snapshotOut(s vfs.Snapshot) snapshotJSON {
+	out := snapshotJSON{ID: s.ID, Name: s.Name, Auto: s.Auto, Created: s.Created}
+	if !s.LockedUntil.IsZero() {
+		out.LockedUntil = &s.LockedUntil
+	}
+	return out
+}
+
+// snapshots lists a volume's snapshots; with ?held=true, also the bytes
+// only they hold, which reads every file record of the volume.
+func (a *API) snapshots(w http.ResponseWriter, r *http.Request) {
+	list, err := a.S.Snapshots(r.Context(), r.PathValue("name"), r.URL.Query().Get("held") == "true")
+	out := struct {
+		Snapshots []snapshotJSON `json:"snapshots"`
+		Held      *int64         `json:"held,omitempty"`
+	}{Snapshots: []snapshotJSON{}, Held: list.Held}
+	for _, s := range list.Snapshots {
+		out.Snapshots = append(out.Snapshots, snapshotOut(s))
+	}
+	a.respond(w, r, http.StatusOK, out, err)
+}
+
+func (a *API) takeSnapshot(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if decode(w, r, &body) {
+		s, err := a.S.TakeSnapshot(r.Context(), r.PathValue("name"), body.Name)
+		a.respond(w, r, http.StatusCreated, snapshotOut(s), err)
+	}
+}
+
+func (a *API) deleteSnapshot(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "invalid", "snapshot ids are numbers")
+		return
+	}
+	a.respond(w, r, 0, nil, a.S.DeleteSnapshot(r.Context(), r.PathValue("name"), id))
 }
 
 // ---- Users and shares ----------------------------------------------------------------
@@ -763,13 +848,48 @@ func entryOut(e vfs.Entry) entryJSON {
 	return entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime}
 }
 
+// volume opens the request's volume -- or, with ?snapshot=id, that
+// snapshot's read-only view of it.
 func (a *API) volume(w http.ResponseWriter, r *http.Request) (*vfs.Volume, bool) {
 	v, err := a.S.Volume(r.Context(), r.PathValue("volume"))
+	if err == nil {
+		if q := r.URL.Query().Get("snapshot"); q != "" {
+			id, perr := strconv.ParseInt(q, 10, 64)
+			if perr != nil {
+				fail(w, http.StatusBadRequest, "invalid", "snapshot ids are numbers")
+				return nil, false
+			}
+			v, err = v.Snapshot(r.Context(), id)
+		}
+	}
 	if err != nil {
 		a.fail(w, r, err)
 		return nil, false
 	}
 	return v, true
+}
+
+// restore brings a file or folder back from a snapshot: in place
+// (replace), or as a copy beside it.
+func (a *API) restore(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Snapshot int64  `json:"snapshot"`
+		Path     string `json:"path"`
+		Replace  bool   `json:"replace"`
+	}
+	v, err := a.S.Volume(r.Context(), r.PathValue("volume"))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	if decode(w, r, &body) {
+		p, err := v.Restore(r.Context(), body.Snapshot, body.Path, body.Replace)
+		if err == nil {
+			a.Log.Info("restored from a volume snapshot", "volume", v.Name(), "snapshot", body.Snapshot,
+				"path", body.Path, "replace", body.Replace, "user", userOf(r).Name)
+		}
+		a.respond(w, r, http.StatusOK, map[string]string{"path": p}, err)
+	}
 }
 
 func (a *API) list(w http.ResponseWriter, r *http.Request) {

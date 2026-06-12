@@ -57,6 +57,12 @@ var (
 	ErrNotEmpty = errors.New("directory not empty")
 	// ErrNoSpace means the volume's quota or the pool is full.
 	ErrNoSpace = errors.New("no space left")
+	// ErrReadOnly means a change was asked of a snapshot. It matches
+	// fs.ErrPermission.
+	ErrReadOnly = fmt.Errorf("snapshots are read-only: %w", fs.ErrPermission)
+	// ErrLocked means a snapshot, or a volume that has one, is locked
+	// against deletion.
+	ErrLocked = errors.New("snapshot is locked")
 )
 
 // Options configures a filesystem.
@@ -103,6 +109,11 @@ type Options struct {
 	// Default 8 (32 MiB with 4 MiB blocks).
 	MaxDirtyBlocks int
 
+	// TimeZone is where the snapshot schedule's hours, days, weeks and
+	// months begin, and the time restored copies are named after. Default
+	// time.Local.
+	TimeZone *time.Location
+
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
 }
@@ -142,6 +153,9 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	if opts.TimeZone == nil {
+		opts.TimeZone = time.Local
 	}
 	f := &FS{opts: opts, blocks: opts.Blocks}
 	tuning := opts.Crypto
@@ -188,6 +202,8 @@ func mapErr(err error) error {
 		return fs.ErrInvalid
 	case errors.Is(err, meta.ErrQuota), errors.Is(err, blockstore.ErrNoSpace):
 		return fmt.Errorf("%w: %v", ErrNoSpace, err)
+	case errors.Is(err, meta.ErrLocked):
+		return fmt.Errorf("%w: %v", ErrLocked, err)
 	}
 	return err
 }
@@ -212,6 +228,8 @@ type VolumeInfo struct {
 	// no limit is known.
 	Free    int64
 	Created time.Time
+	// Policy is the snapshot schedule.
+	Policy Policy
 }
 
 func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
@@ -224,7 +242,7 @@ func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
 			free = pool
 		}
 	}
-	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created}
+	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created, Policy: v.Policy}
 }
 
 // CreateVolume creates a volume. A quota of 0 means none.
@@ -280,14 +298,18 @@ func (f *FS) SetQuota(ctx context.Context, name string, quota int64) error {
 	return f.meta.SetQuota(ctx, v.ID, quota)
 }
 
-// DeleteVolume removes a volume and everything in it. Its blocks are
-// released, and deleted after the grace period.
+// DeleteVolume removes a volume and everything in it, snapshots included.
+// Its blocks are released, and deleted after the grace period. It fails
+// with ErrLocked while a snapshot of the volume is locked.
 func (f *FS) DeleteVolume(ctx context.Context, name string) error {
 	v, err := f.meta.Volume(ctx, name)
 	if err != nil {
 		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
 	}
-	return f.meta.Apply(ctx, meta.Change{Volume: v.ID, DropVolume: true})
+	if err := f.meta.Apply(ctx, meta.Change{Volume: v.ID, DropVolume: true}); err != nil {
+		return fmt.Errorf("vfs: delete volume %s: %w", name, mapErr(err))
+	}
+	return nil
 }
 
 // ---- Maintenance -----------------------------------------------------------------

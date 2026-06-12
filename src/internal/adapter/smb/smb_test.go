@@ -124,6 +124,7 @@ func (d *dir) change(fn func()) {
 
 type env struct {
 	t    *testing.T
+	fs   *vfs.FS
 	vol  *vfs.Volume
 	dir  *dir
 	srv  *Server
@@ -146,7 +147,7 @@ func newEnv(t *testing.T) *env {
 	vol := vfstest.Volume(t, f, "v")
 	vol.MkdirAll(ctx, "media", 0o755)
 	vol.WriteFile(ctx, "media/hello.txt", []byte("hello"), 0o644)
-	e := &env{t: t, vol: vol, port: freePort(t), pw: map[string]string{"alice": "alice-password-1", "bob": "bob-password-1"}}
+	e := &env{t: t, fs: f, vol: vol, port: freePort(t), pw: map[string]string{"alice": "alice-password-1", "bob": "bob-password-1"}}
 	media := adapter.Grant{ID: 1, Share: "media", Volume: vol, Root: "/media", Writable: true}
 	ro := media
 	ro.Writable = false
@@ -238,6 +239,39 @@ func TestSMBReadWrite(t *testing.T) {
 		t.Fatal("bob's file exists")
 	}
 	e.must("alice", "del d\\moved.bin; rmdir d")
+}
+
+// TestSMBPreviousVersions: the share's volume snapshots are Windows'
+// Previous Versions, through shadow_copy2 (ADR-0021): listed for a file,
+// readable by @GMT path, and read-only.
+func TestSMBPreviousVersions(t *testing.T) {
+	e := newEnv(t)
+	s, err := e.fs.TakeSnapshot(ctx, "v", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.vol.WriteFile(ctx, "media/hello.txt", []byte("changed"), 0o644)
+	token := s.Created.UTC().Format("@GMT-2006.01.02-15.04.05")
+	if out := e.must("bob", "allinfo hello.txt"); !strings.Contains(out, token) {
+		t.Fatalf("the file's previous versions do not include %s:\n%s", token, out)
+	}
+	back := filepath.Join(t.TempDir(), "old.txt")
+	e.must("bob", fmt.Sprintf("get %s\\hello.txt %s", token, back))
+	if got, _ := os.ReadFile(back); string(got) != "hello" {
+		t.Fatalf("previous version reads %q", got)
+	}
+	e.must("bob", fmt.Sprintf("get hello.txt %s", back))
+	if got, _ := os.ReadFile(back); string(got) != "changed" {
+		t.Fatalf("current version reads %q", got)
+	}
+	local := filepath.Join(t.TempDir(), "x.txt")
+	os.WriteFile(local, []byte("x"), 0o644)
+	if out, err := e.smbclient("alice", e.pw["alice"], "media", fmt.Sprintf("put %s %s\\x.txt", local, token)); err == nil && !strings.Contains(out, "NT_STATUS_") {
+		t.Fatalf("wrote into a previous version: %s", out)
+	}
+	if out := e.must("alice", "ls"); strings.Contains(out, adapter.SnapshotDir) {
+		t.Fatalf("the snapshots directory is listed:\n%s", out)
+	}
 }
 
 func TestSMBRefusals(t *testing.T) {

@@ -68,6 +68,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	// Time zones for TZ whatever the image has: volume snapshot schedules
+	// start their days and weeks in the server's zone (ADR-0021).
+	_ "time/tzdata"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs"

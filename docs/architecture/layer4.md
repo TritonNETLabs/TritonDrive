@@ -18,6 +18,7 @@ its REST API, and the React web application served from it.
 | L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; the recovery key needs a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
 | L4-R10 | **Speed and monitoring** (ADR-0017). Show each account's download and upload speed, response time, failures and throttling from recent traffic, with a speed test on demand; show the pool's read and write speed and cache hit rate; export these and the pool's state to Prometheus behind a token; serve Go's profiler on a separate, opt-in address. |
 | L4-R11 | **SMB and NFS** (ADR-0020). Shares list NFS client networks (read-only or read-write; never every address); SMB passwords are made at random and shown once, by the person or by an administrator for a user who does not sign in here, and can be removed; `/api/state` says which protocols are on, and shares show their SMB and NFS addresses and how to connect. |
+| L4-R12 | **Volume snapshots** (ADR-0021). Each volume shows its snapshot schedule and the space only snapshots hold; administrators change what the schedule keeps and the lock, take, browse and delete snapshots (locked ones cannot be), and restore a file, a folder or the whole volume, in place or beside; the file browser switches between the current files and any snapshot, read-only. Deletions, restores and schedule changes are logged. |
 
 ## Design
 
@@ -90,7 +91,8 @@ its REST API, and the React web application served from it.
 | Own shares | `GET /api/me/shares`, `POST /api/me/share-password`, `POST/DELETE /api/me/smb-password` (any signed-in user) |
 | Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
 | Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
-| Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` |
+| Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` (`quota`, `snapshots` schedule; either alone) |
+| Snapshots | `GET /api/volumes/{name}/snapshots?held=true` (newest first; `held` reads every file record, so only when asked), `POST /api/volumes/{name}/snapshots`, `DELETE /api/volumes/{name}/snapshots/{id}` (409 `locked`), `POST /api/files/{volume}/restore`; `?snapshot=<id>` on the file listing and download reads that snapshot |
 | Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `POST/DELETE /api/users/{name}/smb-password`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` (with `nfs_clients`) |
 | Files | `GET/DELETE /api/files/{volume}?path=`, `GET/PUT /api/files/{volume}/content?path=`, `POST /api/files/{volume}/mkdir`, `POST /api/files/{volume}/move` |
 | Speed | `GET /api/performance` (every account's recent speed, history and latest speed test; the pool's traffic; the cache), `POST /api/accounts/{name}/speedtest` |
@@ -134,6 +136,7 @@ its REST API, and the React web application served from it.
 | NFS networks: canonical form, IPv4-mapped and IPv6, every-address and duplicates refused, the most specific network decides, revocation; addresses; share users see none of it | `server.TestNFSShares` |
 | SMB passwords: NT hash known answers, sealed at rest, user ids given once and never again, a new or removed password, a change signal, refused with SMB off; any share by name for Samba's root | `server.TestNTHash`, `TestSMBPasswords`, `TestNFSShares` |
 | SMB and NFS through the API: state, NFS networks, SMB passwords by administrators and by people, SMB off | `httpapi.TestSMBAndNFS` |
+| Snapshots through the API: default schedule, take, list, space on request, browse and download read-only, restore beside and in place, schedule and quota patched apart, locks refuse deleting the snapshot and the volume | `httpapi.TestSnapshots` |
 | System store: SMB hashes and user ids (unique, kept when the password goes), NFS networks, grants with share ids, NFS grants; merge copies networks, not SMB passwords | `sqlitesystem.TestConformance` (`systemtest`) |
 | Login links: administrators only, once, 10 minutes; work with the provider down | `server.TestLoginLinks`, `TestSSOLoginLinkWhenTheProviderIsDown`, `httpapi.TestLoginLinkRoute`, `tritond.TestLoginLinkCommand` |
 | Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
@@ -144,4 +147,4 @@ its REST API, and the React web application served from it.
 | Share metrics: WebDAV and SFTP requests by outcome, file bytes in and out, nothing for requests that find no share | `webdav.TestShareMetrics`, `sftp.TestShareMetrics` |
 | `/metrics` needs the token (off without one); pprof and metrics on the debug address; token options | `tritond.TestMetricsEndpoints`, `TestMetricsOptions`, `TestNASEndToEnd` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
-| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests, NFS networks, SMB and NFS addresses, SMB passwords | `web/src/*.test.ts(x)` (vitest) |
+| Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests, NFS networks, SMB and NFS addresses, SMB passwords, snapshots (schedule, list, lock, browsing a snapshot, restoring) | `web/src/*.test.ts(x)` (vitest) |

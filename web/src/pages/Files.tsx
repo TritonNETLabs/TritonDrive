@@ -18,16 +18,14 @@ import {
   FolderPlus,
   type LucideIcon,
   Pencil,
+  RotateCcw,
   Trash2,
   Upload,
 } from "lucide-react";
 import { api, type Entry } from "../api";
-import { Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
+import { Alert, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
-
-function href(volume: string, path: string) {
-  return `#/files/${encodeURIComponent(volume)}?path=${encodeURIComponent(path)}`;
-}
+import { filesHref as href, RestoreDialog, snapshotLabel } from "./Snapshots";
 
 const kinds: [RegExp, LucideIcon][] = [
   [/\.(jpe?g|png|gif|webp|heic|bmp|svg|tiff?|raw|cr2|nef)$/i, FileImage],
@@ -46,21 +44,26 @@ export function fileIcon(name: string): LucideIcon {
 type SortKey = "name" | "size" | "modified";
 
 /** Files browses a volume: list, upload (button or drag and drop),
- * download, new folder, rename and delete. */
-export function Files({ volume, path }: { volume: string; path: string }) {
-  const list = useLoad(() => api.list(volume, path), [volume, path]);
+ * download, new folder, rename and delete. Given a snapshot, it browses
+ * that snapshot read-only, and restores from it. */
+export function Files({ volume, path, snapshot }: { volume: string; path: string; snapshot?: number }) {
+  const list = useLoad(() => api.list(volume, path, snapshot), [volume, path, snapshot]);
+  const snaps = useLoad(() => api.snapshots(volume), [volume]);
   const act = useAction();
   const toast = useToast();
   const [uploads, setUploads] = useState<{ name: string; progress: number }[]>([]);
   const [mkdir, setMkdir] = useState(false);
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState<Entry | null>(null);
+  const [restoring, setRestoring] = useState<{ path: string; dir: boolean } | null>(null);
   const [over, setOver] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false });
   const picker = useRef<HTMLInputElement>(null);
 
   const parts = path.split("/").filter(Boolean);
   const here = parts.length ? parts[parts.length - 1] : volume;
+  const snap = snapshot ? snaps.data?.snapshots.find((s) => s.id === snapshot) : undefined;
+  const versions = snaps.data?.snapshots ?? [];
 
   const entries = useMemo(() => {
     const items = [...(list.data ?? [])];
@@ -100,7 +103,7 @@ export function Files({ volume, path }: { volume: string; path: string }) {
   };
   const download = (e: Entry) => {
     const a = document.createElement("a");
-    a.href = api.downloadURL(volume, joinPath(path, e.name));
+    a.href = api.downloadURL(volume, joinPath(path, e.name), snapshot);
     a.download = e.name;
     a.click();
   };
@@ -121,14 +124,14 @@ export function Files({ volume, path }: { volume: string; path: string }) {
           <nav className="crumbs" aria-label="Breadcrumb">
             <a href="#/volumes">Volumes</a>
             <ChevronRight size={14} aria-hidden />
-            <a href={href(volume, "/")} aria-current={parts.length === 0 ? "page" : undefined} className="row" style={{ gap: 5, display: "inline-flex" }}>
+            <a href={href(volume, "/", snapshot)} aria-current={parts.length === 0 ? "page" : undefined} className="row" style={{ gap: 5, display: "inline-flex" }}>
               <Database size={13} aria-hidden />
               {volume}
             </a>
             {parts.map((p, i) => (
               <span key={i} className="row" style={{ gap: 4, display: "inline-flex" }}>
                 <ChevronRight size={14} aria-hidden />
-                <a href={href(volume, "/" + parts.slice(0, i + 1).join("/"))} aria-current={i === parts.length - 1 ? "page" : undefined}>
+                <a href={href(volume, "/" + parts.slice(0, i + 1).join("/"), snapshot)} aria-current={i === parts.length - 1 ? "page" : undefined}>
                   {p}
                 </a>
               </span>
@@ -138,28 +141,68 @@ export function Files({ volume, path }: { volume: string; path: string }) {
         title={here}
         actions={
           <>
-            <Button icon={FolderPlus} onClick={() => setMkdir(true)}>
-              New folder
-            </Button>
-            <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()}>
-              Upload files
-            </Button>
-            <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
+            {(versions.length > 0 || snapshot) && (
+              <select
+                className="input"
+                aria-label="Version"
+                style={{ width: "auto", maxWidth: 260 }}
+                value={snapshot ?? ""}
+                onChange={(e) => {
+                  window.location.hash = href(volume, path, Number(e.target.value) || undefined);
+                }}
+              >
+                <option value="">Current files</option>
+                {versions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {formatTime(s.created)} · {snapshotLabel(s)}
+                  </option>
+                ))}
+              </select>
+            )}
+            {snapshot ? (
+              <Button variant="primary" icon={RotateCcw} disabled={!snap} onClick={() => setRestoring({ path, dir: true })}>
+                {parts.length === 0 ? "Restore volume" : "Restore folder"}
+              </Button>
+            ) : (
+              <>
+                <Button icon={FolderPlus} onClick={() => setMkdir(true)}>
+                  New folder
+                </Button>
+                <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()}>
+                  Upload files
+                </Button>
+                <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
+              </>
+            )}
           </>
         }
       />
+      {snapshot && (
+        <Alert
+          tone="info"
+          title={snap ? `Snapshot of ${formatTime(snap.created)}` : "Snapshot"}
+          action={
+            <a href={href(volume, path)} className="btn sm">
+              Back to current files
+            </a>
+          }
+        >
+          Read-only: you can download files, or restore them to the volume.
+        </Alert>
+      )}
       <ErrorBanner error={act.error ?? list.error} />
       <div
         className={`dropzone${over ? " over" : ""}`}
         data-drop={`Drop to upload to ${here}`}
         onDragOver={(e) => {
+          if (snapshot) return;
           e.preventDefault();
           setOver(true);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false);
         }}
-        onDrop={onDrop}
+        onDrop={snapshot ? undefined : onDrop}
       >
         <Card>
           {!list.data && !list.error && (
@@ -174,13 +217,17 @@ export function Files({ volume, path }: { volume: string; path: string }) {
               <div className="tile-icon">
                 <FolderOpen size={22} aria-hidden />
               </div>
-              <h3>This folder is empty.</h3>
-              <p>Drop files here, or upload them.</p>
-              <div className="actions">
-                <Button icon={Upload} onClick={() => picker.current?.click()}>
-                  Upload files
-                </Button>
-              </div>
+              <h3>{snapshot ? "This folder was empty." : "This folder is empty."}</h3>
+              {!snapshot && (
+                <>
+                  <p>Drop files here, or upload them.</p>
+                  <div className="actions">
+                    <Button icon={Upload} onClick={() => picker.current?.click()}>
+                      Upload files
+                    </Button>
+                  </div>
+                </>
+              )}
             </div>
           )}
           {entries.length > 0 && (
@@ -205,12 +252,12 @@ export function Files({ volume, path }: { volume: string; path: string }) {
                       <tr key={e.name}>
                         <td style={{ maxWidth: 0, width: "60%" }}>
                           {e.dir ? (
-                            <a className="file-name dir" href={href(volume, joinPath(path, e.name))}>
+                            <a className="file-name dir" href={href(volume, joinPath(path, e.name), snapshot)}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
                           ) : (
-                            <a className="file-name" href={api.downloadURL(volume, joinPath(path, e.name))} download={e.name}>
+                            <a className="file-name" href={api.downloadURL(volume, joinPath(path, e.name), snapshot)} download={e.name}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
@@ -223,11 +270,18 @@ export function Files({ volume, path }: { volume: string; path: string }) {
                         <td className="actions-cell">
                           <Menu
                             label={`Actions for ${e.name}`}
-                            items={[
-                              !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
-                              { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
-                              { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
-                            ]}
+                            items={
+                              snapshot
+                                ? [
+                                    !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                    !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
+                                  ]
+                                : [
+                                    !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                    { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+                                    { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
+                                  ]
+                            }
                           />
                         </td>
                       </tr>
@@ -302,6 +356,7 @@ export function Files({ volume, path }: { volume: string; path: string }) {
           {deleting.dir ? "The folder and everything in it will be deleted." : "The file will be deleted."}
         </Confirm>
       )}
+      {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}
     </>
   );
 }

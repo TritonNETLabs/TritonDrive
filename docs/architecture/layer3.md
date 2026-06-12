@@ -18,10 +18,11 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. | SMB shares |
 | L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
 | L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its path can be found from it (`Entry.ID`, `Volume.PathOf`). | Inode numbers |
+| L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions. They cost space only as what they saw changes. | Snapshots, Previous Versions |
 
-Out of scope for now: snapshots of volumes, small-file packing (ADR-0009),
-symlinks and hard links, POSIX ACLs, ownership, extended attributes, and
-byte-range locks across protocols.
+Out of scope for now: small-file packing (ADR-0009), symlinks and hard
+links, POSIX ACLs, ownership, extended attributes, byte-range locks across
+protocols, and snapshots over NFS, WebDAV and SFTP.
 
 ## Design
 
@@ -35,9 +36,11 @@ format every driver writes:
 
 | Table | Holds |
 | --- | --- |
-| `volumes` | name, profile, quota, used bytes, root inode |
-| `inodes` | volume, parent, name (unique per parent), kind, mode, size, times, and for files the encoded Layer 2 `FileMeta` |
-| `blocks` | reference count per block id |
+| `volumes` | name, profile, quota, used bytes, root inode, current generation, snapshot schedule |
+| `inodes` | volume, parent, name (unique per parent), kind, mode, size, times, for files the encoded Layer 2 `FileMeta`, and the generation the record was written in |
+| `snapshots` | volume, the generation it froze, label, automatic or not, time, lock |
+| `history` | earlier records snapshots still see, with the generations they lived in |
+| `blocks` | reference count per block id: one per live or history record naming it |
 | `pins` | blocks being stored for a commit, with an expiry |
 | `released` | blocks whose last reference went away, with the time |
 
@@ -81,6 +84,34 @@ least three snapshot intervals), so the newest metadata snapshot never
 points at a deleted block (ADR-0013). `Reconcile` lists the pool and deletes
 blocks that are neither referenced, pinned nor released — after an import,
 and to collect what a crash left.
+
+### Volume snapshots (ADR-0021)
+
+Snapshots are generations. A snapshot records its volume's current
+generation, and the volume moves to the next. Before a record a snapshot
+can see changes -- content, attributes, a rename, an entry added to its
+directory -- it is copied to `history`, dying in the current generation,
+and its blocks gain a reference; deleted ones move there with theirs. A
+snapshot's view of generation g (`GetAt`, `LookupAt`, `ChildrenAt`) is the
+live records born at or before g and the history records alive at g;
+`Volume.Snapshot` wraps it as a read-only `vfs.Volume`, ids included.
+Deleting a snapshot drops the history no remaining snapshot falls within,
+releasing blocks nothing else references.
+
+`Volume.Restore` copies a snapshot's entry and everything below it into the
+live volume as new inodes referencing the same blocks: beside the original
+(named after the snapshot's time) or in its place, in one transaction,
+after an automatic "Before restore" snapshot; `/` in place rolls the volume
+back. `FS.RunSchedule` takes each volume's automatic snapshot in each of
+the finest period its policy keeps and deletes the automatic ones it no
+longer keeps, restic-style; locked snapshots wait for their lock; manual
+ones are left alone. Quotas count live data only, snapshots are never
+deleted for space, and `FS.SnapshotSpace` reports what only snapshots hold.
+
+Over SMB, the FUSE mount shows at the top of each share a hidden
+`.tritondrive-snapshots` directory with an `@GMT-…` directory per snapshot
+that has the share's folder; Samba's `shadow_copy2` offers them as Previous
+Versions. They are read-only and grant-checked on every request.
 
 ### Shares (`adapter`, `adapter/webdav`, `adapter/sftp`)
 
@@ -172,3 +203,11 @@ a protocol only.
 | FUSE: access checked on every request, open files included; renames elsewhere followed; full volumes; writes of files held open stored; children never inherit the device | `fuse.TestAccessIsCheckedOnEveryRequest`, `TestRenamedElsewhere`, `TestFullVolume`, `TestFilesHeldOpenAreStored`, `TestChildrenDoNotInheritTheDevice` |
 | SMB: smb.conf, the password file, the user map and the accounts, from users and shares | `smb.TestRenderConf`, `TestRenderAccounts` |
 | SMB through Samba: read-write and read-only users, wrong passwords, root, SMB2 refused, sessions encrypted, revocation, a password change ends live sessions | `smb.TestSMBReadWrite`, `TestSMBRefusals`, `TestSMBPasswordChange` |
+| Snapshots in every driver: views of earlier generations (changed, moved, deleted and unchanged entries, directory times), history kept once per generation, references equal records, deletion in any order releases exactly what only it kept, locks, restores (copy, in place, whole volume, root as a folder; clashes, quota, other volumes refused), dropping a volume with snapshots, snapshots taken while writers create, move, delete and recreate files | `metatest` VolumeSnapshotViews, VolumeSnapshotDeletion, VolumeSnapshotLocks, VolumeSnapshotRestore, DropVolumeWithSnapshots, SnapshotsWhileWriting |
+| Snapshots of a namespace upgraded from before them: default schedule, earlier entries kept | `sqlitemeta.TestSnapshotsOfAnUpgradedNamespace` |
+| Snapshot views through real encryption: old contents and tree, paths, every change refused; space only snapshots hold; purge keeps their blocks until the snapshot goes; buffered writes not included | `vfs.TestSnapshotViews`, `TestSnapshotKeepsBlocksUntilDeleted`, `TestSnapshotHoldsCommittedData` |
+| Restores: copies named after the snapshot keeping extensions, folders and the whole volume in place, an undo snapshot first, nothing uploaded, quota | `vfs.TestRestore`, `TestRestoreRespectsQuota`, `TestRestoredName` |
+| Schedule over three days: what each period keeps, manual and locked snapshots left alone, schedule off, time zones; policy limits; locks hold against lowering and volume deletion | `vfs.TestSchedule`, `TestScheduleTimeZone`, `TestSnapshotLocksAndPolicy` |
+| Cost of snapshots on writes | `vfs.BenchmarkOverwrite` |
+| Snapshots through the FUSE mount: hidden, read-only, the share's folder only, root resolves only, grants on every read, newer shares and deleted snapshots | `fuse.TestSnapshots` |
+| Previous Versions through Samba: listed for a file, readable by @GMT path, read-only | `smb.TestSMBPreviousVersions`, `TestRenderConf` |

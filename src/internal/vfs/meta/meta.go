@@ -26,6 +26,9 @@ var (
 	ErrCycle = errors.New("meta: cannot move a directory below itself")
 	// ErrConflict means a content update was based on a stale version.
 	ErrConflict = errors.New("meta: file changed concurrently")
+	// ErrLocked means a snapshot is locked against deletion, and so is a
+	// volume that has one.
+	ErrLocked = errors.New("meta: snapshot is locked")
 )
 
 // Kind is an inode's type.
@@ -42,10 +45,51 @@ type Volume struct {
 	Name    string
 	Profile string
 	Quota   int64 // bytes; 0 = no quota
-	Used    int64 // bytes of file content
+	Used    int64 // bytes of live file content; snapshots are not counted
 	Root    int64 // the root directory's inode
 	Created time.Time
+	// Policy is the volume's snapshot schedule; new volumes get
+	// DefaultPolicy.
+	Policy Policy
 }
+
+// Policy is a volume's snapshot schedule: how many automatic snapshots to
+// keep per hour, day, ISO week and month, newest first, and how long every
+// snapshot is locked against deletion. A snapshot is taken at the finest
+// period with a count; all zero turns the schedule off.
+type Policy struct {
+	Hourly, Daily, Weekly, Monthly int
+	LockDays                       int
+}
+
+// DefaultPolicy is the schedule a new volume starts with: about two months
+// of history, unlocked.
+var DefaultPolicy = Policy{Hourly: 24, Daily: 14, Weekly: 8}
+
+// Snapshot is a read-only state of one volume (ADR-0021). Snapshots work by
+// generations: each volume has a current generation; a snapshot freezes it
+// and the volume moves to the next. The first change to an entry after a
+// snapshot keeps the entry's previous record, and its blocks, in the
+// history, for as long as a snapshot needs it.
+type Snapshot struct {
+	ID     int64
+	Volume int64
+	Gen    int64 // the generation it froze
+	// Name is a label; "" if none.
+	Name string
+	// Auto marks a snapshot the schedule took, and may delete.
+	Auto    bool
+	Created time.Time
+	// LockedUntil: before this time nothing deletes the snapshot, nor its
+	// volume. Zero if not locked.
+	LockedUntil time.Time
+}
+
+// View is a volume as one of its snapshots saw it.
+type View struct{ Volume, Gen int64 }
+
+// View returns the snapshot's view of its volume.
+func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
 // Inode is one directory or file.
 type Inode struct {
@@ -81,11 +125,31 @@ type Change struct {
 	// Rename moves an inode, after Delete, so a rename replaces an entry it
 	// deletes.
 	Rename *RenameUpdate
-	// DropVolume removes the volume with all its inodes and their blocks.
+	// Restore copies entries of a snapshot back into the volume, after
+	// Delete, so a restore can replace what it deletes.
+	Restore *RestoreUpdate
+	// DropVolume removes the volume with all its inodes, its snapshots and
+	// their blocks. It fails with ErrLocked while a snapshot is locked.
 	DropVolume bool
 	// Added blocks gain a reference and lose their pin. Removed blocks lose
 	// a reference; at zero they move to the released list.
 	Added, Removed []blockstore.BlockID
+}
+
+// RestoreUpdate copies entries of a snapshot, each with everything below it,
+// into a directory of the volume. The copies are new inodes (ids are never
+// reused) whose files reference the same blocks, so nothing is re-encrypted
+// or uploaded; they keep their modes and modification times, and count
+// towards the quota.
+type RestoreUpdate struct {
+	From View
+	// Sources are inodes of the snapshot.
+	Sources []int64
+	// Into is the directory of the volume the copies go in.
+	Into int64
+	// Name, if set, names the copy of a single source; otherwise each copy
+	// keeps its source's name.
+	Name string
 }
 
 // ContentUpdate is a new file version. Old is the content the caller based
@@ -125,6 +189,9 @@ type Store interface {
 	// SetQuota changes a volume's quota (0 removes it). A quota below
 	// current usage is allowed: it stops further growth.
 	SetQuota(ctx context.Context, id int64, quota int64) error
+	// SetPolicy changes a volume's snapshot schedule. Snapshots already
+	// taken keep their locks.
+	SetPolicy(ctx context.Context, id int64, p Policy) error
 
 	// Get returns an inode by id.
 	Get(ctx context.Context, id int64) (Inode, error)
@@ -134,6 +201,26 @@ type Store interface {
 	Children(ctx context.Context, parent int64) ([]Inode, error)
 	// VolumeFiles returns every file of a volume that has content.
 	VolumeFiles(ctx context.Context, volume int64) ([]Inode, error)
+
+	// TakeSnapshot freezes the volume's current generation. It is one small
+	// transaction whatever the volume's size.
+	TakeSnapshot(ctx context.Context, volume int64, name string, auto bool, lockedUntil time.Time) (Snapshot, error)
+	// Snapshots lists a volume's snapshots, oldest first.
+	Snapshots(ctx context.Context, volume int64) ([]Snapshot, error)
+	// SnapshotByID finds a snapshot; ErrNotExist if there is none.
+	SnapshotByID(ctx context.Context, id int64) (Snapshot, error)
+	// DeleteSnapshot removes a snapshot and the history no other snapshot
+	// needs, releasing blocks nothing else references. ErrLocked before
+	// the snapshot's lock runs out.
+	DeleteSnapshot(ctx context.Context, id int64) error
+	// GetAt, LookupAt and ChildrenAt read a snapshot's view; inodes have
+	// the ids they had then.
+	GetAt(ctx context.Context, at View, id int64) (Inode, error)
+	LookupAt(ctx context.Context, at View, parent int64, name string) (Inode, error)
+	ChildrenAt(ctx context.Context, at View, parent int64) ([]Inode, error)
+	// HistoryFiles returns the files with content that only snapshots of
+	// the volume still hold: earlier versions, and deleted files.
+	HistoryFiles(ctx context.Context, volume int64) ([]Inode, error)
 	// Create adds an empty inode under the directory parent, touching the
 	// parent's times; ErrExist if the name is taken, ErrNotDir or
 	// ErrNotExist if parent is not a directory of the volume. Inode ids are

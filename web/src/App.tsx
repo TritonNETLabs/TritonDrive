@@ -113,7 +113,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       page = <Volumes />;
       break;
     case "files":
-      page = <Files volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} />;
+      page = <Files volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} snapshot={Number(route.query.get("snapshot")) || undefined} />;
       break;
     case "shares":
       page = <Shares sftpPort={state.sftp_port} nfsPort={nfsPort} smb={smb} signIn={state.sign_in} />;

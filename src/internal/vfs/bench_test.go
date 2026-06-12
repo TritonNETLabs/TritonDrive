@@ -144,3 +144,31 @@ func BenchmarkWriteFileParallel(b *testing.B) {
 		}
 	})
 }
+
+// BenchmarkOverwrite rewrites existing files one after another: without
+// snapshots, and with a snapshot every 50 writes, so most writes are the
+// first change to their file since a snapshot and keep its old record in
+// the history (ADR-0021) -- the worst case for snapshots.
+func BenchmarkOverwrite(b *testing.B) {
+	for _, every := range []int{0, 50} {
+		name := "no snapshots"
+		if every > 0 {
+			name = fmt.Sprintf("snapshot every %d", every)
+		}
+		b.Run(name, func(b *testing.B) {
+			v := benchVolume(b)
+			ctx := context.Background()
+			for i := 0; b.Loop(); i++ {
+				if every > 0 && i%every == 0 {
+					if _, err := v.fs.TakeSnapshot(ctx, "bench", ""); err != nil {
+						b.Fatal(err)
+					}
+				}
+				p := fmt.Sprintf("/d%d/f%d", i%benchDirs, (i/benchDirs)%benchFiles)
+				if err := v.WriteFile(ctx, p, []byte("y"), 0o644); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
