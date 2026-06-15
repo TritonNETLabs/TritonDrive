@@ -257,8 +257,8 @@ func (s *Store) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 	unlock := s.locks.Lock(id)
 	defer unlock()
 
-	if _, err := s.placements.Get(ctx, id); err == nil {
-		return nil // content-addressed: already stored
+	if _, _, err := s.placements.Locate(ctx, id); err == nil {
+		return nil // content-addressed: already stored, maybe in a pack
 	} else if !errors.Is(err, blockstore.ErrNotFound) {
 		return fmt.Errorf("redundancy: put %s: %w", id, err)
 	}
@@ -277,6 +277,12 @@ func (s *Store) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 // store encodes data under prof as generation gen, writes the shards, and
 // saves the placement. On failure nothing it wrote is left referenced.
 func (s *Store) store(ctx context.Context, prof Profile, id blockstore.BlockID, data []byte, gen int) (Placement, error) {
+	return s.storeAs(ctx, prof, id, data, gen, s.placements.Put)
+}
+
+// storeAs is store with the placement saved by save: a pack's is saved
+// together with its pieces.
+func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID, data []byte, gen int, save func(context.Context, Placement) error) (Placement, error) {
 	k := prof.RequiredShards()
 	cd, err := codecFor(prof.Scheme, k, prof.TotalShards()-k)
 	if err != nil {
@@ -313,7 +319,7 @@ func (s *Store) store(ctx context.Context, prof Profile, id blockstore.BlockID, 
 		return Placement{}, fmt.Errorf("%w: stored %d of %d shards, profile %q needs %d: %w",
 			kind, stored, len(shards), prof.Name, prof.WriteQuorum(), errors.Join(errs...))
 	}
-	if err := s.placements.Put(ctx, p); err != nil {
+	if err := save(ctx, p); err != nil {
 		s.discard(ctx, p)
 		return Placement{}, fmt.Errorf("save placement: %w", err)
 	}
@@ -437,6 +443,11 @@ func (s *Store) deleteShards(ctx context.Context, p Placement) {
 //
 // Delete is unconditional. Deciding that no one references a block any more
 // is Layer 3's job (ADR-0009).
+//
+// Deleting a piece of a pack removes its record; its bytes stay in the pack
+// until compaction rewrites the pack, or the pack, emptied, is retired and
+// deleted after its grace (ADR-0022). A pack itself is never deleted this
+// way.
 func (s *Store) Delete(ctx context.Context, id blockstore.BlockID) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -444,12 +455,22 @@ func (s *Store) Delete(ctx context.Context, id blockstore.BlockID) error {
 	unlock := s.locks.Lock(id)
 	defer unlock()
 
-	p, err := s.placements.Get(ctx, id)
+	p, pc, err := s.placements.Locate(ctx, id)
 	if errors.Is(err, blockstore.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("redundancy: delete %s: %w", id, err)
+	}
+	if pc != nil {
+		if err := s.placements.DeletePiece(ctx, id, s.now().UTC()); err != nil {
+			return fmt.Errorf("redundancy: delete %s: %w", id, err)
+		}
+		s.stats.deletes.Add(1)
+		return nil
+	}
+	if p.Pack {
+		return fmt.Errorf("redundancy: delete %s: it is a pack; its pieces are deleted one by one", id)
 	}
 	if err := s.placements.Delete(ctx, id); err != nil {
 		return fmt.Errorf("redundancy: delete %s: %w", id, err)
@@ -465,9 +486,12 @@ func (s *Store) Stat(ctx context.Context, id blockstore.BlockID) (blockstore.Inf
 	if err := ctx.Err(); err != nil {
 		return blockstore.Info{}, err
 	}
-	p, err := s.placements.Get(ctx, id)
+	p, pc, err := s.placements.Locate(ctx, id)
 	if err != nil {
 		return blockstore.Info{}, fmt.Errorf("redundancy: stat %s: %w", id, err)
+	}
+	if pc != nil {
+		return blockstore.Info{ID: id, Size: pc.Size}, nil
 	}
 	return blockstore.Info{ID: id, Size: p.Size}, nil
 }
@@ -478,9 +502,11 @@ func (s *Store) Placement(ctx context.Context, id blockstore.BlockID) (Placement
 }
 
 // ListBlocks returns up to limit block ids greater than after, in ascending
-// order. Layer 3 uses it to reconcile after an import (ADR-0009).
+// order: the blocks stored for the layers above, pieces of packs included,
+// packs themselves not. Layer 3 uses it to reconcile after an import
+// (ADR-0009).
 func (s *Store) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
-	return s.placements.List(ctx, after, limit)
+	return s.placements.ListVisible(ctx, after, limit)
 }
 
 // ---- Stats -----------------------------------------------------------------
@@ -496,6 +522,10 @@ type counters struct {
 	unrecoverable       atomic.Uint64
 	orphanedShards      atomic.Uint64
 	sweptShards         atomic.Uint64
+	packsWritten        atomic.Uint64
+	piecesPacked        atomic.Uint64
+	piecesMoved         atomic.Uint64
+	packsPurged         atomic.Uint64
 }
 
 // Stats is a snapshot of the counters that reveal silent degradation. They
@@ -536,6 +566,11 @@ type Stats struct {
 
 	// SweptShards counts unreferenced shards the sweeper deleted.
 	SweptShards uint64
+
+	// Packs of small blocks (ADR-0022): packs written by PutPacked and by
+	// compaction, pieces packed, pieces compaction moved, and retired packs
+	// deleted.
+	PacksWritten, PiecesPacked, PiecesMoved, PacksPurged uint64
 }
 
 // Stats returns a snapshot of the counters.
@@ -557,5 +592,9 @@ func (s *Store) Stats() Stats {
 		Unrecoverable:      s.stats.unrecoverable.Load(),
 		OrphanedShards:     s.stats.orphanedShards.Load(),
 		SweptShards:        s.stats.sweptShards.Load(),
+		PacksWritten:       s.stats.packsWritten.Load(),
+		PiecesPacked:       s.stats.piecesPacked.Load(),
+		PiecesMoved:        s.stats.piecesMoved.Load(),
+		PacksPurged:        s.stats.packsPurged.Load(),
 	}
 }

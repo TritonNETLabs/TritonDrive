@@ -34,10 +34,13 @@ func TestOptions(t *testing.T) {
 	if o.nfsListen != "off" || o.smb || o.smbRunDir != "/run/tritondrive" || o.smbPort != 0 {
 		t.Fatalf("NFS and SMB are off by default: %+v", o)
 	}
+	if !o.pack {
+		t.Fatal("packing small blocks is on by default (ADR-0022)")
+	}
 	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222",
-		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td"}))
+		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td", "TD_PACK": "off"}))
 	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 ||
-		o.nfsListen != ":2049" || o.nfsPublicPort != 20490 || !o.smb || o.smbPort != 4450 || o.smbRunDir != "/tmp/td" {
+		o.nfsListen != ":2049" || o.nfsPublicPort != 20490 || !o.smb || o.smbPort != 4450 || o.smbRunDir != "/tmp/td" || o.pack {
 		t.Fatalf("options = %+v, %v", o, err)
 	}
 	for name, m := range map[string]map[string]string{
@@ -50,6 +53,7 @@ func TestOptions(t *testing.T) {
 		"bad nfs port": {"TD_NFS_PUBLIC_PORT": "0"},
 		"bad smb port": {"TD_SMB_PORT": "x"},
 		"smb yes":      {"TD_SMB": "yes"},
+		"pack maybe":   {"TD_PACK": "maybe"},
 		"sqlite url":   {"TD_DATABASE_URL": "postgres://db/tritondrive"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {

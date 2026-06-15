@@ -41,13 +41,30 @@ var placementMigrations = []string{
 	) WITHOUT ROWID;
 	CREATE INDEX shards_by_backend ON shards (backend, block_id) WHERE missing = 0;
 	CREATE INDEX shards_missing    ON shards (block_id)          WHERE missing = 1;`,
+
+	// 2: packs of small blocks (ADR-0022). A pack is a placement with pack
+	// set, its live pieces counted on it; retired is when it lost its last
+	// piece (0 while it has some).
+	`ALTER TABLE placements ADD COLUMN pack        INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE placements ADD COLUMN live_pieces INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE placements ADD COLUMN live_bytes  INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE placements ADD COLUMN retired     INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE pieces (
+		id   BLOB    PRIMARY KEY,
+		pack BLOB    NOT NULL,
+		off  INTEGER NOT NULL,
+		size INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE INDEX pieces_by_pack ON pieces (pack, off);
+	CREATE INDEX packs_by_age   ON placements (retired, created_at) WHERE pack = 1;`,
 }
 
-// The lookup every block read makes, prepared once (ADR-0016).
+// The lookups every block read makes, prepared once (ADR-0016).
 const (
-	getPlacement = `SELECT size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at
+	getPlacement = `SELECT size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at, pack
 		FROM placements WHERE id = ?`
 	getShards = `SELECT idx, backend, object_id, checksum, missing FROM shards WHERE block_id = ? ORDER BY idx`
+	getPiece  = `SELECT pack, off, size FROM pieces WHERE id = ?`
 )
 
 // SQLitePlacements is the durable PlacementStore: Layer 1's own SQLite
@@ -66,34 +83,27 @@ func OpenSQLitePlacements(ctx context.Context, path string) (*SQLitePlacements, 
 		db.Close()
 		return nil, err
 	}
-	if err := db.Prepare(ctx, true, getPlacement, getShards); err != nil {
+	if err := db.Prepare(ctx, true, getPlacement, getShards, getPiece); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return &SQLitePlacements{db: db}, nil
 }
 
-// Get implements PlacementStore.
-func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Placement, error) {
-	// One read transaction, so the block row and its shard rows come from
-	// the same snapshot even if a Put of the same block commits in between.
-	// It runs on a reader: block reads proceed in parallel, and during
-	// writes.
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return Placement{}, err
+// row runs a prepared single-row query inside a read transaction.
+func (s *SQLitePlacements) row(ctx context.Context, tx *sql.Tx, query string, args ...any) *sql.Row {
+	if st := s.db.Stmt(ctx, tx, true, query); st != nil {
+		return st.QueryRowContext(ctx, args...)
 	}
-	defer tx.Rollback()
+	return tx.QueryRowContext(ctx, query, args...)
+}
 
+// getIn reads a placement inside tx.
+func (s *SQLitePlacements) getIn(ctx context.Context, tx *sql.Tx, id blockstore.BlockID) (Placement, error) {
 	p := Placement{ID: id}
 	var created int64
-	var row *sql.Row
-	if st := s.db.Stmt(ctx, tx, true, getPlacement); st != nil {
-		row = st.QueryRowContext(ctx, id[:])
-	} else {
-		row = tx.QueryRowContext(ctx, getPlacement, id[:])
-	}
-	err = row.Scan(&p.Size, &p.Profile, &p.Scheme, &p.DataShards, &p.ParityShards, &p.ShardSize, &p.Generation, &created)
+	err := s.row(ctx, tx, getPlacement, id[:]).
+		Scan(&p.Size, &p.Profile, &p.Scheme, &p.DataShards, &p.ParityShards, &p.ShardSize, &p.Generation, &created, &p.Pack)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Placement{}, fmt.Errorf("placement %s: %w", id, blockstore.ErrNotFound)
 	}
@@ -132,26 +142,60 @@ func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Plac
 	return p, nil
 }
 
-// Put implements PlacementStore.
-func (s *SQLitePlacements) Put(ctx context.Context, p Placement) error {
-	if err := validatePlacement(p); err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
+// Get implements PlacementStore.
+func (s *SQLitePlacements) Get(ctx context.Context, id blockstore.BlockID) (Placement, error) {
+	// One read transaction, so the block row and its shard rows come from
+	// the same snapshot even if a Put of the same block commits in between.
+	// It runs on a reader: block reads proceed in parallel, and during
+	// writes.
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return err
+		return Placement{}, err
 	}
 	defer tx.Rollback()
+	return s.getIn(ctx, tx, id)
+}
 
-	_, err = tx.ExecContext(ctx,
-		`INSERT INTO placements (id, size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+// Locate implements PlacementStore.
+func (s *SQLitePlacements) Locate(ctx context.Context, id blockstore.BlockID) (Placement, *Piece, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Placement{}, nil, err
+	}
+	defer tx.Rollback()
+	p, err := s.getIn(ctx, tx, id)
+	if !errors.Is(err, blockstore.ErrNotFound) {
+		return p, nil, err
+	}
+	pc := Piece{ID: id}
+	var pack []byte
+	err = s.row(ctx, tx, getPiece, id[:]).Scan(&pack, &pc.Offset, &pc.Size)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Placement{}, nil, fmt.Errorf("placement %s: %w", id, blockstore.ErrNotFound)
+	}
+	if err != nil {
+		return Placement{}, nil, fmt.Errorf("piece %s: %w", id, err)
+	}
+	copy(pc.Pack[:], pack)
+	p, err = s.getIn(ctx, tx, pc.Pack)
+	if err != nil {
+		return Placement{}, nil, fmt.Errorf("piece %s: its pack: %w", id, err)
+	}
+	return p, &pc, nil
+}
+
+// putIn writes a placement and its shards inside tx, replacing any earlier
+// record of the same id. A pack's piece counts and retirement are kept.
+func putIn(ctx context.Context, tx *sql.Tx, p Placement) error {
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO placements (id, size, profile, scheme, data_shards, parity_shards, shard_size, generation, created_at, pack)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (id) DO UPDATE SET
 		   size = excluded.size, profile = excluded.profile, scheme = excluded.scheme,
 		   data_shards = excluded.data_shards, parity_shards = excluded.parity_shards,
 		   shard_size = excluded.shard_size, generation = excluded.generation,
-		   created_at = excluded.created_at`,
-		p.ID[:], p.Size, p.Profile, string(p.Scheme), p.DataShards, p.ParityShards, p.ShardSize, p.Generation, p.CreatedAt.UnixNano())
+		   created_at = excluded.created_at, pack = excluded.pack`,
+		p.ID[:], p.Size, p.Profile, string(p.Scheme), p.DataShards, p.ParityShards, p.ShardSize, p.Generation, p.CreatedAt.UnixNano(), p.Pack)
 	if err != nil {
 		return fmt.Errorf("placement %s: %w", p.ID, err)
 	}
@@ -166,6 +210,22 @@ func (s *SQLitePlacements) Put(ctx context.Context, p Placement) error {
 			return fmt.Errorf("placement %s shard %d: %w", p.ID, loc.Index, err)
 		}
 	}
+	return nil
+}
+
+// Put implements PlacementStore.
+func (s *SQLitePlacements) Put(ctx context.Context, p Placement) error {
+	if err := validatePlacement(p); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := putIn(ctx, tx, p); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -176,6 +236,180 @@ func (s *SQLitePlacements) Delete(ctx context.Context, id blockstore.BlockID) er
 	}
 	return nil
 }
+
+// ---- Packs ---------------------------------------------------------------------
+
+// addPiece records a piece inside tx unless it is recorded already, and
+// counts it on its pack.
+func addPiece(ctx context.Context, tx *sql.Tx, pc Piece) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO pieces (id, pack, off, size) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+		pc.ID[:], pc.Pack[:], pc.Offset, pc.Size)
+	if err != nil {
+		return fmt.Errorf("piece %s: %w", pc.ID, err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE placements SET live_pieces = live_pieces + 1, live_bytes = live_bytes + ?, retired = 0 WHERE id = ?`,
+		pc.Size, pc.Pack[:])
+	return err
+}
+
+// retireEmpty retires the listed packs that have no pieces left.
+func retireEmpty(ctx context.Context, tx *sql.Tx, packs []blockstore.BlockID, now time.Time) error {
+	for _, id := range packs {
+		if _, err := tx.ExecContext(ctx, `UPDATE placements SET retired = ? WHERE id = ? AND pack = 1 AND live_pieces = 0 AND retired = 0`,
+			now.UnixNano(), id[:]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PutPack implements PlacementStore.
+func (s *SQLitePlacements) PutPack(ctx context.Context, pack Placement, pieces []Piece) error {
+	pack.Pack = true
+	if err := validatePack(pack, pieces); err != nil {
+		return err
+	}
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM placements WHERE id = ?`, pack.ID[:]).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			if err := putIn(ctx, tx, pack); err != nil {
+				return err
+			}
+		}
+		for _, pc := range pieces {
+			if err := addPiece(ctx, tx, pc); err != nil {
+				return err
+			}
+		}
+		return retireEmpty(ctx, tx, []blockstore.BlockID{pack.ID}, pack.CreatedAt)
+	})
+}
+
+// DeletePiece implements PlacementStore.
+func (s *SQLitePlacements) DeletePiece(ctx context.Context, id blockstore.BlockID, now time.Time) error {
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		var pack []byte
+		var size int64
+		err := tx.QueryRowContext(ctx, `DELETE FROM pieces WHERE id = ? RETURNING pack, size`, id[:]).Scan(&pack, &size)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("piece %s: %w", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE placements SET live_pieces = live_pieces - 1, live_bytes = live_bytes - ? WHERE id = ?`,
+			size, pack); err != nil {
+			return err
+		}
+		var p blockstore.BlockID
+		copy(p[:], pack)
+		return retireEmpty(ctx, tx, []blockstore.BlockID{p}, now)
+	})
+}
+
+// Pieces implements PlacementStore.
+func (s *SQLitePlacements) Pieces(ctx context.Context, pack blockstore.BlockID) ([]Piece, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, off, size FROM pieces WHERE pack = ? ORDER BY off`, pack[:])
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Piece
+	for rows.Next() {
+		pc := Piece{Pack: pack}
+		var raw []byte
+		if err := rows.Scan(&raw, &pc.Offset, &pc.Size); err != nil {
+			return nil, err
+		}
+		copy(pc.ID[:], raw)
+		out = append(out, pc)
+	}
+	return out, rows.Err()
+}
+
+// MovePieces implements PlacementStore.
+func (s *SQLitePlacements) MovePieces(ctx context.Context, pack Placement, moves []Move, now time.Time) (int, error) {
+	pack.Pack = true
+	pieces := make([]Piece, len(moves))
+	for i, m := range moves {
+		pieces[i] = m.Piece
+	}
+	if err := validatePack(pack, pieces); err != nil {
+		return 0, err
+	}
+	moved := 0
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		moved = 0
+		if err := putIn(ctx, tx, pack); err != nil {
+			return err
+		}
+		touched := []blockstore.BlockID{pack.ID}
+		for _, m := range moves {
+			res, err := tx.ExecContext(ctx, `UPDATE pieces SET pack = ?, off = ? WHERE id = ? AND pack = ?`,
+				pack.ID[:], m.Offset, m.ID[:], m.From[:])
+			if err != nil {
+				return fmt.Errorf("piece %s: %w", m.ID, err)
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				continue // deleted, or moved by someone else, meanwhile
+			}
+			moved++
+			for _, q := range []struct {
+				id   blockstore.BlockID
+				sign int64
+			}{{m.From, -1}, {pack.ID, 1}} {
+				if _, err := tx.ExecContext(ctx, `UPDATE placements SET live_pieces = live_pieces + ?, live_bytes = live_bytes + ? WHERE id = ?`,
+					q.sign, q.sign*m.Size, q.id[:]); err != nil {
+					return err
+				}
+			}
+			touched = append(touched, m.From)
+		}
+		return retireEmpty(ctx, tx, touched, now)
+	})
+	return moved, err
+}
+
+// SparsePacks implements PlacementStore.
+func (s *SQLitePlacements) SparsePacks(ctx context.Context, fraction float64, limit int) ([]PackUsage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, size, profile, live_bytes, live_pieces FROM placements
+		WHERE pack = 1 AND retired = 0 AND live_bytes < size * ? ORDER BY created_at LIMIT ?`, fraction, sqlLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PackUsage
+	for rows.Next() {
+		var u PackUsage
+		var raw []byte
+		if err := rows.Scan(&raw, &u.Size, &u.Profile, &u.LiveBytes, &u.LivePieces); err != nil {
+			return nil, err
+		}
+		copy(u.ID[:], raw)
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// Retired implements PlacementStore.
+func (s *SQLitePlacements) Retired(ctx context.Context, cutoff time.Time, limit int) ([]blockstore.BlockID, error) {
+	return s.ids(ctx, `SELECT id FROM placements WHERE pack = 1 AND retired > 0 AND retired < ? ORDER BY retired LIMIT ?`,
+		cutoff.UnixNano(), sqlLimit(limit))
+}
+
+// ListVisible implements PlacementStore.
+func (s *SQLitePlacements) ListVisible(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
+	return s.ids(ctx, `SELECT id FROM (SELECT id FROM placements WHERE pack = 0 AND id > ?
+		UNION ALL SELECT id FROM pieces WHERE id > ?) ORDER BY id LIMIT ?`, after[:], after[:], sqlLimit(limit))
+}
+
+// ---- Listings ----------------------------------------------------------------
 
 func (s *SQLitePlacements) ids(ctx context.Context, query string, args ...any) ([]blockstore.BlockID, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -224,8 +458,14 @@ func (s *SQLitePlacements) ListDegraded(ctx context.Context, after blockstore.Bl
 // start-up accounting and status, not the data path.
 func (s *SQLitePlacements) Summary(ctx context.Context) (Summary, error) {
 	sum := Summary{Backends: map[string]BackendUsage{}, Profiles: map[string]ProfileUsage{}}
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0) FROM placements`).
-		Scan(&sum.Blocks, &sum.LogicalBytes); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0),
+		COALESCE(SUM(pack), 0), COALESCE(SUM(CASE WHEN pack = 1 THEN size ELSE 0 END), 0), COALESCE(SUM(pack = 1 AND retired > 0), 0)
+		FROM placements`).
+		Scan(&sum.Blocks, &sum.LogicalBytes, &sum.Packs, &sum.PackBytes, &sum.RetiredPacks); err != nil {
+		return Summary{}, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0) FROM pieces`).
+		Scan(&sum.Pieces, &sum.PieceBytes); err != nil {
 		return Summary{}, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT block_id) FROM shards WHERE missing = 1`).

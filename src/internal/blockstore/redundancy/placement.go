@@ -47,6 +47,35 @@ type Placement struct {
 	Shards []ShardLocation
 
 	CreatedAt time.Time
+
+	// Pack marks a block that holds small blocks -- pieces -- side by side
+	// (ADR-0022). Layers above never see a pack's id: they address its
+	// pieces.
+	Pack bool
+}
+
+// Piece is a small block stored inside a pack: bytes [Offset, Offset+Size)
+// of the pack are the block with id ID.
+type Piece struct {
+	ID     blockstore.BlockID
+	Pack   blockstore.BlockID
+	Offset int64
+	Size   int64
+}
+
+// Move is a piece's new home, and the pack it is moving from.
+type Move struct {
+	Piece
+	From blockstore.BlockID
+}
+
+// PackUsage is how much of a pack its live pieces use.
+type PackUsage struct {
+	ID         blockstore.BlockID
+	Size       int64
+	Profile    string
+	LiveBytes  int64
+	LivePieces int64
 }
 
 // ShardLocation names one shard's home.
@@ -131,15 +160,59 @@ type PlacementStore interface {
 	GetMeta(ctx context.Context, key string) (string, bool, error)
 	SetMeta(ctx context.Context, key, value string) error
 
+	// Packs (ADR-0022). A pack is a placement with Pack set; the small
+	// blocks inside it are pieces. A pack left with no pieces is retired:
+	// it stays, readable, until a grace period has passed, so reads already
+	// under way and the pool's newest metadata snapshot never meet a deleted
+	// pack.
+
+	// PutPack saves a pack's placement and the pieces it holds in one
+	// transaction. A piece already recorded keeps its place.
+	PutPack(ctx context.Context, pack Placement, pieces []Piece) error
+
+	// Locate finds a block: its own placement, or for a piece, the piece
+	// and its pack's placement. An error wrapping blockstore.ErrNotFound if
+	// it is neither.
+	Locate(ctx context.Context, id blockstore.BlockID) (Placement, *Piece, error)
+
+	// DeletePiece removes a piece; its pack is retired at now if that was
+	// its last. Deleting a missing piece succeeds.
+	DeletePiece(ctx context.Context, id blockstore.BlockID, now time.Time) error
+
+	// Pieces lists the pieces a pack holds, by offset.
+	Pieces(ctx context.Context, pack blockstore.BlockID) ([]Piece, error)
+
+	// MovePieces saves a new pack's placement and moves pieces into it in
+	// one transaction. A piece moves only if it is still in the pack it was
+	// read from; the rest stay where they are. Packs left with no pieces,
+	// the new one included, are retired at now. It returns how many moved.
+	MovePieces(ctx context.Context, pack Placement, moves []Move, now time.Time) (int, error)
+
+	// SparsePacks lists packs, not retired, whose live pieces fill less
+	// than fraction of them, oldest first.
+	SparsePacks(ctx context.Context, fraction float64, limit int) ([]PackUsage, error)
+
+	// Retired lists packs retired before cutoff.
+	Retired(ctx context.Context, cutoff time.Time, limit int) ([]blockstore.BlockID, error)
+
+	// ListVisible is List as the layers above see it: blocks that are not
+	// packs, and pieces, in ascending order.
+	ListVisible(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error)
+
 	// Close releases the store.
 	Close() error
 }
 
 // Summary aggregates a PlacementStore.
 type Summary struct {
-	Blocks         int64
-	LogicalBytes   int64 // sum of block sizes
+	Blocks         int64 // placements, packs included
+	LogicalBytes   int64 // sum of their sizes
 	DegradedBlocks int64 // blocks with at least one missing shard
+
+	// Packs and the pieces in them (ADR-0022). PackBytes includes the space
+	// of deleted pieces not yet compacted away.
+	Packs, PackBytes, RetiredPacks int64
+	Pieces, PieceBytes             int64
 
 	// Backends maps backend name to the shards stored there.
 	Backends map[string]BackendUsage
@@ -157,6 +230,19 @@ type BackendUsage struct {
 type ProfileUsage struct {
 	Blocks int64
 	Bytes  int64
+}
+
+// validatePack checks a pack and the pieces to record in it.
+func validatePack(p Placement, pieces []Piece) error {
+	if err := validatePlacement(p); err != nil {
+		return err
+	}
+	for _, pc := range pieces {
+		if pc.ID.IsZero() || pc.Pack != p.ID || pc.Offset < 0 || pc.Size <= 0 || pc.Offset+pc.Size > p.Size {
+			return fmt.Errorf("pack %s: piece %s at %d+%d does not fit in %d bytes", p.ID, pc.ID, pc.Offset, pc.Size, p.Size)
+		}
+	}
+	return nil
 }
 
 func validatePlacement(p Placement) error {

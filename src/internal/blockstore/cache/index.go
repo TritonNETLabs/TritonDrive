@@ -63,6 +63,24 @@ func (x *index) markClean(ctx context.Context, id blockstore.BlockID) error {
 	return err
 }
 
+// markCleanAll marks a pack's worth of blocks clean in one transaction.
+func (x *index) markCleanAll(ctx context.Context, ids []blockstore.BlockID) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	tx, err := x.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET dirty = 0 WHERE id = ?`, id[:]); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (x *index) remove(ctx context.Context, id blockstore.BlockID) error {
 	_, err := x.db.ExecContext(ctx, `DELETE FROM entries WHERE id = ?`, id[:])
 	return err

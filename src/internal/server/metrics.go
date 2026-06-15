@@ -258,8 +258,11 @@ var (
 	accountHealthyDesc  = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
 	accountDrainingDesc = desc("account_draining", "1 while an account is being drained.", "account")
 	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error).", "event")
-	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, max).", "state")
+	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, max). Dirty and waiting blocks are on this disk only.", "state")
 	cacheReadDesc       = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
+	poolPacksDesc       = desc("pool_packs", "Packs of small blocks in the pool, by state (live, retired) (ADR-0022).", "state")
+	poolPackBytesDesc   = desc("pool_pack_bytes", "Bytes of packs, and of the live pieces in them: the difference is deleted pieces' space, until compaction.", "kind")
+	poolPiecesDesc      = desc("pool_pieces", "Small blocks stored inside packs.")
 	volumeUsedDesc      = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
 	volumeQuotaDesc     = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
 )
@@ -267,7 +270,8 @@ var (
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
-		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc} {
+		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc,
+		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc} {
 		ch <- d
 	}
 }
@@ -322,10 +326,16 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	if r := st.LastDeepScrub; r != nil {
 		g(poolScrubDesc, float64(r.Finished.Unix()), "deep")
 	}
+	g(poolPacksDesc, float64(st.Packs-st.RetiredPacks), "live")
+	g(poolPacksDesc, float64(st.RetiredPacks), "retired")
+	g(poolPackBytesDesc, float64(st.PackBytes), "pack")
+	g(poolPackBytesDesc, float64(st.PieceBytes), "live")
+	g(poolPiecesDesc, float64(st.Pieces))
 	k := st.Counters
 	for ev, v := range map[string]uint64{
 		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "corrupt_shard": k.CorruptShards,
 		"shard_rebuilt": k.ShardsRebuilt, "shard_moved": k.ShardsMoved, "repair_dropped": k.RepairsDropped, "unrecoverable": k.Unrecoverable,
+		"pack_written": k.PacksWritten, "piece_packed": k.PiecesPacked, "piece_moved": k.PiecesMoved, "pack_purged": k.PacksPurged,
 	} {
 		cnt(poolCountersDesc, v, ev)
 	}
@@ -346,6 +356,7 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		}
 		g(cacheBytesDesc, float64(cs.UsedBytes), "used")
 		g(cacheBytesDesc, float64(cs.DirtyBytes), "dirty")
+		g(cacheBytesDesc, float64(cs.WaitingBytes), "waiting_for_pack")
 		g(cacheBytesDesc, float64(c.s.cfg.CacheBytes), "max")
 		cnt(cacheReadDesc, cs.ReadBytes)
 	}

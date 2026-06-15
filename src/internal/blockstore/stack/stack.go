@@ -75,6 +75,10 @@ type Config struct {
 	WrapPlacements func(redundancy.DurablePlacementStore) redundancy.DurablePlacementStore
 }
 
+// snapshotFlushWait bounds how long a snapshot waits for the cache's
+// waiting blocks to upload.
+const snapshotFlushWait = 2 * time.Minute
+
 // Meta keys in the placement database.
 const (
 	metaPoolID    = "pool.id"
@@ -462,6 +466,18 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 	defer s.snapMu.Unlock()
 	if _, clash := attachments["placements"]; clash {
 		return pool.SnapshotRef{}, fmt.Errorf("layer 1: attachment name %q is reserved", "placements")
+	}
+	// Blocks the attachments name may still be journalled in the cache --
+	// small blocks waiting for a pack (ADR-0022). Upload them first, so the
+	// placement copy has every one; a snapshot that cannot is not taken,
+	// and the previous one stands.
+	if s.Cache != nil {
+		fctx, cancel := context.WithTimeout(ctx, snapshotFlushWait)
+		err := s.Cache.Flush(fctx)
+		cancel()
+		if err != nil {
+			return pool.SnapshotRef{}, fmt.Errorf("layer 1: snapshot: blocks waiting to upload: %w", err)
+		}
 	}
 	dir, err := os.MkdirTemp(s.cfg.workDir(), ".snapshot-")
 	if err != nil {

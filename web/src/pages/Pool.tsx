@@ -8,6 +8,7 @@ import {
   Database,
   Layers,
   LoaderCircle,
+  Package,
   Plus,
   ScanSearch,
   Search,
@@ -17,7 +18,7 @@ import {
   Undo2,
   Wrench,
 } from "lucide-react";
-import { api, type Account, type FoundPool, type ImportReport, type Job, type PoolStatus, type Profile } from "../api";
+import { api, type Account, type FoundPool, type ImportReport, type Job, type PackStatus, type PoolStatus, type Profile } from "../api";
 import {
   Alert,
   Badge,
@@ -42,6 +43,27 @@ import {
 } from "../components";
 import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime } from "../format";
 import { PoolSpeed, SpeedCell, usePerformance } from "../speed";
+
+/** PackLine says how small blocks are packed together (ADR-0022). */
+export function PackLine({ packs }: { packs: PackStatus }) {
+  const dead = Math.max(0, packs.bytes - packs.live_bytes);
+  return (
+    <p
+      className="muted small row"
+      style={{ gap: 6, margin: "-4px 0 18px", flexWrap: "wrap" }}
+      title="Files under 1 MB, and the ends of bigger ones, are stored together in packs of about 4 MB: fewer, larger uploads."
+    >
+      <Package size={14} aria-hidden />
+      <span>
+        Small blocks: {packs.pieces.toLocaleString()} in {packs.packs.toLocaleString()} pack{packs.packs === 1 ? "" : "s"}
+        {dead > 0 && ` · ${formatBytes(dead)} to reclaim`}
+        {packs.waiting_blocks > 0
+          ? ` · ${packs.waiting_blocks.toLocaleString()} (${formatBytes(packs.waiting_bytes)}) saved on this node, uploading within seconds`
+          : " · all uploaded"}
+      </span>
+    </p>
+  );
+}
 
 /** Pool creates, imports and runs the storage pool. */
 export function Pool({ onChange }: { onChange: () => void }) {
@@ -129,6 +151,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
         <Stat icon={ShieldCheck} label="Last check" value={formatAgo(p.last_light_scrub)} hint={`Deep check ${agoInSentence(p.last_deep_scrub)}`} tone="neutral" />
         <Stat icon={Clock} label="Metadata snapshot" value={formatAgo(p.last_snapshot)} hint="lets the pool be imported elsewhere" tone="neutral" />
       </div>
+      {p.packs?.on && <PackLine packs={p.packs} />}
 
       <div className="stack">
         {p.jobs && p.jobs.length > 0 && (

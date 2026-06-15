@@ -9,7 +9,7 @@ its REST API, and the React web application served from it.
 | --- | --- |
 | L4-R1 | **First-run setup and sign-in.** The first visit creates the administrator; afterwards every API call needs a session (HttpOnly cookie, bcrypt-hashed passwords). |
 | L4-R2 | **Cloud accounts.** Register Google Drive (OAuth sign-in), S3-compatible (AWS, R2, B2, Wasabi, MinIO) and local-folder accounts; test the connection before saving; show capacity, used and free space; set a limit; credentials sealed by Layer 2 at rest. |
-| L4-R3 | **Storage pool.** Create a pool from registered accounts; see which redundancy profiles the accounts allow; add accounts later; drain accounts before removal; status (health, usage, degraded blocks, scrubs, snapshots, background work); import an existing pool found in registered accounts. |
+| L4-R3 | **Storage pool.** Create a pool from registered accounts; see which redundancy profiles the accounts allow; add accounts later; drain accounts before removal; status (health, usage, degraded blocks, scrubs, snapshots, background work, small blocks packed and waiting to upload); import an existing pool found in registered accounts. |
 | L4-R4 | **Volumes.** Create, set the size limit of, and delete volumes; choose each volume's redundancy; show usage and free space. |
 | L4-R5 | **Users and shares.** Create users; create shares (volume + folder) with per-user read-write or read-only access over WebDAV and SFTP; show the addresses and how to connect. |
 | L4-R6 | **File browser.** List, upload, download, create folders, rename and delete files in a volume from the browser. |
@@ -141,7 +141,7 @@ its REST API, and the React web application served from it.
 | Login links: administrators only, once, 10 minutes; work with the provider down | `server.TestLoginLinks`, `TestSSOLoginLinkWhenTheProviderIsDown`, `httpapi.TestLoginLinkRoute`, `tritond.TestLoginLinkCommand` |
 | Switching sign-in method ends the other kind of session; import keeps provider links; configuration checks | `server.TestSwitchingSignInEndsSessions`, `TestSSOImportKeepsLinks`, `TestSSOConfigChecks`, `TestSSOStartsWithoutTheProvider`, `tritond.TestOIDCOptions` |
 | System store: every record and lookup, errors, all-or-nothing updates, read-only views with a stable snapshot, concurrent sessions, export and merge (identity links, older schemas) | `sqlitesystem.TestConformance` (`systemtest`), `TestDriver` |
-| Daemon options (NFS and SMB off by default), keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
+| Daemon options (NFS and SMB off, packing on by default), keys, health check, ports in use | `tritond.TestOptions`, `TestKeys`, `TestHealthcheck`, `TestPortsInUse` |
 | Speed tracking: windows, history, latency percentiles, failures and throttling counted not timed, cancellations ignored; driver wrapper counters and usage pass-through; token check; API, share and pool metrics | `observability.TestTrackerWindows`, `TestTrackerConcurrent`, `TestBackendMeasured`, `TestSpeedTestsAndForget`, `TestProtect`, `TestAPIAndShareMetrics` |
 | Speed test: measures, cleans up, one at a time, kept across restarts, forgotten with the account; performance report; pool, cache, volume and database metrics; administrators only | `server.TestSpeedTest`, `TestPerformanceAndPoolMetrics`, `httpapi.TestSpeedTestAndPerformance` |
 | Share metrics: WebDAV and SFTP requests by outcome, file bytes in and out, nothing for requests that find no share | `webdav.TestShareMetrics`, `sftp.TestShareMetrics` |

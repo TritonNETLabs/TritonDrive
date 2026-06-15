@@ -148,14 +148,14 @@ hardware are covered in the [operations guide](docs/operations/README.md).
 
 TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
-and Previous Versions on Windows), SMB, NFS, WebDAV and SFTP shares, the web
-app, and importing a pool on new hardware, all covered by automated tests.
-It's young software: keep an independent backup of anything you can't
-afford to lose; snapshots live in the same pool, so they aren't one.
+and Previous Versions on Windows), small files packed together so a folder
+of them uploads in a few large objects, SMB, NFS, WebDAV and SFTP shares,
+the web app, and importing a pool on new hardware, all covered by automated
+tests. It's young software: keep an independent backup of anything you
+can't afford to lose; snapshots live in the same pool, so they aren't one.
 
-Not there yet: symbolic links and file ownership, packing small files
-together, and cloud key management (KMS). See the
-[roadmap notes](AGENTS.md#status).
+Not there yet: symbolic links and file ownership, and cloud key management
+(KMS). See the [roadmap notes](AGENTS.md#status).
 
 ## For developers
 

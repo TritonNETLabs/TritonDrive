@@ -17,6 +17,9 @@
 //	TD_PUBLIC_URL    how people reach the web app    (none)
 //	TD_KEK           key URI (local:///..., env://)  local key file in TD_DATA_DIR, created on first start
 //	TD_CACHE_SIZE    local block cache, e.g. 4GiB    2GiB; 0 disables
+//	TD_PACK          pack small blocks (ADR-0022):   on (needs the cache)
+//	                 they are acknowledged once on
+//	                 local disk, uploaded within seconds
 //	TD_TLS_CERT,
 //	TD_TLS_KEY       serve HTTPS directly            (plain HTTP)
 //	TD_LOG_LEVEL     debug, info, warn, error        info
@@ -119,7 +122,7 @@ func main() {
 type options struct {
 	dataDir, listen, sftpListen, publicURL, kek string
 	nfsListen, smbRunDir                        string
-	smb                                         bool
+	smb, pack                                   bool
 	cacheBytes                                  int64
 	sftpPublicPort, nfsPublicPort, smbPort      int
 	tlsCert, tlsKey                             string
@@ -163,12 +166,18 @@ func loadOptions(env func(string) string) (options, error) {
 	if o.metricsToken != "" && len(o.metricsToken) < 16 {
 		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
 	}
-	switch v := get("TD_SMB", "off"); v {
-	case "on":
-		o.smb = true
-	case "off":
-	default:
-		return o, fmt.Errorf("TD_SMB %q: want on or off", v)
+	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack} {
+		def := "off"
+		if name == "TD_PACK" {
+			def = "on"
+		}
+		switch v := get(name, def); v {
+		case "on":
+			*dst = true
+		case "off":
+		default:
+			return o, fmt.Errorf("%s %q: want on or off", name, v)
+		}
 	}
 	for name, port := range map[string]*int{"TD_SFTP_PUBLIC_PORT": &o.sftpPublicPort, "TD_NFS_PUBLIC_PORT": &o.nfsPublicPort, "TD_SMB_PORT": &o.smbPort} {
 		if p := get(name, ""); p != "" {
@@ -446,7 +455,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb,
-		CacheBytes: o.cacheBytes, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
+		CacheBytes: o.cacheBytes, Pack: o.pack, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
 	})
 	if err != nil {

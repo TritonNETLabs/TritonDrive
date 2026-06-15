@@ -41,9 +41,12 @@ func (s *Store) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	p, err := s.placements.Get(ctx, id)
+	p, pc, err := s.placements.Locate(ctx, id)
 	if err != nil {
 		return nil, fmt.Errorf("redundancy: get %s: %w", id, err)
+	}
+	if pc != nil {
+		return s.getPiece(ctx, p, *pc, offset, length)
 	}
 	start, end, err := blockstore.ResolveRange(p.Size, offset, length)
 	if err != nil {

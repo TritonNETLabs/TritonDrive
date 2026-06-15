@@ -1,6 +1,7 @@
 # ADR-0009: Block lifetime belongs to Layer 3
 
-**Status:** Accepted — 2026-11-26
+**Status:** Accepted — 2026-11-26. Point 3 amended by ADR-0022: small
+blocks are packed by Layer 1.
 
 ## Context
 

@@ -220,6 +220,9 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
+		if s.cfg.Pack {
+			cfg.Cache.Pack = &cache.PackOptions{Linger: s.cfg.PackLinger}
+		}
 	}
 	for _, a := range members {
 		settings, err := s.settingsOf(ctx, a)
@@ -385,6 +388,7 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 			defer wg.Done()
 			st.RunMaintenance(ctx, stack.MaintenanceOptions{
 				Snapshot:    s.cfg.SnapshotEvery,
+				PackGrace:   max(time.Hour, 3*s.cfg.SnapshotEvery), // as for released blocks (ADR-0013)
 				Attachments: s.attachments,
 				OnError: func(task string, err error) {
 					s.log.Warn("pool maintenance failed", "task", task, "err", err)
@@ -820,6 +824,23 @@ type PoolStatus struct {
 	LastDeepScrub  *time.Time `json:"last_deep_scrub,omitempty"`
 	LastSnapshot   *time.Time `json:"last_snapshot,omitempty"`
 	Jobs           []Job      `json:"jobs,omitempty"`
+	// Packs reports small blocks packed together (ADR-0022).
+	Packs *PackStatus `json:"packs,omitempty"`
+}
+
+// PackStatus is how small blocks are packed (ADR-0022).
+type PackStatus struct {
+	On     bool  `json:"on"`
+	Packs  int64 `json:"packs"`
+	Pieces int64 `json:"pieces"`
+	// Bytes is what the packs take; LiveBytes what their pieces use. The
+	// difference is deleted pieces' space, given back by compaction.
+	Bytes     int64 `json:"bytes"`
+	LiveBytes int64 `json:"live_bytes"`
+	// WaitingBlocks and WaitingBytes are small blocks saved on this node's
+	// disk only, until their pack goes up.
+	WaitingBlocks int   `json:"waiting_blocks"`
+	WaitingBytes  int64 `json:"waiting_bytes"`
 }
 
 // PoolStatus reports the pool.
@@ -850,6 +871,11 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	}
 	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks
 	ps.RepairQueue, ps.LastSnapshot = full.RepairQueueDepth, full.LastSnapshot
+	ps.Packs = &PackStatus{On: s.cfg.Pack && s.cfg.CacheBytes > 0, Packs: full.Packs, Pieces: full.Pieces,
+		Bytes: full.PackBytes, LiveBytes: full.PieceBytes}
+	if c := full.Cache; c != nil {
+		ps.Packs.WaitingBlocks, ps.Packs.WaitingBytes = c.WaitingBlocks, c.WaitingBytes
+	}
 	if r := full.LastLightScrub; r != nil {
 		ps.LastLightScrub = &r.Finished
 	}

@@ -19,6 +19,13 @@ type MaintenanceOptions struct {
 	Sweep        time.Duration // default 24h
 	SweepGrace   time.Duration // default 1h
 
+	// Packs of small blocks (ADR-0022): how often sparse packs are
+	// compacted and retired ones purged, and how long a retired pack is
+	// kept. The grace must exceed the snapshot interval several times over,
+	// so the newest snapshot never names a deleted pack (ADR-0013).
+	Compact   time.Duration // default 1h
+	PackGrace time.Duration // default 1h
+
 	// Scrub carries the rate limits and parallelism for scheduled scrubs;
 	// its Mode is set per task, and scrubs always resume where an earlier
 	// interrupted one stopped.
@@ -84,6 +91,13 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 		}},
 		{"sweep", pick(opts.Sweep, 24*time.Hour), func(ctx context.Context) error {
 			_, err := s.Redundancy.Sweep(ctx, pick(opts.SweepGrace, time.Hour))
+			return err
+		}},
+		{"compact", pick(opts.Compact, time.Hour), func(ctx context.Context) error {
+			if _, err := s.Redundancy.Compact(ctx, redundancy.CompactOptions{}); err != nil {
+				return err
+			}
+			_, err := s.Redundancy.PurgeRetired(ctx, pick(opts.PackGrace, time.Hour))
 			return err
 		}},
 	}

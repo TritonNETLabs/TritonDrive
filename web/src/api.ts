@@ -102,6 +102,19 @@ export interface PoolStatus {
   last_deep_scrub?: string;
   last_snapshot?: string;
   jobs?: Job[];
+  packs?: PackStatus;
+}
+
+/** PackStatus is how small blocks are packed together (ADR-0022). */
+export interface PackStatus {
+  on: boolean;
+  packs: number;
+  pieces: number;
+  bytes: number;
+  live_bytes: number;
+  /** Small blocks saved on the node's disk only, until their pack uploads. */
+  waiting_blocks: number;
+  waiting_bytes: number;
 }
 
 export interface Profile {

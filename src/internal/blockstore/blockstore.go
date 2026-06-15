@@ -61,3 +61,19 @@ type BlockStore interface {
 	Delete(ctx context.Context, id BlockID) error
 	Stat(ctx context.Context, id BlockID) (Info, error)
 }
+
+// Block is a block and its id.
+type Block struct {
+	ID   BlockID
+	Data []byte
+}
+
+// Packer is a BlockStore that can store small blocks together, side by side
+// in one stored object (ADR-0022). Each block stays a block of its own: Get,
+// Stat and Delete address it by its own id, exactly as if it had been Put.
+// Blocks already stored are skipped. The profile comes from the context, as
+// for Put. The cache packs the small blocks it has journalled this way.
+type Packer interface {
+	BlockStore
+	PutPacked(ctx context.Context, blocks []Block) error
+}

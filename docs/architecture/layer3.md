@@ -20,9 +20,12 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its path can be found from it (`Entry.ID`, `Volume.PathOf`). | Inode numbers |
 | L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions. They cost space only as what they saw changes. | Snapshots, Previous Versions |
 
-Out of scope for now: small-file packing (ADR-0009), symlinks and hard
-links, POSIX ACLs, ownership, extended attributes, byte-range locks across
-protocols, and snapshots over NFS, WebDAV and SFTP.
+Small files are packed together by Layer 1 (ADR-0022), below everything
+here: files keep addressing their blocks by id.
+
+Out of scope for now: symlinks and hard links, POSIX ACLs, ownership,
+extended attributes, byte-range locks across protocols, and snapshots over
+NFS, WebDAV and SFTP.
 
 ## Design
 

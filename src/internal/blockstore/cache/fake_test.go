@@ -23,12 +23,67 @@ type fakeBelow struct {
 	getRanges [][2]int64
 	profiles  []string
 
-	failPuts    int  // fail the next n Puts
+	failPuts    int  // fail the next n Puts and PutPackeds
 	failAllPuts bool // fail every Put
 	putGate     chan struct{}
 	putStarted  chan blockstore.BlockID
 	getDelay    time.Duration
 	lie         bool // return the wrong bytes from Get
+
+	packs []packCall // PutPacked calls, failed ones included
+}
+
+type packCall struct {
+	profile string
+	ids     []blockstore.BlockID
+	bytes   int
+}
+
+// PutPacked makes fakeBelow a blockstore.Packer: it records the call and
+// stores each block.
+func (f *fakeBelow) PutPacked(ctx context.Context, blocks []blockstore.Block) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	call := packCall{}
+	for _, b := range blocks {
+		if err := blockstore.Verify(b.ID, b.Data); err != nil {
+			return err
+		}
+		call.ids = append(call.ids, b.ID)
+		call.bytes += len(b.Data)
+	}
+	f.mu.Lock()
+	call.profile, _ = blockstore.ProfileFrom(ctx)
+	f.packs = append(f.packs, call)
+	gate := f.putGate
+	fail := f.failAllPuts || f.failPuts > 0
+	if f.failPuts > 0 {
+		f.failPuts--
+	}
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if fail {
+		return fmt.Errorf("put packed: %w", errInjected)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, b := range blocks {
+		f.blocks[b.ID] = bytes.Clone(b.Data)
+	}
+	return nil
+}
+
+func (f *fakeBelow) packCalls() []packCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]packCall(nil), f.packs...)
 }
 
 var errInjected = errors.New("fake: injected failure")

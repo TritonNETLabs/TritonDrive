@@ -27,8 +27,9 @@ Decisions with lasting consequences are also recorded as ADRs (0003–0009).
 | R12 | Scrubs that respect cloud costs: a light mode that checks existence without downloading, a deep mode that verifies content, both rate-limited, parallel and resumable. | Scheduled scrub |
 | R13 | One maintenance runner that schedules repair, scrubs, snapshots, sweeping, usage refresh and draining. | NAS background tasks |
 | R14 | Documented contracts Layer 3 must honour: block lifetime and reference counting, metadata snapshots alongside Layer 1's. | Filesystem on top of the pool |
+| R15 | **Small blocks packed together** (ADR-0022): blocks under 1 MiB are acknowledged once journalled on local disk and stored side by side, about 4 MiB to a stored object, each still addressed by its own id; deleted pieces' space is given back by compaction; metadata snapshots wait for waiting blocks. | Small-file packing, SLOG |
 
-All requirements R1–R14 are implemented. Out of scope for Layer 1: real
+All requirements R1–R15 are implemented. Out of scope for Layer 1: real
 provider drivers (Google Drive, S3 — each is one package passing
 `backendtest`), reading the HCL config file (`internal/config`), exporting
 metrics (`internal/observability`).
@@ -59,6 +60,53 @@ td/<pool>/m/<snapshot-gen>/<part>/<chunk>                 metadata snapshot chun
 scheme, k, m, shard size, generation; per shard: backend, object name,
 SHA-256, missing flag; and a `meta` table (pool id, pool name, scrub cursors,
 last scrub results). It is Layer 1's own database (ADR-0005).
+
+Since schema 2 it also holds **packs** (ADR-0022): a pack is a placement
+marked as one, with its live pieces counted on it and the time it was
+retired, if it has been; `pieces` maps each small block's id to (pack,
+offset, size). `PlacementStore.Locate` finds either kind in one read
+transaction. `ListVisible` -- what `ListBlocks` and Layer 3's reconcile see
+-- lists plain blocks and pieces, never packs; `List`, which scrubs and
+repairs walk, lists plain blocks and packs, never pieces. Every driver
+passes `placementtest`, pack cases included.
+
+## Packs of small blocks (R15)
+
+A pack is an ordinary block to everything below the placement record --
+encoded under its profile, scrubbed, repaired, drained, swept -- whose bytes
+are small blocks side by side. Each keeps its own id, so Layers 2 and 3,
+their files and their snapshots never learn it moved. The pieces are Layer
+2's ciphertext, each under its file's own key and salt; packing and
+compaction copy ciphertext and never need a key, and providers see one
+object of about 4 MiB instead of one per small file.
+
+- **Writing.** With packing on, the cache acknowledges a block under 1 MiB
+  once it is fsync'd and journalled, like a write-back block, then uploads
+  its profile's small blocks together (`blockstore.Packer.PutPacked`) when
+  4 MiB have gathered, when the oldest has waited 5 s, or when `Flush` asks.
+  `PutPacked` stores the pack, then saves its placement and the pieces in
+  one transaction; a block already stored is skipped, a single one stored on
+  its own. A pack that fails is retried with backoff; its blocks stay
+  journalled and readable meanwhile, and survive restarts.
+- **Reading.** A piece is a range read of its pack. A whole piece is
+  verified against its id; one that fails is taken from the whole pack,
+  which is verified and repaired like any block.
+- **Deleting.** Deleting a piece removes its record. A pack with no pieces
+  left is retired, not deleted: reads already under way finish, and the
+  newest metadata snapshot keeps pointing at something real.
+- **Compaction** (maintenance, hourly) rewrites packs whose live pieces fill
+  less than half of them: the live ciphertext goes into new packs of the
+  same profile, and the pieces move there in one transaction per new pack.
+  A piece deleted meanwhile stays deleted. Retired packs are purged once
+  their grace -- the same as released blocks', at least three snapshot
+  intervals (ADR-0013) -- has passed.
+- **Snapshots** flush the cache first, waiting up to two minutes, so the
+  placement copy has every block the attachments name; one that cannot is
+  not taken, and the previous one stands.
+- **Import** restores pieces with the placement snapshot. Packs are
+  described only there; a pack written after the snapshot is found by the
+  scan as an ordinary block that Layer 3 does not know, and reconciled away
+  with the files written after the snapshot.
 
 ## Superblock and metadata snapshots (R7)
 
@@ -141,7 +189,9 @@ move.
 `Status` answers from the placement database and in-memory state: pool id,
 blocks and logical bytes, degraded blocks, per-backend shards, bytes, available
 space, health and draining state, per-profile usage and free space, repair
-queue depth, last scrub results, and the event counters.
+queue depth, last scrub results, packs and pieces (and the space deleted
+pieces still hold), the cache's blocks waiting for a pack, and the event
+counters.
 
 ## Scrub (R12)
 
@@ -166,6 +216,7 @@ scrub resumes, and record their last result in the placement database.
 | Drain (when a backend is draining) | 1 min |
 | Light scrub | 24 h |
 | Sweep (grace 1 h) | 24 h |
+| Compact sparse packs, purge retired ones | 1 h |
 | Deep scrub | 30 days |
 
 On start-up every degraded block is queued for repair.
@@ -178,8 +229,9 @@ Recorded in ADR-0009:
    of an existing block succeeds silently. Layer 3 pins a block id before
    `Put`, publishes the file metadata after it, and never garbage-collects a
    pinned block or one gaining a new reference.
-2. **Small files are packed by Layer 3** into shared blocks; Layer 1 reads
-   ranges of blocks already.
+2. **Small blocks are packed by Layer 1** (ADR-0022, which moves this from
+   Layer 3): Layer 3 keeps addressing every block by its own id, and its
+   reference counts, deletes and reconciles work on pieces unchanged.
 3. **Range reads are verified by Layer 2** (ADR-0007).
 4. **Layer 3 snapshots its metadata through `Stack.Snapshot`**, so the namespace
    and the placements are captured together.

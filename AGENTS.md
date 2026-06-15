@@ -74,10 +74,17 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   locks; quota counts live data only. Over SMB the FUSE mount shows them
   in each share's hidden `.tritondrive-snapshots`, which Samba's
   `shadow_copy2` offers as Previous Versions.
+- **Small blocks are packed** (ADR-0022) in Layer 1: with the cache and
+  `TD_PACK` (on by default), blocks under 1 MiB are acknowledged once
+  journalled and uploaded together as packs of about 4 MiB (cache
+  `PackOptions`, `redundancy.PutPacked`); each stays addressable by its own
+  id through the `pieces` table, so nothing above changes. Compaction and
+  purging of retired packs run in maintenance; snapshots flush the cache
+  first (rule 16).
 - Not done yet, in rough priority order:
-  - **Small-file packing** (ADR-0009), symlinks, ownership/ACLs, extended
-    attributes (macOS metadata over SMB), byte-range locks across
-    protocols, snapshots over NFS, WebDAV and SFTP.
+  - Symlinks, ownership/ACLs, extended attributes (macOS metadata over
+    SMB), byte-range locks across protocols, snapshots over NFS, WebDAV and
+    SFTP; repacking small blocks stored before packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
@@ -195,6 +202,12 @@ Tooling notes:
     (`sqlitemeta`'s `preserve`); a new write path that skips it silently
     rewrites the past. Snapshots are never deleted to free space, and a
     locked one never before its lock runs out.
+16. **Layers above Layer 1 never see a pack, and a pack never goes while it
+    holds a piece** (ADR-0022). `ListBlocks` lists pieces, not packs;
+    `Delete` of a pack id is refused; a pack is retired when its last piece
+    goes and purged only after the grace released blocks get (ADR-0013).
+    A metadata snapshot flushes the cache first, so it never names a block
+    still waiting on local disk.
 
 ## Where knowledge lives
 

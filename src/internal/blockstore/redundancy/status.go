@@ -16,6 +16,12 @@ type Status struct {
 	Backends []BackendStatus
 	Profiles []ProfileStatus
 
+	// Packs of small blocks (ADR-0022): how many, their bytes, and the
+	// pieces live in them. PackBytes - PieceBytes is space held by deleted
+	// pieces until compaction or purging gives it back.
+	Packs, PackBytes, RetiredPacks int64
+	Pieces, PieceBytes             int64
+
 	RepairQueueDepth int
 	LastLightScrub   *ScrubRecord
 	LastDeepScrub    *ScrubRecord
@@ -66,6 +72,8 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 	st := Status{
 		PoolID: s.poolID, Blocks: sum.Blocks, LogicalBytes: sum.LogicalBytes,
 		DegradedBlocks: sum.DegradedBlocks, Counters: s.Stats(),
+		Packs: sum.Packs, PackBytes: sum.PackBytes, RetiredPacks: sum.RetiredPacks,
+		Pieces: sum.Pieces, PieceBytes: sum.PieceBytes,
 	}
 	st.RepairQueueDepth = st.Counters.RepairQueueDepth
 	if st.LastLightScrub, err = s.LastScrub(ctx, ScrubLight); err != nil {

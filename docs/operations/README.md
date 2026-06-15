@@ -34,6 +34,7 @@ everything else is set up in the web application and kept in the
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
 | `TD_KEK` | key file in the data directory | `local:///path` or `env://VAR` |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
+| `TD_PACK` | `on` | Pack small files together ([below](#small-files)); needs the cache |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
 | `TD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `TD_DATABASE` | `sqlite` | Database driver for the system records, the namespace and the placements (ADR-0016); SQLite keeps one file each in the data directory |
@@ -256,6 +257,33 @@ not a backup, since they live in the same pool under the same key.
   snapshots that saw it until they are deleted. To remove it for good,
   delete those snapshots.
 - **Deletions, restores and schedule changes** are logged at the info level.
+
+## Small files
+
+Every block normally becomes two or three objects at the providers, and its
+upload finishes before the write does. A folder of thousands of small files
+copied one at a time would mean thousands of slow uploads. With `TD_PACK=on`
+(the default, with the cache on) files under 1 MiB -- and the last, partial
+block of bigger ones -- are instead:
+
+1. **saved on this node's disk** (flushed to disk and recorded) before the
+   write returns, so copying is fast;
+2. **uploaded together** in packs of about 4 MiB, as soon as 4 MiB have
+   gathered or after 5 seconds, so providers get one object for many files
+   and see neither how many small files there are nor their sizes.
+
+**What it costs.** Until its pack is up -- seconds, or longer while the
+providers are unreachable (the files wait and keep retrying) -- a small file
+exists only on this node's disk. If that disk fails in the meantime, those
+files are lost. The *Storage pool* page says how many are waiting
+(`tritondrive_cache_bytes{state="waiting_for_pack"}` in Prometheus). Metadata
+snapshots wait for waiting files to go up first, so moving the pool to new
+hardware never finds a file that never reached the cloud. Set `TD_PACK=off`
+to upload every block before the write returns, at the old speed.
+
+Deleting files leaves gaps in packs; hourly, packs less than half full are
+rewritten and the old ones deleted after the usual grace period. Files
+written before packing are left as they are.
 
 ## Keep the recovery key
 

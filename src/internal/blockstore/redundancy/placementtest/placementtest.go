@@ -44,7 +44,7 @@ func sample(id blockstore.BlockID, seed byte, shards int) redundancy.Placement {
 func Equal(a, b redundancy.Placement) bool {
 	if a.ID != b.ID || a.Size != b.Size || a.Profile != b.Profile || a.Scheme != b.Scheme ||
 		a.DataShards != b.DataShards || a.ParityShards != b.ParityShards || a.ShardSize != b.ShardSize ||
-		a.Generation != b.Generation || !a.CreatedAt.Equal(b.CreatedAt) || len(a.Shards) != len(b.Shards) {
+		a.Generation != b.Generation || !a.CreatedAt.Equal(b.CreatedAt) || len(a.Shards) != len(b.Shards) || a.Pack != b.Pack {
 		return false
 	}
 	for i := range a.Shards {
@@ -329,6 +329,8 @@ func Run(t *testing.T, open func(t *testing.T) redundancy.PlacementStore) {
 			t.Fatalf("summary = %+v, %v; want %d blocks", sum, err, writers*blocks)
 		}
 	})
+
+	runPacks(t, open)
 }
 
 // Durable is a placement store that snapshots, such as the SQLite one.
@@ -346,6 +348,10 @@ func RunDurable(t *testing.T, open func(t *testing.T) Durable) {
 		p := Sample(60, 3)
 		s.Put(ctx, p)
 		s.SetMeta(ctx, "pool.id", "snap")
+		pack, pieces := SamplePack(61, 3)
+		if err := s.PutPack(ctx, pack, pieces); err != nil {
+			t.Fatal(err)
+		}
 		snap := filepath.Join(t.TempDir(), "snapshot.db")
 		if err := s.SnapshotTo(ctx, snap); err != nil {
 			t.Fatal(err)
@@ -365,6 +371,9 @@ func RunDurable(t *testing.T, open func(t *testing.T) Durable) {
 		}
 		if v, _, _ := restored.GetMeta(ctx, "pool.id"); v != "snap" {
 			t.Fatalf("snapshot lost meta: %q", v)
+		}
+		if got, pc, err := restored.Locate(ctx, pieces[1].ID); err != nil || pc == nil || *pc != pieces[1] || !got.Pack {
+			t.Fatalf("snapshot lost a piece: %+v, %+v, %v", got, pc, err)
 		}
 	})
 }

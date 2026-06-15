@@ -96,6 +96,16 @@ type Config struct {
 	// CacheBytes sizes the local block cache; 0 runs without one.
 	CacheBytes int64
 
+	// Pack packs small blocks (ADR-0022): with a cache, blocks under 1 MiB
+	// are acknowledged once journalled on local disk and uploaded together
+	// in packs of about 4 MiB within seconds. Without a cache it does
+	// nothing.
+	Pack bool
+
+	// PackLinger is how long a small block waits for others to share its
+	// pack; default 5s. Tests shorten it.
+	PackLinger time.Duration
+
 	// Crypto tunes Layer 2. Tests use a small geometry.
 	Crypto crypto.Options
 

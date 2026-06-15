@@ -58,6 +58,25 @@ type Options struct {
 	// ProtectedFraction is the share of MaxBytes the protected (re-used)
 	// segment may hold before demoting to probation. Default 0.8.
 	ProtectedFraction float64
+
+	// Pack, if set, packs small blocks (ADR-0022): whatever the write
+	// policy, a block smaller than Pack.Below is acknowledged once it is
+	// journalled, like a write-back block, and uploaded with other small
+	// blocks of its profile as one pack. The layer below must be a
+	// blockstore.Packer.
+	Pack *PackOptions
+}
+
+// PackOptions tunes packing.
+type PackOptions struct {
+	// Below: blocks smaller than this are packed. Default 1 MiB.
+	Below int64
+	// Target: a profile's small blocks are uploaded once this many bytes
+	// have gathered, in packs of about this size. Default 4 MiB.
+	Target int64
+	// Linger: a small block waits at most this long for others to share
+	// its pack. Default 5s.
+	Linger time.Duration
 }
 
 type segment int
@@ -77,6 +96,9 @@ type entry struct {
 	profile   string
 	seg       segment
 	elem      *list.Element
+	// For a small dirty block waiting for a pack: when it was journalled,
+	// and when a failed upload may be tried again.
+	since, retryAt time.Time
 }
 
 // Cache is Layer 1c. It implements blockstore.BlockStore over the layer
@@ -88,6 +110,7 @@ type entry struct {
 // network I/O.
 type Cache struct {
 	next      blockstore.BlockStore
+	packer    blockstore.Packer // next, when packing small blocks
 	opts      Options
 	blocksDir string
 	tmpDir    string
@@ -105,6 +128,12 @@ type Cache struct {
 	dirtyFreed   chan struct{} // closed and replaced whenever dirty bytes drop
 	flushPending map[blockstore.BlockID]bool
 	closed       bool
+	// small holds the dirty blocks waiting to be packed, smallBytes their
+	// size; packForce asks the packer to upload them all now (Flush).
+	small      map[blockstore.BlockID]*entry
+	smallBytes int64
+	packForce  bool
+	packSignal chan struct{}
 	// discards are evicted entries whose file and index row are still to
 	// be deleted; the discard worker does it off the hot path.
 	discards []blockstore.BlockID
@@ -146,6 +175,15 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		flushSignal:   make(chan struct{}, 1),
 		discardSignal: make(chan struct{}, 1),
 		stop:          make(chan struct{}),
+		small:         map[blockstore.BlockID]*entry{},
+		packSignal:    make(chan struct{}, 1),
+	}
+	if opts.Pack != nil {
+		p, ok := next.(blockstore.Packer)
+		if !ok {
+			return nil, fmt.Errorf("cache: packing small blocks needs a layer below that packs them")
+		}
+		c.packer = p
 	}
 	for _, d := range []string{c.blocksDir, c.tmpDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -178,6 +216,10 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 	}
 	c.wg.Add(1)
 	go c.discardWorker()
+	if c.packer != nil {
+		c.wg.Add(1)
+		go c.packWorker()
+	}
 	c.signalFlush()
 	return c, nil
 }
@@ -220,8 +262,28 @@ func (o *Options) normalise() error {
 	if o.ProtectedFraction <= 0 || o.ProtectedFraction >= 1 {
 		return fmt.Errorf("cache: protected fraction %v must be between 0 and 1", o.ProtectedFraction)
 	}
+	if p := o.Pack; p != nil {
+		q := *p // the caller's options stay as given
+		if q.Below == 0 {
+			q.Below = 1 << 20
+		}
+		if q.Target == 0 {
+			q.Target = 4 << 20
+		}
+		if q.Linger == 0 {
+			q.Linger = 5 * time.Second
+		}
+		if q.Below <= 0 || q.Target < q.Below || q.Linger < 0 || q.Target > o.MaxDirtyBytes {
+			return fmt.Errorf("cache: packing blocks below %d bytes into %d-byte packs needs 0 < below <= target <= max_dirty_bytes (%d)",
+				q.Below, q.Target, o.MaxDirtyBytes)
+		}
+		o.Pack = &q
+	}
 	return nil
 }
+
+// isSmall reports whether a block of size bytes is packed.
+func (c *Cache) isSmall(size int64) bool { return c.packer != nil && size < c.opts.Pack.Below }
 
 // load rebuilds the in-memory index from index.db and the block files.
 func (c *Cache) load(ctx context.Context) error {
@@ -251,7 +313,12 @@ func (c *Cache) load(ctx context.Context) error {
 		if r.dirty {
 			c.dirtyBytes += r.size
 			c.dirtyCount++
-			c.flushPending[r.id] = true
+			if c.isSmall(r.size) {
+				c.small[r.id] = e // journalled before a restart: due at once
+				c.smallBytes += r.size
+			} else {
+				c.flushPending[r.id] = true
+			}
 		}
 	}
 
@@ -444,7 +511,8 @@ func (c *Cache) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 	}
 
 	size := int64(len(data))
-	if c.opts.WritePolicy == WriteThrough || size > c.opts.MaxDirtyBytes {
+	small := c.isSmall(size)
+	if !small && (c.opts.WritePolicy == WriteThrough || size > c.opts.MaxDirtyBytes) {
 		if err := c.next.Put(ctx, id, data); err != nil {
 			return err
 		}
@@ -463,6 +531,17 @@ func (c *Cache) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 		c.releaseDirtyLocked(size)
 		c.mu.Unlock()
 		return fmt.Errorf("cache: put %s: %w", id, err)
+	}
+	if small {
+		// The packer uploads it with others; wake it once a pack's worth
+		// has gathered, rather than for every block.
+		c.mu.Lock()
+		full := c.smallBytes >= c.opts.Pack.Target
+		c.mu.Unlock()
+		if full {
+			c.signalPack()
+		}
+		return nil
 	}
 	c.enqueueFlush(id)
 	return nil
@@ -539,13 +618,17 @@ func (c *Cache) admit(ctx context.Context, id blockstore.BlockID, data []byte, d
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e := &entry{id: id, size: size, dirty: dirty, profile: profile, seg: probation}
+	e := &entry{id: id, size: size, dirty: dirty, profile: profile, seg: probation, since: time.Now()}
 	e.elem = c.lists[probation].PushFront(e)
 	c.entries[id] = e
 	c.used += size
 	c.segBytes[probation] += size
 	if dirty {
 		c.dirtyCount++
+		if c.isSmall(size) {
+			c.small[id] = e
+			c.smallBytes += size
+		}
 	}
 	c.evictLocked()
 	return nil
@@ -663,6 +746,15 @@ func (c *Cache) removeLocked(e *entry) {
 	if e.dirty {
 		c.dirtyCount--
 		c.releaseDirtyLocked(e.size)
+		c.unsmallLocked(e)
+	}
+}
+
+// unsmallLocked takes e off the list of blocks waiting for a pack.
+func (c *Cache) unsmallLocked(e *entry) {
+	if c.small[e.id] == e {
+		delete(c.small, e.id)
+		c.smallBytes -= e.size
 	}
 }
 
@@ -776,9 +868,9 @@ func (c *Cache) flushWorker() {
 func (c *Cache) flushOne(id blockstore.BlockID) {
 	c.mu.Lock()
 	e := c.entries[id]
-	if e == nil || !e.dirty || e.flushing {
+	if e == nil || !e.dirty || e.flushing || c.isSmall(e.size) {
 		c.mu.Unlock()
-		return
+		return // small blocks go up in packs (packRound)
 	}
 	e.flushing = true
 	e.flushDone = make(chan struct{})
@@ -867,12 +959,16 @@ func (c *Cache) Flush(ctx context.Context) error {
 	kick := func() {
 		c.mu.Lock()
 		for id, e := range c.entries {
-			if e.dirty && !e.flushing {
+			if e.dirty && !e.flushing && !c.isSmall(e.size) {
 				c.flushPending[id] = true
 			}
 		}
+		if len(c.small) > 0 {
+			c.packForce = true
+		}
 		c.mu.Unlock()
 		c.signalFlush()
+		c.signalPack()
 	}
 	kick()
 	retry := time.NewTicker(c.opts.FlushRetryBase)
@@ -942,6 +1038,7 @@ type counters struct {
 	backpressureWaits       atomic.Uint64
 	lostDirty, admitErrors  atomic.Uint64
 	readBytes               atomic.Uint64
+	packs, packed           atomic.Uint64
 }
 
 // Stats is a snapshot of the cache's counters and occupancy.
@@ -972,14 +1069,23 @@ type Stats struct {
 	// cache does per byte served.
 	ReadBytes uint64
 
+	// Packs counts packs uploaded, Packed the small blocks in them
+	// (ADR-0022). Both are also counted in Flushed's blocks.
+	Packs, Packed uint64
+
 	Blocks, DirtyBlocks   int
 	UsedBytes, DirtyBytes int64
+	// WaitingBlocks and WaitingBytes are the small blocks journalled and
+	// waiting to go up in a pack: on this disk only, until they do.
+	WaitingBlocks int
+	WaitingBytes  int64
 }
 
 // Stats returns a snapshot.
 func (c *Cache) Stats() Stats {
 	c.mu.Lock()
 	blocks, dirty, used, dirtyBytes := len(c.entries), c.dirtyCount, c.used, c.dirtyBytes
+	waiting, waitingBytes := len(c.small), c.smallBytes
 	c.mu.Unlock()
 	return Stats{
 		Hits:              c.stats.hits.Load(),
@@ -992,10 +1098,14 @@ func (c *Cache) Stats() Stats {
 		LostDirty:         c.stats.lostDirty.Load(),
 		AdmitErrors:       c.stats.admitErrors.Load(),
 		ReadBytes:         c.stats.readBytes.Load(),
+		Packs:             c.stats.packs.Load(),
+		Packed:            c.stats.packed.Load(),
 		Blocks:            blocks,
 		DirtyBlocks:       dirty,
 		UsedBytes:         used,
 		DirtyBytes:        dirtyBytes,
+		WaitingBlocks:     waiting,
+		WaitingBytes:      waitingBytes,
 	}
 }
 
