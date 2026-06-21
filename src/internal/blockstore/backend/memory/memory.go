@@ -42,6 +42,7 @@ type Backend struct {
 	capacity int64 // 0 = unlimited
 	foreign  int64 // bytes used in the account by things other than us
 	latency  time.Duration
+	download *Link // nil: downloads take no time
 	offline  bool
 	now      func() time.Time
 
@@ -79,6 +80,46 @@ func WithRateLimit(n int, window time.Duration) Option {
 	return func(b *Backend) { b.rateLimit, b.rateWindow = n, window }
 }
 
+// WithDownload makes the bytes every Get returns travel over l, after the
+// request's latency. Accounts given the same Link share its bandwidth, as
+// accounts reached over one home connection do.
+func WithDownload(l *Link) Option { return func(b *Backend) { b.download = l } }
+
+// Link is a connection of limited bandwidth. Transfers queue on it, each
+// taking its size over the rate, so concurrent ones share the rate between
+// them.
+type Link struct {
+	mu   sync.Mutex
+	rate float64   // bytes per second
+	free time.Time // when the link is next idle
+}
+
+// NewLink returns a link carrying bytesPerSecond.
+func NewLink(bytesPerSecond int64) *Link { return &Link{rate: float64(bytesPerSecond)} }
+
+// carry returns once the link has carried n bytes, or ctx ends.
+func (l *Link) carry(ctx context.Context, n int64) error {
+	if l == nil || n <= 0 || l.rate <= 0 {
+		return nil
+	}
+	l.mu.Lock()
+	start := time.Now()
+	if l.free.After(start) {
+		start = l.free
+	}
+	l.free = start.Add(time.Duration(float64(n) / l.rate * float64(time.Second)))
+	until := time.Until(l.free)
+	l.mu.Unlock()
+	timer := time.NewTimer(until)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // WithClock replaces time.Now, for deterministic ModTime and rate limiting.
 func WithClock(now func() time.Time) Option { return func(b *Backend) { b.now = now } }
 
@@ -114,6 +155,12 @@ func open(_ context.Context, cfg backend.Config) (backend.Backend, error) {
 				return nil, fmt.Errorf("setting latency = %q: want a duration such as 20ms", val)
 			}
 			opts = append(opts, WithLatency(d))
+		case "download":
+			n, err := strconv.ParseInt(val, 10, 64)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("setting download = %q: want bytes per second", val)
+			}
+			opts = append(opts, WithDownload(NewLink(n)))
 		case "rate_limit":
 			n, window, err := parseRate(val)
 			if err != nil {
@@ -226,8 +273,19 @@ func (b *Backend) Get(ctx context.Context, id backend.ObjectID, offset, length i
 	if err := b.begin(ctx, OpGet); err != nil {
 		return nil, err
 	}
-	defer b.mu.Unlock()
+	data, err := b.getLocked(id, offset, length)
+	link := b.download
+	b.mu.Unlock()
+	if err == nil {
+		err = link.carry(ctx, int64(len(data)))
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
 
+func (b *Backend) getLocked(id backend.ObjectID, offset, length int64) ([]byte, error) {
 	obj, ok := b.objects[id]
 	if !ok {
 		return nil, fmt.Errorf("%s get %s: %w", b.name, id, backend.ErrNotFound)
@@ -362,6 +420,13 @@ func (b *Backend) SetForeignUsage(bytes int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.foreign = bytes
+}
+
+// SetDownload changes the link reads travel over; nil makes them instant.
+func (b *Backend) SetDownload(l *Link) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.download = l
 }
 
 // SetLatency changes the per-request delay.

@@ -1,7 +1,8 @@
 # ADR-0018: Range reads from the cache, and read-ahead
 
 **Status:** Accepted — 2026-11-27. Amends ADR-0004 (verifying every cache
-hit) and ADR-0007 (what it says about the cache).
+hit) and ADR-0007 (what it says about the cache). Amended by ADR-0023: a
+file read in order has its next blocks fetched in the background.
 
 ## Context
 

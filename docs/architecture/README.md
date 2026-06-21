@@ -68,7 +68,7 @@ the `memory` mock provider, with no network and no credentials.
 | L1a | `backend` | The generic provider interface (`Put`/`Get`/`Delete`/`Stat`/`List` of opaque objects, optional usage reporting), the registry drivers plug into ([ADR-0006](adr/0006-provider-drivers-are-compile-time-plugins.md)), and the retry wrapper. Every driver passes the `backendtest` contract suite. |
 | L1a | `backend/memory` | The mock provider: in-memory, with fault injection — outages, failed or ambiguous writes, bit rot, lost objects, throttling, full accounts. |
 | L1b | `redundancy` | Replication or Reed-Solomon per named profile; capacity-weighted placement across failure domains, honouring quotas and provider limits; per-shard checksums; rebuild from parity on read; repair, light and deep scrubs, orphan sweep; drain, rebalance and profile migration; pool status and free space; rebuilding placements from a listing. Placement records live in Layer 1's own SQLite database ([ADR-0005](adr/0005-layer1-placement-database.md)). |
-| L1c | `cache` | Whole blocks on local disk, as ciphertext; whole-block hits verified, range hits read only the range (ADR-0018). Scan-resistant eviction. Write-through, or write-back with a journal, a dirty cap with backpressure, and retrying uploads that survive restarts. |
+| L1c | `cache` | Whole blocks on local disk, as ciphertext; whole-block hits verified, range hits read only the range (ADR-0018). Scan-resistant eviction. Write-through, or write-back with a journal, a dirty cap with backpressure, and retrying uploads that survive restarts. Blocks fetched ahead of readers: the next blocks of a file read in order, a pack's other pieces (ADR-0023). |
 | — | `pool` | The pool's on-cloud identity: a superblock and metadata snapshots replicated to every backend ([ADR-0008](adr/0008-self-describing-pool-format.md)). |
 | — | `stack` | Creates, opens and imports pools; snapshots; status; the maintenance runner. |
 
@@ -139,7 +139,8 @@ Bottom up, and resist adding adapters early:
 5. `vfs` + `meta` ✅ — see [layer3.md](layer3.md)
 6. Adapters ✅ (WebDAV, SFTP), then the web application ✅ — see
    [layer4.md](layer4.md); SMB ✅ and NFS ✅ (ADR-0020); volume snapshots ✅
-   (ADR-0021); small blocks packed ✅ (ADR-0022). Next: cloud KMS.
+   (ADR-0021); small blocks packed ✅ (ADR-0022); fetching ahead ✅
+   (ADR-0023). Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

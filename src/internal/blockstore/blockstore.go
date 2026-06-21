@@ -77,3 +77,22 @@ type Packer interface {
 	BlockStore
 	PutPacked(ctx context.Context, blocks []Block) error
 }
+
+// NeighbourReader is a BlockStore that can return, with a whole block, other
+// blocks stored beside it that are likely to be read soon -- the other small
+// blocks of its pack -- when fetching them costs no extra request
+// (ADR-0023). data is verified as a whole-block Get is; so are the
+// neighbours, which come from the same verified read. The cache keeps them.
+type NeighbourReader interface {
+	BlockStore
+	GetWithNeighbours(ctx context.Context, id BlockID) (data []byte, neighbours []Block, err error)
+}
+
+// Prefetcher is a BlockStore that can fetch blocks ahead of their reads, in
+// the background, so a later Get finds them local (ADR-0023). Prefetch
+// returns at once and never fails: a block it cannot fetch is simply read
+// when it is asked for. Cancelling ctx stops what it has not finished.
+type Prefetcher interface {
+	BlockStore
+	Prefetch(ctx context.Context, ids []BlockID)
+}

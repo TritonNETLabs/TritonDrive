@@ -58,6 +58,11 @@ type Options struct {
 	// is tried after healthy ones. Default 30s.
 	HealthCooldown time.Duration
 
+	// NeighbourWindow: a second piece of one pack read within this long
+	// reads the whole pack, and GetWithNeighbours returns its other pieces
+	// (ADR-0023). Default 30s; negative reads pieces alone, always.
+	NeighbourWindow time.Duration
+
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
 }
@@ -75,6 +80,9 @@ type Store struct {
 
 	health *health
 	locks  keylock.Map[blockstore.BlockID]
+
+	neighbourWindow time.Duration
+	recent          recentPacks
 
 	capMu sync.Mutex
 	cap   capacityState
@@ -105,18 +113,22 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("redundancy: no backends")
 	}
 	s := &Store{
-		poolID:        opts.PoolID,
-		backends:      opts.Backends,
-		byName:        map[string]backend.Backend{},
-		profiles:      map[string]Profile{},
-		placements:    opts.Placements,
-		verifyAll:     opts.VerifyRangeReads,
-		now:           opts.Now,
-		cap:           newCapacityState(),
-		repairPending: map[blockstore.BlockID]bool{},
+		poolID:          opts.PoolID,
+		backends:        opts.Backends,
+		byName:          map[string]backend.Backend{},
+		profiles:        map[string]Profile{},
+		placements:      opts.Placements,
+		verifyAll:       opts.VerifyRangeReads,
+		now:             opts.Now,
+		neighbourWindow: opts.NeighbourWindow,
+		cap:             newCapacityState(),
+		repairPending:   map[blockstore.BlockID]bool{},
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.neighbourWindow == 0 {
+		s.neighbourWindow = 30 * time.Second
 	}
 	for _, b := range opts.Backends {
 		if b.Name() == "" {
@@ -526,6 +538,7 @@ type counters struct {
 	piecesPacked        atomic.Uint64
 	piecesMoved         atomic.Uint64
 	packsPurged         atomic.Uint64
+	packsReadWhole      atomic.Uint64
 }
 
 // Stats is a snapshot of the counters that reveal silent degradation. They
@@ -571,6 +584,10 @@ type Stats struct {
 	// compaction, pieces packed, pieces compaction moved, and retired packs
 	// deleted.
 	PacksWritten, PiecesPacked, PiecesMoved, PacksPurged uint64
+
+	// PacksReadWhole counts packs read whole to hand their pieces to the
+	// cache (ADR-0023).
+	PacksReadWhole uint64
 }
 
 // Stats returns a snapshot of the counters.
@@ -596,5 +613,6 @@ func (s *Store) Stats() Stats {
 		PiecesPacked:       s.stats.piecesPacked.Load(),
 		PiecesMoved:        s.stats.piecesMoved.Load(),
 		PacksPurged:        s.stats.packsPurged.Load(),
+		PacksReadWhole:     s.stats.packsReadWhole.Load(),
 	}
 }

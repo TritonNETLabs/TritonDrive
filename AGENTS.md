@@ -27,7 +27,7 @@ ordinary NAS protocols.
 
 All four layers work end to end (November 2026); `tritond` is a usable NAS.
 
-- **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R14. Providers:
+- **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R15. Providers:
   `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
@@ -64,7 +64,15 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   unverified (Layer 2 authenticates frames; whole-block reads are
   verified), and each `vfs.File` reads through its own `crypto.ReadAhead`,
   so sequential reads of any size cost about one request per block.
-  `server.BenchmarkDownload` measures downloads end to end.
+  `server.BenchmarkDownload` measures downloads end to end. Fetching ahead
+  (ADR-0023): once a handle has read about a block in order, its
+  `ReadAhead` asks the store (`blockstore.Prefetcher`, implemented by the
+  cache and forwarded by `stack.Stack` and the server's pool) for the next
+  four blocks in the background; a second cache miss in one pack within
+  30 s reads the whole pack and keeps its other pieces
+  (`blockstore.NeighbourReader`, redundancy). The memory provider models
+  latency and a shared download line (`memory.Link`), and
+  `e2e.TestReadSpeedOverASlowProvider` measures reads over it.
 - **Volume snapshots** (ADR-0021): generations in the namespace -- a
   snapshot freezes one; the first change to a record a snapshot can see
   keeps it in `history` with its block references (rule 15). Views
@@ -94,10 +102,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
     tracing, provider logout (RP-initiated). `config` is unused: the daemon
     reads `TD_*` environment variables.
-  - A cloud-like performance test setup (latency and bandwidth limits in
-    front of real or emulated providers), to measure the pool as people
-    will use it; then fetching the next block in the background while a
-    reader consumes the current one, to hide cloud latency (ADR-0018).
+  - Measuring against real providers as people will use them: the memory
+    provider now models latency and a shared download line (ADR-0023), but
+    not upload bandwidth, throttling or the variance of a real account.
 
 ## Building and testing
 
@@ -208,6 +215,12 @@ Tooling notes:
     goes and purged only after the grace released blocks get (ADR-0013).
     A metadata snapshot flushes the cache first, so it never names a block
     still waiting on local disk.
+17. **Fetching ahead is optional and never waits** (ADR-0023). Blocks
+    handed up with a read are kept only if their lock is free (`TryLock`)
+    and they match their id; fetches over `PrefetchLimit` are dropped, not
+    queued. A `crypto.ReadAhead` must be closed when its reader goes --
+    `vfs.File` closes it on Close, Abort and every commit -- or its
+    fetches run on until the cache closes.
 
 ## Where knowledge lives
 

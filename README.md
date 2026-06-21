@@ -76,9 +76,9 @@ how to use.
    for each operating system.
 
 Behind the scenes, files are split into blocks, encrypted, and spread across
-accounts. A local cache keeps recent data fast, and a copy of the pool's
-encrypted index is kept in the cloud, so the pool can always be rebuilt on
-new hardware.
+accounts. A local cache keeps recent data fast and fetches what you are
+about to read before you reach it, and a copy of the pool's encrypted index
+is kept in the cloud, so the pool can always be rebuilt on new hardware.
 
 ## Run it
 
@@ -149,7 +149,8 @@ hardware are covered in the [operations guide](docs/operations/README.md).
 TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
 and Previous Versions on Windows), small files packed together so a folder
-of them uploads in a few large objects, SMB, NFS, WebDAV and SFTP shares,
+of them uploads and downloads in a few large objects, large files fetched
+ahead while they are read, SMB, NFS, WebDAV and SFTP shares,
 the web app, and importing a pool on new hardware, all covered by automated
 tests. It's young software: keep an independent backup of anything you
 can't afford to lose; snapshots live in the same pool, so they aren't one.

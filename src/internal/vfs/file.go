@@ -69,6 +69,7 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 
 // setBase makes content the committed version the handle reads from.
 func (f *File) setBase(ctx context.Context, content []byte) error {
+	f.closeAhead()
 	f.content, f.reader, f.ahead, f.baseSize = content, nil, nil, 0
 	f.block = f.v.fs.engine.BlockPlainSize()
 	if content != nil {
@@ -347,6 +348,7 @@ func (f *File) CloseContext(ctx context.Context) error {
 		return f.err("close", fs.ErrClosed)
 	}
 	err := f.commit(ctx)
+	f.closeAhead()
 	f.closed, f.dirty, f.reader, f.ahead = true, nil, nil, nil
 	return f.err("close", err)
 }
@@ -355,7 +357,16 @@ func (f *File) CloseContext(ctx context.Context) error {
 func (f *File) Abort() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.closeAhead()
 	f.closed, f.dirty, f.reader, f.ahead = true, nil, nil, nil
+}
+
+// closeAhead ends the reader of the committed version, which cancels its
+// fetching ahead. Called with f.mu held.
+func (f *File) closeAhead() {
+	if f.ahead != nil {
+		f.ahead.Close()
+	}
 }
 
 // commit publishes the handle's changes as a new version. Called with f.mu

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 )
 
 // ReadAhead reads a file for one reader, such as an open file handle,
@@ -25,6 +27,11 @@ import (
 // the others have moved into the next block: up to two blocks of plaintext.
 // It is safe for concurrent use; sequential reads take turns, which also
 // stops two of them fetching the same frames.
+//
+// Once the window has grown to a whole block -- the reader has read about a
+// block in order -- it also asks the store to fetch the next blocks in the
+// background (ADR-0023), so that over a slow provider the next block is
+// usually cached before the reader reaches it. Close cancels those fetches.
 type ReadAhead struct {
 	f *File
 
@@ -32,6 +39,11 @@ type ReadAhead struct {
 	spans  [2]span // the latest fetch first
 	next   int64   // where a sequential reader is expected next
 	window int64   // plaintext bytes the last fetch aimed for
+	asked  int64   // blocks before this one were asked for ahead already
+	closed bool
+
+	ctx    context.Context // fetches ahead; nil until the first
+	cancel context.CancelFunc
 }
 
 // span is fetched plaintext: whole frames of one block, from start.
@@ -48,6 +60,18 @@ func (f *File) ReadAhead() *ReadAhead { return &ReadAhead{f: f} }
 // File returns the file read.
 func (r *ReadAhead) File() *File { return r.f }
 
+// Close ends the reader: it cancels fetching ahead and lets go of the
+// plaintext kept. Reads after Close still work, without fetching ahead.
+func (r *ReadAhead) Close() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	r.spans = [2]span{}
+	if r.cancel != nil {
+		r.cancel()
+	}
+}
+
 // ReadAtContext reads len(p) bytes at off, with io.ReaderAt semantics: fewer
 // bytes and io.EOF when the file ends first.
 func (r *ReadAhead) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
@@ -63,7 +87,7 @@ func (r *ReadAhead) ReadAtContext(ctx context.Context, p []byte, off int64) (int
 	if !r.holds(off, end) && !r.near(off) {
 		// Random access: just what was asked, without holding up other
 		// reads of this file.
-		r.window, r.next = 0, end
+		r.window, r.next, r.asked = 0, end, 0
 		r.mu.Unlock()
 		return f.ReadAtContext(ctx, p, off)
 	}
@@ -144,5 +168,40 @@ func (r *ReadAhead) fill(ctx context.Context, pos, end int64) error {
 		return err
 	}
 	r.spans[0], r.spans[1] = span{start: from, buf: buf}, r.spans[0]
+	if r.window == g.block {
+		r.fetchAhead(ctx, i)
+	}
 	return nil
+}
+
+// fetchAhead asks the store to fetch, in the background, the blocks after
+// block i up to the engine's PrefetchBlocks, skipping holes and blocks
+// asked for already. The fetches outlive the read that asked -- they carry
+// its values but not its deadline -- and end when the reader is closed.
+func (r *ReadAhead) fetchAhead(ctx context.Context, i int64) {
+	f := r.f
+	p, ok := f.e.store.(blockstore.Prefetcher)
+	if !ok || f.e.prefetch == 0 || r.closed {
+		return
+	}
+	first := max(i+1, r.asked)
+	last := min(i+f.e.prefetch, f.geom.blocks(f.meta.Size)-1)
+	if first > last {
+		return
+	}
+	r.asked = last + 1
+	ids := make([]blockstore.BlockID, 0, last-first+1)
+	for j := first; j <= last; j++ {
+		if ref := f.meta.Blocks[j]; !ref.IsHole() {
+			ids = append(ids, ref.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	if r.ctx == nil {
+		r.ctx, r.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	}
+	f.e.stats.blocksAhead.Add(uint64(len(ids)))
+	p.Prefetch(r.ctx, ids)
 }

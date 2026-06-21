@@ -1,7 +1,8 @@
 # ADR-0022: Packing small blocks
 
 **Status:** Accepted — 2026-11-27. Amends ADR-0009 point 3: small files are
-packed by Layer 1, not Layer 3.
+packed by Layer 1, not Layer 3. Amended by ADR-0023: a second piece of a
+pack missed within 30 s reads the whole pack into the cache.
 
 ## Context
 

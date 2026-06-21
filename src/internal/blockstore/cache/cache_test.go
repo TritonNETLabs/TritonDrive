@@ -96,6 +96,7 @@ func TestOptionsValidation(t *testing.T) {
 		"negative dirty":   {Dir: dir, MaxBytes: 10, MaxDirtyBytes: -1},
 		"negative workers": {Dir: dir, MaxBytes: 10, FlushWorkers: -1},
 		"bad fraction":     {Dir: dir, MaxBytes: 10, ProtectedFraction: 1.5},
+		"negative limit":   {Dir: dir, MaxBytes: 10, PrefetchLimit: -1},
 	}
 	for name, o := range cases {
 		if c, err := New(o, below); err == nil {
@@ -111,7 +112,7 @@ func TestOptionsValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if c.opts.WritePolicy != WriteThrough || c.opts.MaxDirtyBytes != 250 || c.opts.FlushWorkers != 4 {
+	if c.opts.WritePolicy != WriteThrough || c.opts.MaxDirtyBytes != 250 || c.opts.FlushWorkers != 4 || c.opts.PrefetchLimit != 16 {
 		t.Fatalf("defaults not applied: %+v", c.opts)
 	}
 }

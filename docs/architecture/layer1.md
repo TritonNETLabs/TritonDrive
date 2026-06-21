@@ -17,7 +17,7 @@ Decisions with lasting consequences are also recorded as ADRs (0003–0009).
 | R2 | Named durability profiles: N-way replication or Reed-Solomon k+m, with a write quorum. | RAID level |
 | R3 | Spread each block's shards over distinct failure domains, at account or provider granularity. | Disks in separate enclosures |
 | R4 | Heal: rebuild lost or corrupt shards on read, by a repair queue, and by scrubbing; reclaim orphaned shards. | Resilver, scrub |
-| R5 | Local cache of ciphertext: verified whole-block hits, range hits read straight from disk (ADR-0018), scan-resistant eviction, write-through or journalled write-back. | SSD cache |
+| R5 | Local cache of ciphertext: verified whole-block hits, range hits read straight from disk (ADR-0018), scan-resistant eviction, write-through or journalled write-back; blocks fetched ahead of readers -- a pack's other pieces, the next blocks of a file read in order (ADR-0023). | SSD cache, prefetch |
 | R6 | A pool has an identity. Its objects live under its own prefix; nothing outside that prefix is ever touched, so pools can share a bucket or account. | Pool GUID |
 | R7 | A pool can be imported on new hardware from the cloud alone, with nothing but backend credentials. | `zpool import` |
 | R8 | Capacity: report per-account and per-profile free space; honour provider limits and operator quotas; place data by free space; fail a write with "no space" rather than degrade when the pool is full. | `df`, pool usage |
@@ -90,7 +90,9 @@ object of about 4 MiB instead of one per small file.
   journalled and readable meanwhile, and survive restarts.
 - **Reading.** A piece is a range read of its pack. A whole piece is
   verified against its id; one that fails is taken from the whole pack,
-  which is verified and repaired like any block.
+  which is verified and repaired like any block. When the cache misses a
+  second piece of one pack within 30 s, the whole pack is read instead and
+  its other live pieces go into the cache (ADR-0023, below).
 - **Deleting.** Deleting a piece removes its record. A pack with no pieces
   left is retired, not deleted: reads already under way finish, and the
   newest metadata snapshot keeps pointing at something real.
@@ -107,6 +109,29 @@ object of about 4 MiB instead of one per small file.
   described only there; a pack written after the snapshot is found by the
   scan as an ordinary block that Layer 3 does not know, and reconciled away
   with the files written after the snapshot.
+
+## Fetching ahead (R5, ADR-0023)
+
+Two optional interfaces let the cache have blocks before they are asked
+for. Both bring whole blocks, verified, into the probation segment as clean
+entries marked *ahead* until first read; `Stats` counts `Prefetched`,
+`Kept`, `AheadUsed`, `AheadUnused` (evicted unread) and `PrefetchSkipped`.
+
+- **`blockstore.NeighbourReader`** (redundancy). On a miss the cache calls
+  `GetWithNeighbours`. A piece of a pack is read alone the first time; a
+  second piece of the same pack within `NeighbourWindow` (30 s; negative
+  turns it off) reads the whole pack, verified and repaired like any read,
+  and returns the pack's other live pieces too. The cache keeps them,
+  taking each one's lock with `TryLock` and skipping any that another
+  operation holds, so a read never waits on its neighbours.
+  `Stats.PacksReadWhole` counts these reads.
+- **`blockstore.Prefetcher`** (cache, forwarded by `stack.Stack` and the
+  server's pool). `Prefetch(ctx, ids)` fetches each id not cached and not
+  being fetched in the background, at most `PrefetchLimit` (16) at once
+  across the cache; ids over the limit are skipped, not queued. A read of a
+  block being fetched waits on its lock for that fetch. The fetch ends when
+  `ctx` does or the cache closes. Layer 2 calls it for files read in order
+  (layer2.md, L2-R6).
 
 ## Superblock and metadata snapshots (R7)
 

@@ -34,6 +34,29 @@ func (m *Map[K]) Lock(key K) (unlock func()) {
 	m.mu.Unlock()
 
 	e.mu.Lock()
+	return m.release(key, e)
+}
+
+// TryLock acquires the mutex for key only if no goroutine holds or waits
+// for it, without waiting. ok is false when it is busy. It lets work that
+// is optional -- the cache keeping a block it was handed -- step around
+// work already under way, and never wait in an order that could deadlock.
+func (m *Map[K]) TryLock(key K) (unlock func(), ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, busy := m.locks[key]; busy {
+		return nil, false
+	}
+	if m.locks == nil {
+		m.locks = make(map[K]*entry)
+	}
+	e := &entry{refs: 1}
+	e.mu.Lock()
+	m.locks[key] = e
+	return m.release(key, e), true
+}
+
+func (m *Map[K]) release(key K, e *entry) func() {
 	return func() {
 		e.mu.Unlock()
 		m.mu.Lock()

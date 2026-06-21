@@ -14,6 +14,7 @@
 //	  domain     = "google/acct-a"
 //	  capacity   = "1073741824"   # bytes, optional
 //	  latency    = "20ms"         # per request, optional
+//	  download   = "12500000"     # bytes a second for reads, optional
 //	  rate_limit = "100/1s"       # requests per window, optional
 //	}
 //

@@ -63,6 +63,28 @@ func (x *index) markClean(ctx context.Context, id blockstore.BlockID) error {
 	return err
 }
 
+// insertAll records many rows in one transaction.
+func (x *index) insertAll(ctx context.Context, rows []indexRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tx, err := x.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range rows {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO entries (id, size, dirty, profile, protected, rank) VALUES (?, ?, ?, ?, ?, ?)
+			 ON CONFLICT (id) DO UPDATE SET size = excluded.size, dirty = excluded.dirty,
+			   profile = excluded.profile, protected = excluded.protected, rank = excluded.rank`,
+			r.id[:], r.size, r.dirty, r.profile, r.protected, r.rank); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // markCleanAll marks a pack's worth of blocks clean in one transaction.
 func (x *index) markCleanAll(ctx context.Context, ids []blockstore.BlockID) error {
 	if len(ids) == 0 {

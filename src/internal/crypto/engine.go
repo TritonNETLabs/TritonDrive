@@ -43,6 +43,11 @@ type Options struct {
 	// 10 minutes.
 	DEKCacheTTL time.Duration
 
+	// PrefetchBlocks is how many blocks ahead a file read from start to end
+	// asks the store to fetch in the background, when the store is a
+	// blockstore.Prefetcher (ADR-0023). Default 4; negative disables.
+	PrefetchBlocks int
+
 	// Rand and Now replace crypto/rand and time.Now, for tests.
 	Rand io.Reader
 	Now  func() time.Time
@@ -57,6 +62,7 @@ type Engine struct {
 	beforePut func(context.Context, blockstore.BlockID) error
 	rand      io.Reader
 	cache     *dekCache
+	prefetch  int64 // blocks to fetch ahead; 0 when off
 	stats     counters
 }
 
@@ -87,9 +93,15 @@ func New(opts Options) (*Engine, error) {
 	if opts.DEKCacheTTL == 0 {
 		opts.DEKCacheTTL = 10 * time.Minute
 	}
+	if opts.PrefetchBlocks == 0 {
+		opts.PrefetchBlocks = 4
+	}
 	e := &Engine{
 		store: opts.Store, ring: opts.Keys, geom: g, frameSize: opts.FrameSize,
 		beforePut: opts.BeforePut, rand: opts.Rand,
+	}
+	if _, ok := opts.Store.(blockstore.Prefetcher); ok && opts.PrefetchBlocks > 0 {
+		e.prefetch = int64(opts.PrefetchBlocks)
 	}
 	if opts.DEKCacheSize > 0 {
 		e.cache = newDEKCache(opts.DEKCacheSize, opts.DEKCacheTTL, opts.Now)
@@ -306,7 +318,7 @@ func (c *dekCache) len() int {
 type counters struct {
 	blocksWritten, holes, blocksRead atomic.Uint64
 	rangeFallbacks, authFailures     atomic.Uint64
-	keyUnwraps                       atomic.Uint64
+	keyUnwraps, blocksAhead          atomic.Uint64
 }
 
 // Stats counts Layer 2 events since the engine was created.
@@ -321,6 +333,9 @@ type Stats struct {
 	AuthFailures uint64
 	// KeyUnwraps counts calls to a KEK to unwrap a data key (cache misses).
 	KeyUnwraps uint64
+	// BlocksAhead counts blocks asked to be fetched ahead for files read
+	// in order (ADR-0023); the store may skip some.
+	BlocksAhead uint64
 }
 
 // Stats returns a snapshot of the counters.
@@ -332,5 +347,6 @@ func (e *Engine) Stats() Stats {
 		RangeFallbacks: e.stats.rangeFallbacks.Load(),
 		AuthFailures:   e.stats.authFailures.Load(),
 		KeyUnwraps:     e.stats.keyUnwraps.Load(),
+		BlocksAhead:    e.stats.blocksAhead.Load(),
 	}
 }

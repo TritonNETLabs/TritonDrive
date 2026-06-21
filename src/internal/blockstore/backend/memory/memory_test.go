@@ -28,10 +28,38 @@ func TestContractThroughRegistry(t *testing.T) {
 	})
 }
 
+// TestDownloadLink: accounts sharing a link share its bandwidth, and a
+// cancelled read stops waiting.
+func TestDownloadLink(t *testing.T) {
+	link := NewLink(1_000_000) // 1 MB/s
+	a, b := New("a", "d1", WithDownload(link)), New("b", "d2", WithDownload(link))
+	a.Put(ctx, "x", make([]byte, 100_000))
+	b.Put(ctx, "y", make([]byte, 100_000))
+	start := time.Now()
+	done := make(chan error, 2)
+	go func() { _, err := a.Get(ctx, "x", 0, -1); done <- err }()
+	go func() { _, err := b.Get(ctx, "y", 0, -1); done <- err }()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 200 KB over 1 MB/s: about 0.2 s, not 0.1 s each in parallel.
+	if d := time.Since(start); d < 180*time.Millisecond || d > 2*time.Second {
+		t.Fatalf("two 100 KB reads over a shared 1 MB/s link took %v", d)
+	}
+	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	a.Put(ctx, "big", make([]byte, 1_000_000))
+	if _, err := a.Get(cctx, "big", 0, -1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a read cut off by its context: %v", err)
+	}
+}
+
 func TestOpenSettings(t *testing.T) {
 	b, err := backend.Open(ctx, backend.Config{
 		Name: "m", Provider: Provider, Domain: "d",
-		Settings: map[string]string{"capacity": "10", "latency": "1ms", "rate_limit": "100/1s"},
+		Settings: map[string]string{"capacity": "10", "latency": "1ms", "rate_limit": "100/1s", "download": "1000000"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +72,8 @@ func TestOpenSettings(t *testing.T) {
 		"bad capacity":    {"capacity": "lots"},
 		"zero capacity":   {"capacity": "0"},
 		"bad latency":     {"latency": "soon"},
+		"bad download":    {"download": "fast"},
+		"zero download":   {"download": "0"},
 		"bad rate":        {"rate_limit": "100"},
 		"bad rate count":  {"rate_limit": "x/1s"},
 		"bad rate window": {"rate_limit": "10/forever"},

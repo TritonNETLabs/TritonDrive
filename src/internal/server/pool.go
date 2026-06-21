@@ -168,6 +168,13 @@ func (w *switchStore) Get(ctx context.Context, id blockstore.BlockID, off, n int
 	return out, err
 }
 
+// Prefetch implements blockstore.Prefetcher, through the current stack.
+func (w *switchStore) Prefetch(ctx context.Context, ids []blockstore.BlockID) {
+	if st := w.current(); st != nil {
+		st.Prefetch(ctx, ids)
+	}
+}
+
 func (w *switchStore) Delete(ctx context.Context, id blockstore.BlockID) error {
 	return w.with(func(b blockstore.BlockStore) error { return b.Delete(ctx, id) })
 }

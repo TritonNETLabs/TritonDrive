@@ -59,6 +59,10 @@ type Options struct {
 	// segment may hold before demoting to probation. Default 0.8.
 	ProtectedFraction float64
 
+	// PrefetchLimit bounds the blocks Prefetch fetches at once across the
+	// cache; more are skipped. Default 16.
+	PrefetchLimit int
+
 	// Pack, if set, packs small blocks (ADR-0022): whatever the write
 	// policy, a block smaller than Pack.Below is acknowledged once it is
 	// journalled, like a write-back block, and uploaded with other small
@@ -99,6 +103,9 @@ type entry struct {
 	// For a small dirty block waiting for a pack: when it was journalled,
 	// and when a failed upload may be tried again.
 	since, retryAt time.Time
+	// ahead marks a block fetched before anyone asked for it -- by
+	// Prefetch, or as a neighbour of one that was -- and not read since.
+	ahead bool
 }
 
 // Cache is Layer 1c. It implements blockstore.BlockStore over the layer
@@ -134,6 +141,8 @@ type Cache struct {
 	smallBytes int64
 	packForce  bool
 	packSignal chan struct{}
+	// prefetching holds the blocks Prefetch is fetching.
+	prefetching map[blockstore.BlockID]bool
 	// discards are evicted entries whose file and index row are still to
 	// be deleted; the discard worker does it off the hot path.
 	discards []blockstore.BlockID
@@ -177,6 +186,7 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		stop:          make(chan struct{}),
 		small:         map[blockstore.BlockID]*entry{},
 		packSignal:    make(chan struct{}, 1),
+		prefetching:   map[blockstore.BlockID]bool{},
 	}
 	if opts.Pack != nil {
 		p, ok := next.(blockstore.Packer)
@@ -249,6 +259,12 @@ func (o *Options) normalise() error {
 	}
 	if o.FlushWorkers < 0 {
 		return fmt.Errorf("cache: flush workers must be positive")
+	}
+	if o.PrefetchLimit == 0 {
+		o.PrefetchLimit = 16
+	}
+	if o.PrefetchLimit < 0 {
+		return fmt.Errorf("cache: prefetch limit must be positive")
 	}
 	if o.FlushRetryBase == 0 {
 		o.FlushRetryBase = time.Second
@@ -397,7 +413,12 @@ func (c *Cache) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 	}
 
 	c.stats.misses.Add(1)
-	data, err = c.next.Get(ctx, id, 0, -1)
+	var neighbours []blockstore.Block
+	if nr, ok := c.next.(blockstore.NeighbourReader); ok {
+		data, neighbours, err = nr.GetWithNeighbours(ctx, id)
+	} else {
+		data, err = c.next.Get(ctx, id, 0, -1)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -406,6 +427,9 @@ func (c *Cache) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 	}
 	if err := c.admit(context.WithoutCancel(ctx), id, data, false, ""); err != nil {
 		c.stats.admitErrors.Add(1)
+	}
+	if len(neighbours) > 0 {
+		c.keep(neighbours)
 	}
 	return sliceOwned(data, offset, length)
 }
@@ -643,6 +667,10 @@ func (c *Cache) touch(e *entry) {
 	if c.entries[e.id] != e {
 		return
 	}
+	if e.ahead {
+		e.ahead = false
+		c.stats.aheadUsed.Add(1)
+	}
 	if e.seg == protected {
 		c.lists[protected].MoveToFront(e.elem)
 		return
@@ -681,6 +709,9 @@ func (c *Cache) evictLocked() {
 		c.removeLocked(victim)
 		c.discards = append(c.discards, victim.id)
 		c.stats.evictions.Add(1)
+		if victim.ahead {
+			c.stats.aheadUnused.Add(1) // fetched ahead, never read
+		}
 		evicted = true
 	}
 	if evicted {
@@ -1039,6 +1070,9 @@ type counters struct {
 	lostDirty, admitErrors  atomic.Uint64
 	readBytes               atomic.Uint64
 	packs, packed           atomic.Uint64
+	prefetched, kept        atomic.Uint64
+	aheadUsed, aheadUnused  atomic.Uint64
+	prefetchSkipped         atomic.Uint64
 }
 
 // Stats is a snapshot of the cache's counters and occupancy.
@@ -1073,6 +1107,12 @@ type Stats struct {
 	// (ADR-0022). Both are also counted in Flushed's blocks.
 	Packs, Packed uint64
 
+	// Fetching ahead (ADR-0023): blocks Prefetch fetched, a pack's
+	// neighbours kept, and of both, how many were then read and how many
+	// were evicted unread. PrefetchSkipped counts blocks not fetched ahead
+	// because PrefetchLimit fetches were already running.
+	Prefetched, Kept, AheadUsed, AheadUnused, PrefetchSkipped uint64
+
 	Blocks, DirtyBlocks   int
 	UsedBytes, DirtyBytes int64
 	// WaitingBlocks and WaitingBytes are the small blocks journalled and
@@ -1100,6 +1140,11 @@ func (c *Cache) Stats() Stats {
 		ReadBytes:         c.stats.readBytes.Load(),
 		Packs:             c.stats.packs.Load(),
 		Packed:            c.stats.packed.Load(),
+		Prefetched:        c.stats.prefetched.Load(),
+		Kept:              c.stats.kept.Load(),
+		AheadUsed:         c.stats.aheadUsed.Load(),
+		AheadUnused:       c.stats.aheadUnused.Load(),
+		PrefetchSkipped:   c.stats.prefetchSkipped.Load(),
 		Blocks:            blocks,
 		DirtyBlocks:       dirty,
 		UsedBytes:         used,

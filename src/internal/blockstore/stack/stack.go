@@ -569,6 +569,15 @@ func (s *Stack) Status(ctx context.Context) (Status, error) {
 // Config returns the configuration the stack was assembled from.
 func (s *Stack) Config() Config { return s.cfg }
 
+// Prefetch implements blockstore.Prefetcher: blocks are fetched ahead into
+// the cache (ADR-0023). Without a cache there is nowhere to put them, and it
+// does nothing.
+func (s *Stack) Prefetch(ctx context.Context, ids []blockstore.BlockID) {
+	if s.Cache != nil {
+		s.Cache.Prefetch(ctx, ids)
+	}
+}
+
 // ListBlocks pages through every block id in the pool. Layer 3 reconciles
 // with it after an import (ADR-0009).
 func (s *Stack) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {

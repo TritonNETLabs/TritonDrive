@@ -281,6 +281,11 @@ snapshots wait for waiting files to go up first, so moving the pool to new
 hardware never finds a file that never reached the cloud. Set `TD_PACK=off`
 to upload every block before the write returns, at the old speed.
 
+**Reading them back.** When two small files from one pack are read within
+30 seconds of each other, the whole pack is downloaded at once and kept in
+the cache, so the rest of a folder being copied out comes from this node's
+disk instead of one request per file.
+
 Deleting files leaves gaps in packs; hourly, packs less than half full are
 rewritten and the old ones deleted after the usual grace period. Files
 written before packing are left as they are.
@@ -338,6 +343,17 @@ Speeds are bytes moved over the time the requests took, so a quiet account
 still shows how fast it is when used. Figures start afresh when the node
 restarts; speed tests are kept.
 
+**Reading over slow accounts.** A file read from start to end (a download,
+a copy, a video) has its next 16 MiB fetched into the cache in the
+background, so a slow account's response time is waited out once, not every
+4 MiB. Reads that jump around fetch only what they ask for. Folders of
+small files are read a pack at a time ([Small files](#small-files)). Both
+need the cache. In Prometheus, `tritondrive_cache_events_total` with
+`event="ahead_used"` and `event="ahead_unused"` shows how much of what was
+fetched ahead was read and how much was evicted unread. A high unused count
+means downloads are often stopped early, or the cache is too small for the
+number of files read at once.
+
 ### Prometheus
 
 Set `TD_METRICS_TOKEN` (or `TD_METRICS_TOKEN_FILE`), for example from
@@ -367,9 +383,9 @@ start with `tritondrive_`:
 | `account_stored_bytes`, `account_shards`, `account_available_bytes`, `account_healthy`, `account_draining` | `account` | The pool's use of each account |
 | `pool_up`, `pool_blocks`, `pool_logical_bytes`, `pool_degraded_blocks`, `pool_repair_queue_depth` | | Pool state |
 | `pool_last_snapshot_timestamp_seconds`, `pool_last_scrub_timestamp_seconds` | `kind` (light, deep) | Maintenance |
-| `pool_events_total` | `event` | Degraded writes, reconstructed reads, corrupt shards, rebuilt and moved shards, unrecoverable blocks |
+| `pool_events_total` | `event` | Degraded writes, reconstructed reads, corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`) |
 | `pool_bytes_total` | `direction` (read, write) | Block traffic through the pool, cache hits included |
-| `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; used, dirty and maximum bytes; bytes read from disk to answer hits |
+| `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); used, dirty and maximum bytes; bytes read from disk to answer hits |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
 | `share_requests_total`, `share_bytes_total` | `share`, `protocol`, `op`, `outcome`, `direction` | WebDAV and SFTP traffic per share (bytes are file content) |
 | `http_request_seconds` | `route`, `method`, `code` | Web application API |

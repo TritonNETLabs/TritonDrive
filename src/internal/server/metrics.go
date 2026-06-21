@@ -257,7 +257,7 @@ var (
 	accountAvailDesc    = desc("account_available_bytes", "Room left for new shards in each account; -1 when unlimited.", "account")
 	accountHealthyDesc  = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
 	accountDrainingDesc = desc("account_draining", "1 while an account is being drained.", "account")
-	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error).", "event")
+	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error; fetching ahead: prefetched, kept, ahead_used, ahead_unused, prefetch_skipped).", "event")
 	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, max). Dirty and waiting blocks are on this disk only.", "state")
 	cacheReadDesc       = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
 	poolPacksDesc       = desc("pool_packs", "Packs of small blocks in the pool, by state (live, retired) (ADR-0022).", "state")
@@ -336,6 +336,7 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "corrupt_shard": k.CorruptShards,
 		"shard_rebuilt": k.ShardsRebuilt, "shard_moved": k.ShardsMoved, "repair_dropped": k.RepairsDropped, "unrecoverable": k.Unrecoverable,
 		"pack_written": k.PacksWritten, "piece_packed": k.PiecesPacked, "piece_moved": k.PiecesMoved, "pack_purged": k.PacksPurged,
+		"pack_read_whole": k.PacksReadWhole,
 	} {
 		cnt(poolCountersDesc, v, ev)
 	}
@@ -351,6 +352,8 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 			"hit": cs.Hits, "miss": cs.Misses, "eviction": cs.Evictions, "corrupt_dropped": cs.CorruptDropped,
 			"flushed": cs.Flushed, "flush_error": cs.FlushErrors, "backpressure_wait": cs.BackpressureWaits,
 			"lost_dirty": cs.LostDirty, "admit_error": cs.AdmitErrors,
+			"prefetched": cs.Prefetched, "kept": cs.Kept, "ahead_used": cs.AheadUsed, "ahead_unused": cs.AheadUnused,
+			"prefetch_skipped": cs.PrefetchSkipped,
 		} {
 			cnt(cacheEventsDesc, v, ev)
 		}

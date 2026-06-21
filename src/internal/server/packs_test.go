@@ -98,7 +98,10 @@ func TestPackedSmallFiles(t *testing.T) {
 	c := &clock{t: time.Now().UTC()}
 	packed := func(dir string) Config {
 		cfg := testConfig(t, ring, dir, c)
-		cfg.CacheBytes, cfg.Pack, cfg.PackLinger = 64<<20, true, 20*time.Millisecond
+		// Long enough for packs to gather however slowly the writes go:
+		// at 20 ms, a slow run (the race detector, a busy machine) sent
+		// packs of one or two blocks, more objects than blocks.
+		cfg.CacheBytes, cfg.Pack, cfg.PackLinger = 64<<20, true, 500*time.Millisecond
 		return cfg
 	}
 	a, err := Open(ctx, packed(t.TempDir()))
