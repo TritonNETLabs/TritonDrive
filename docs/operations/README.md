@@ -203,9 +203,8 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 
 **What they don't do.**
 
-- **Attributes and links.** There are no extended attributes, owners, ACLs
-  or links: Windows file attributes aren't kept, and macOS keeps its
-  metadata in `._` files.
+- **Owners, ACLs and hard links.** Files have no owners or ACLs: the
+  share's grants decide. Hard links are refused.
 - **Locks.** Locks hold within one protocol: Samba's don't stop a WebDAV
   writer, and NFS clients mount with locks off.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
@@ -216,6 +215,37 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
   ```bash
   docker run --rm -v tritondrive_data:/d alpine chown -R 65532:65532 /d
   ```
+
+## Links and file attributes
+
+Symbolic links and extended attributes are kept, and snapshots, restores
+and pool imports keep them too (ADR-0024).
+
+| | Symbolic links | Extended attributes |
+| --- | --- | --- |
+| SMB | Followed, inside the share only. Windows and Mac clients can't make them | Windows' hidden, read-only and system flags, alternate data streams, Mac Finder info |
+| NFS | Made, read and followed by the client | Not in NFSv3 |
+| SFTP | `ln -s`, `readlink`; files and folders open through them | Not in SFTP |
+| WebDAV | Followed, inside the share only; one that leads nowhere isn't listed | No |
+| Web app | Shown with their target; a link to a folder opens it, to a file downloads it | Not shown |
+
+- **Inside the share only.** A link is followed only if it's relative and
+  stays inside the share's folder. `../other-share/file` and `/home/me/file`
+  are kept and shown, but lead nowhere: an absolute path means a path on
+  whichever machine made the link. NFS clients follow links on their own
+  side, as with any NFS server.
+- **Macs over SMB** write no `._` files for their metadata: Finder info and
+  tags are attributes. A resource fork, which few files still have, goes in
+  a `._` file beside its file, as Samba does by default. Macs don't see it
+  over SMB; NFS, SFTP, WebDAV and the web app do.
+- **Windows over SMB** keeps hidden and read-only flags and streams such as
+  the "downloaded from the internet" mark. Like any Samba server, creating
+  a stream on a file resets its flags to those the stream was created
+  with.
+- **Limits.** Only `user.*` attributes are kept, up to 64 KiB for each file
+  or folder, names and values together. They count towards no quota.
+- After restoring a file over itself in the web app, SMB clients may get an
+  error opening it for about a second.
 
 ## Volume snapshots
 

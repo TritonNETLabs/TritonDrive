@@ -436,6 +436,37 @@ describe("Files", () => {
     expect(fileIcon("archive.tar.gz")).toBe(fileIcon("x.zip"));
     expect(fileIcon("unknown.xyz")).toBe(fileIcon("noext"));
   });
+
+  it("shows symbolic links with their targets, and deletes the link", async () => {
+    const calls = fakeServer({
+      "GET /api/files/media": [
+        ...listing,
+        { name: "to-films", size: 5, dir: false, mode: "Lrwxrwxrwx", modified: "2026-11-20T10:00:00Z", link: "films", link_dir: true },
+        { name: "to-a", size: 5, dir: false, mode: "Lrwxrwxrwx", modified: "2026-11-20T10:00:00Z", link: "a.txt" },
+        { name: "nowhere", size: 9, dir: false, mode: "Lrwxrwxrwx", modified: "2026-11-20T10:00:00Z", link: "../outside", link_broken: true },
+      ],
+      "DELETE /api/files/media": undefined,
+    });
+    render(<Files volume="media" path="/" />);
+    // A link to a folder opens as one, and sorts with the folders; a link to
+    // a file downloads; one that leads nowhere is not a link at all.
+    expect(await screen.findByRole("link", { name: "to-films" })).toHaveAttribute("href", "#/files/media?path=%2Fto-films");
+    expect(screen.getByRole("link", { name: "to-a" })).toHaveAttribute("href", "/api/files/media/content?path=%2Fto-a");
+    expect(screen.queryByRole("link", { name: "nowhere" })).not.toBeInTheDocument();
+    expect(screen.getByText("nowhere")).toBeInTheDocument();
+    expect(screen.getByText("→ films")).toBeInTheDocument();
+    expect(screen.getByText("→ ../outside")).toBeInTheDocument();
+    const names = screen.getAllByRole("row").slice(1).map((r) => r.querySelector(".file-name")?.textContent);
+    expect(names).toEqual(["films", "to-films", "a.txt", "b.txt", "nowhere", "to-a"]);
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for nowhere" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Download" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(screen.getByText(/what it leads to stays/)).toBeInTheDocument();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.path.includes("nowhere"))).toBe(true));
+  });
 });
 
 describe("Shares", () => {

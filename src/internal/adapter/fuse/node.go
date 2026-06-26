@@ -108,12 +108,8 @@ func (n *node) request(op string, err syscall.Errno) syscall.Errno {
 // child makes the inode for an entry below n.
 func (n *node) child(ctx context.Context, e vfs.Entry, out *fuse.EntryOut) *gofs.Inode {
 	attr(n.shareID, e, &out.Attr)
-	mode := uint32(syscall.S_IFREG)
-	if e.IsDir {
-		mode = syscall.S_IFDIR
-	}
 	c := &node{c: n.c, share: n.share, shareID: n.shareID, id: e.ID}
-	return n.NewInode(ctx, c, gofs.StableAttr{Mode: mode, Ino: out.Attr.Ino})
+	return n.NewInode(ctx, c, gofs.StableAttr{Mode: fileType(e), Ino: out.Attr.Ino})
 }
 
 func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -204,11 +200,7 @@ func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
 	}
 	out := make([]fuse.DirEntry, len(list))
 	for i, e := range list {
-		mode := uint32(syscall.S_IFREG)
-		if e.IsDir {
-			mode = syscall.S_IFDIR
-		}
-		out[i] = fuse.DirEntry{Name: e.Name, Mode: mode, Ino: ino(n.shareID, e.ID)}
+		out[i] = fuse.DirEntry{Name: e.Name, Mode: fileType(e), Ino: ino(n.shareID, e.ID)}
 	}
 	n.request("list", 0)
 	return gofs.NewListDirStream(out), 0

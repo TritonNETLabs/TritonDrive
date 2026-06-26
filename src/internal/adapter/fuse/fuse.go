@@ -16,8 +16,11 @@
 //
 // Everything appears owned by root with every permission bit set: the
 // grants decide, and Samba's own permission checks must not get in their
-// way. There are no links, owners, extended attributes or locks; Samba
-// keeps its own locks.
+// way. Symbolic links and user.* extended attributes are stored (ADR-0024):
+// Samba keeps DOS attributes, Windows streams and Mac metadata in the
+// attributes, and follows links itself, never out of a share (wide links
+// = no). There are no owners, hard links or locks; Samba keeps its own
+// locks.
 package fuse
 
 import (
@@ -106,12 +109,11 @@ func New(dir string, cfg Config) (*Mount, error) {
 	c := &config{Config: cfg, open: map[*handle]struct{}{}}
 	srv, err := gofs.Mount(dir, &root{c: c}, &gofs.Options{
 		MountOptions: fuse.MountOptions{
-			AllowOther:    true,
-			DirectMount:   true, // as root, without fusermount
-			FsName:        "tritondrive",
-			Name:          "tritondrive",
-			MaxWrite:      1 << 20,
-			DisableXAttrs: true,
+			AllowOther:  true,
+			DirectMount: true, // as root, without fusermount
+			FsName:      "tritondrive",
+			Name:        "tritondrive",
+			MaxWrite:    1 << 20,
 		},
 		EntryTimeout: &cfg.CacheFor,
 		AttrTimeout:  &cfg.CacheFor,
@@ -257,6 +259,17 @@ func isRoot(ctx context.Context) bool {
 	return ok && ca.Uid == 0
 }
 
+// fileType is an entry's type bits, for new inodes and listings.
+func fileType(e vfs.Entry) uint32 {
+	switch {
+	case e.IsDir:
+		return syscall.S_IFDIR
+	case e.IsLink():
+		return syscall.S_IFLNK
+	}
+	return syscall.S_IFREG
+}
+
 // ino numbers an inode of a share: two shares of one folder must not
 // share inode numbers, or the kernel would think them one directory.
 func ino(share, inode int64) uint64 { return uint64(share)<<40 | uint64(inode)&(1<<40-1) }
@@ -269,8 +282,11 @@ func attr(share int64, e vfs.Entry, out *fuse.Attr) {
 	out.Blksize = 1 << 20
 	out.Nlink = 1
 	out.Mode = syscall.S_IFREG | 0o666
-	if e.IsDir {
+	switch {
+	case e.IsDir:
 		out.Mode, out.Size, out.Blocks = syscall.S_IFDIR|0o777, 0, 0
+	case e.IsLink():
+		out.Mode, out.Blocks = syscall.S_IFLNK|0o777, 0
 	}
 	t := e.ModTime
 	out.SetTimes(&t, &t, &t)
@@ -299,6 +315,14 @@ func errno(err error) syscall.Errno {
 		return syscall.EINVAL
 	case errors.Is(err, fs.ErrClosed):
 		return syscall.EBADF
+	case errors.Is(err, vfs.ErrSymlink), errors.Is(err, vfs.ErrLoop):
+		return syscall.ELOOP
+	case errors.Is(err, vfs.ErrNoAttr):
+		return syscall.ENODATA
+	case errors.Is(err, vfs.ErrAttrSpace):
+		return syscall.ENOSPC
+	case errors.Is(err, vfs.ErrAttrNotSupported):
+		return syscall.EOPNOTSUPP
 	}
 	return syscall.EIO
 }

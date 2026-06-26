@@ -1349,6 +1349,12 @@ th button.sort:hover {
 .file-name.dir svg {
   color: var(--accent);
 }
+/* A symbolic link's target, under its name (ADR-0024). */
+.link-target {
+  display: block;
+  padding-left: 28px;
+  font-size: 12px;
+}
 .dropzone {
   position: relative;
 }

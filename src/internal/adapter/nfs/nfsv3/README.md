@@ -37,6 +37,10 @@ Changes from upstream:
   upstream sent NFS3ERR_IO or NFS3ERR_ACCES; write errors may carry their
   NFS status. Errnos are matched before `os.ErrExist`, which ENOTEMPTY
   also matches.
+- **Links.** FSINFO asks the filesystem which kinds of link it keeps
+  (`SupportsLinks() (hard, symbolic bool)`): every `billy.Filesystem` has
+  the symlink methods, so upstream always advertised both. A failed SYMLINK
+  keeps its error's meaning, like CREATE and MKDIR.
 - **A refused MOUNT** no longer asks for a root handle of the filesystem
   it does not have, and a panic in a request handler fails that request,
   not the server. Failed requests are logged at debug level.

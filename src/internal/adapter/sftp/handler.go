@@ -25,6 +25,11 @@ type handler struct {
 	obs  adapter.Observer // nil when nobody is watching
 }
 
+var (
+	_ sftp.LstatFileLister    = (*handler)(nil)
+	_ sftp.ReadlinkFileLister = (*handler)(nil)
+)
+
 // report tells the observer about an operation on a share.
 func (h *handler) report(t target, op string, err error) {
 	if h.obs == nil || t.top || t.g.Share == "" {
@@ -89,9 +94,15 @@ type target struct {
 	inner string
 }
 
-func (t target) path() string     { return t.g.Path(t.inner) }
 func (t target) shareRoot() bool  { return !t.top && t.g.IsRoot(t.inner) }
 func (t target) vol() *vfs.Volume { return t.g.Volume }
+
+// at returns where t is in its volume. Symbolic links are followed as a
+// POSIX system would -- the last element only if follow, as lstat, unlink
+// and rename do not -- but never out of the share (ADR-0024).
+func (h *handler) at(t target, follow bool) (string, error) {
+	return t.vol().Resolve(h.ctx, t.g.Root, t.inner, follow)
+}
 
 func (h *handler) resolve(p string) (target, error) {
 	c := path.Clean("/" + p)
@@ -167,7 +178,11 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if t.top {
 		return nil, &fs.PathError{Op: "open", Path: "/", Err: vfs.ErrIsDir}
 	}
-	f, err := t.vol().OpenFile(h.ctx, t.path(), os.O_RDONLY, 0)
+	var f *vfs.File
+	p, err := h.at(t, true)
+	if err == nil {
+		f, err = t.vol().OpenFile(h.ctx, p, os.O_RDONLY, 0)
+	}
 	h.report(t, "read", err)
 	if err != nil {
 		return nil, status(err)
@@ -196,7 +211,11 @@ func (h *handler) open(r *sftp.Request, access int) (sftp.WriterAtReaderAt, erro
 		return nil, err
 	}
 	pf := r.Pflags()
-	f, err := t.vol().OpenFile(h.ctx, t.path(), access|openFlags(pf), 0o644)
+	var f *vfs.File
+	p, err := h.at(t, true)
+	if err == nil {
+		f, err = t.vol().OpenFile(h.ctx, p, access|openFlags(pf), 0o644)
+	}
 	h.report(t, "write", err)
 	if err != nil {
 		return nil, status(err)
@@ -229,11 +248,13 @@ func (h *handler) Filecmd(r *sftp.Request) error {
 // filecmd does Filecmd's work, setting *seen to the share target once
 // resolved, for the report.
 func (h *handler) filecmd(r *sftp.Request, seen *target) error {
-	if r.Method == "Rename" {
+	switch r.Method {
+	case "Rename":
 		return h.rename(r, false, seen)
-	}
-	if r.Method == "Link" || r.Method == "Symlink" {
-		return sftp.ErrSSHFxOpUnsupported
+	case "Symlink":
+		return h.symlink(r, seen)
+	case "Link":
+		return sftp.ErrSSHFxOpUnsupported // no hard links
 	}
 	resolve := h.resolve
 	if r.Method == "Mkdir" {
@@ -244,7 +265,14 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 		return status(err)
 	}
 	*seen = t
-	vol, p := t.vol(), t.path()
+	if t.top {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	vol := t.vol()
+	p, err := h.at(t, r.Method == "Setstat")
+	if err != nil {
+		return status(err)
+	}
 	switch r.Method {
 	case "Setstat":
 		if err := changeable(t, false); err != nil {
@@ -291,6 +319,24 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 	return sftp.ErrSSHFxOpUnsupported
 }
 
+// symlink makes a symbolic link at r.Target to r.Filepath, stored as the
+// client sent it: pkg/sftp puts the link's path in Target.
+func (h *handler) symlink(r *sftp.Request, seen *target) error {
+	t, err := h.resolveNew(r.Target)
+	if err != nil {
+		return status(err)
+	}
+	*seen = t
+	if err := changeable(t, true); err != nil {
+		return err
+	}
+	p, err := h.at(t, false)
+	if err != nil {
+		return status(err)
+	}
+	return status(t.vol().Symlink(h.ctx, r.Filepath, p))
+}
+
 // PosixRename implements sftp.PosixRenameFileCmder: rename, replacing the
 // target.
 func (h *handler) PosixRename(r *sftp.Request) error {
@@ -301,7 +347,8 @@ func (h *handler) PosixRename(r *sftp.Request) error {
 }
 
 // rename moves a file or folder within one share. Plain SFTP rename refuses
-// to replace an existing target; the posix-rename extension replaces it.
+// to replace an existing target; the posix-rename extension replaces it. A
+// link is moved itself, not what it leads to.
 func (h *handler) rename(r *sftp.Request, replace bool, seen *target) error {
 	src, err := h.resolve(r.Filepath)
 	if err != nil {
@@ -321,34 +368,60 @@ func (h *handler) rename(r *sftp.Request, replace bool, seen *target) error {
 	if src.g.Share != dst.g.Share {
 		return sftp.ErrSSHFxOpUnsupported
 	}
+	from, err := h.at(src, false)
+	if err != nil {
+		return status(err)
+	}
+	to, err := h.at(dst, false)
+	if err != nil {
+		return status(err)
+	}
 	if !replace {
-		if _, err := src.vol().Stat(h.ctx, dst.path()); err == nil {
+		if _, err := src.vol().Stat(h.ctx, to); err == nil {
 			return &fs.PathError{Op: "rename", Path: r.Target, Err: fs.ErrExist}
 		}
 	}
-	return status(src.vol().Rename(h.ctx, src.path(), dst.path()))
+	return status(src.vol().Rename(h.ctx, from, to))
 }
 
 // Filelist implements sftp.FileLister.
 func (h *handler) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
 	var t target
-	l, err := h.filelist(r, &t)
+	l, err := h.filelist(r, &t, true)
 	h.report(t, strings.ToLower(r.Method), err)
 	return l, err
 }
 
-func (h *handler) filelist(r *sftp.Request, seen *target) (sftp.ListerAt, error) {
+// Lstat implements sftp.LstatFileLister: a link describes itself.
+func (h *handler) Lstat(r *sftp.Request) (sftp.ListerAt, error) {
+	var t target
+	l, err := h.filelist(r, &t, false)
+	h.report(t, "lstat", err)
+	return l, err
+}
+
+func (h *handler) filelist(r *sftp.Request, seen *target, follow bool) (sftp.ListerAt, error) {
 	t, err := h.resolve(r.Filepath)
 	if err != nil {
 		return nil, status(err)
 	}
 	*seen = t
+	if t.top {
+		switch r.Method {
+		case "List":
+			return h.shares()
+		case "Stat", "Lstat":
+			return listerat{topInfo()}, nil
+		}
+		return nil, sftp.ErrSSHFxOpUnsupported
+	}
+	p, err := h.at(t, follow)
+	if err != nil {
+		return nil, status(err)
+	}
 	switch r.Method {
 	case "List":
-		if t.top {
-			return h.shares()
-		}
-		entries, err := t.vol().List(h.ctx, t.path())
+		entries, err := t.vol().List(h.ctx, p)
 		if err != nil {
 			return nil, status(err)
 		}
@@ -357,11 +430,8 @@ func (h *handler) filelist(r *sftp.Request, seen *target) (sftp.ListerAt, error)
 			out[i] = e.FileInfo()
 		}
 		return out, nil
-	case "Stat":
-		if t.top {
-			return listerat{topInfo()}, nil
-		}
-		e, err := t.vol().Stat(h.ctx, t.path())
+	case "Stat", "Lstat":
+		e, err := t.vol().Stat(h.ctx, p)
 		if err != nil {
 			return nil, status(err)
 		}
@@ -371,6 +441,24 @@ func (h *handler) filelist(r *sftp.Request, seen *target) (sftp.ListerAt, error)
 		return listerat{e.FileInfo()}, nil
 	}
 	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+// Readlink implements sftp.ReadlinkFileLister.
+func (h *handler) Readlink(p string) (string, error) {
+	t, err := h.resolve(p)
+	if err != nil {
+		return "", status(err)
+	}
+	if t.top {
+		return "", &fs.PathError{Op: "readlink", Path: p, Err: fs.ErrInvalid}
+	}
+	q, err := h.at(t, false)
+	var link string
+	if err == nil {
+		link, err = t.vol().Readlink(h.ctx, q)
+	}
+	h.report(t, "readlink", err)
+	return link, status(err)
 }
 
 func topInfo() fs.FileInfo {

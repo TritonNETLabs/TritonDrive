@@ -2,7 +2,8 @@
 
 **Status:** Accepted — 2026-11-27. Amends ADR-0011: NFS is served by the
 daemon itself, not through the FUSE mount; SMB comes through Samba over a
-FUSE mount, as ADR-0011 planned.
+FUSE mount, as ADR-0011 planned. Amended by ADR-0024: links and
+extended attributes are kept.
 
 ## Context
 

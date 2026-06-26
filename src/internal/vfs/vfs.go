@@ -63,6 +63,23 @@ var (
 	// ErrLocked means a snapshot, or a volume that has one, is locked
 	// against deletion.
 	ErrLocked = errors.New("snapshot is locked")
+	// ErrSymlink means a file was expected and a symbolic link found. Path
+	// operations never follow links by themselves; Volume.Resolve does.
+	ErrSymlink = errors.New("is a symbolic link")
+	// ErrLoop means resolving a path met more than MaxLinks links.
+	ErrLoop = errors.New("too many levels of symbolic links")
+	// ErrLinkOutside means a symbolic link is absolute, or leads above the
+	// folder it was resolved in, so it is not followed. It matches
+	// fs.ErrNotExist: to whoever follows it, it leads nowhere.
+	ErrLinkOutside = fmt.Errorf("symbolic link leads outside: %w", fs.ErrNotExist)
+	// ErrNoAttr means an entry has no extended attribute of that name.
+	ErrNoAttr = errors.New("no such extended attribute")
+	// ErrAttrSpace means an entry's extended attributes would take more
+	// than XattrSpace.
+	ErrAttrSpace = errors.New("no room for the extended attribute")
+	// ErrAttrNotSupported means an extended attribute outside the user.
+	// namespace: only those are stored.
+	ErrAttrNotSupported = errors.New("extended attribute namespace not supported")
 )
 
 // Options configures a filesystem.
@@ -190,6 +207,8 @@ func mapErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, ErrLinkOutside):
+		return ErrLinkOutside
 	case errors.Is(err, fs.ErrNotExist):
 		return fs.ErrNotExist
 	case errors.Is(err, fs.ErrExist):
@@ -204,6 +223,10 @@ func mapErr(err error) error {
 		return fmt.Errorf("%w: %v", ErrNoSpace, err)
 	case errors.Is(err, meta.ErrLocked):
 		return fmt.Errorf("%w: %v", ErrLocked, err)
+	case errors.Is(err, meta.ErrNoAttr):
+		return ErrNoAttr
+	case errors.Is(err, meta.ErrAttrSpace):
+		return ErrAttrSpace
 	}
 	return err
 }

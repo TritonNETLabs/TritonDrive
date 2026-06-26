@@ -12,10 +12,13 @@ import {
   FileImage,
   FileSpreadsheet,
   FileText,
+  FileSymlink,
   FileVideo,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderSymlink,
+  Link2Off,
   type LucideIcon,
   Pencil,
   RotateCcw,
@@ -39,6 +42,14 @@ const kinds: [RegExp, LucideIcon][] = [
 
 export function fileIcon(name: string): LucideIcon {
   return kinds.find(([re]) => re.test(name))?.[1] ?? FileGeneric;
+}
+
+/** opensAsFolder: a folder, or a link to one, which lists through it. */
+const opensAsFolder = (e: Entry) => e.dir || !!e.link_dir;
+
+function entryIcon(e: Entry): LucideIcon {
+  if (e.link !== undefined) return e.link_broken ? Link2Off : e.link_dir ? FolderSymlink : FileSymlink;
+  return e.dir ? Folder : fileIcon(e.name);
 }
 
 type SortKey = "name" | "size" | "modified";
@@ -69,7 +80,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
     const items = [...(list.data ?? [])];
     const dir = sort.desc ? -1 : 1;
     items.sort((a, b) => {
-      if (a.dir !== b.dir) return a.dir ? -1 : 1; // folders first
+      if (opensAsFolder(a) !== opensAsFolder(b)) return opensAsFolder(a) ? -1 : 1; // folders first
       const c =
         sort.key === "size" ? a.size - b.size : sort.key === "modified" ? a.modified.localeCompare(b.modified) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
       return c * dir;
@@ -247,11 +258,17 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                 </thead>
                 <tbody>
                   {entries.map((e) => {
-                    const Icon = e.dir ? Folder : fileIcon(e.name);
+                    const Icon = entryIcon(e);
+                    const isLink = e.link !== undefined;
                     return (
                       <tr key={e.name}>
                         <td style={{ maxWidth: 0, width: "60%" }}>
-                          {e.dir ? (
+                          {e.link_broken ? (
+                            <span className="file-name" title={`Link to ${e.link}, which leads nowhere in this volume`}>
+                              <Icon size={18} aria-hidden />
+                              <span className="truncate">{e.name}</span>
+                            </span>
+                          ) : opensAsFolder(e) ? (
                             <a className="file-name dir" href={href(volume, joinPath(path, e.name), snapshot)}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
@@ -262,8 +279,13 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                               <span className="truncate">{e.name}</span>
                             </a>
                           )}
+                          {isLink && (
+                            <span className="link-target muted truncate" title={e.link}>
+                              → {e.link}
+                            </span>
+                          )}
                         </td>
-                        <td className="muted nowrap hide-sm">{e.dir ? "—" : formatBytes(e.size)}</td>
+                        <td className="muted nowrap hide-sm">{e.dir || isLink ? "—" : formatBytes(e.size)}</td>
                         <td className="muted nowrap hide-sm" title={formatTime(e.modified)}>
                           {formatAgo(e.modified)}
                         </td>
@@ -273,11 +295,11 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                             items={
                               snapshot
                                 ? [
-                                    !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                    !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
                                     !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
                                   ]
                                 : [
-                                    !e.dir && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                    !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
                                     { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
                                     { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
                                   ]
@@ -353,7 +375,11 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
             list.reload();
           }}
         >
-          {deleting.dir ? "The folder and everything in it will be deleted." : "The file will be deleted."}
+          {deleting.link !== undefined
+            ? "The link will be deleted; what it leads to stays."
+            : deleting.dir
+              ? "The folder and everything in it will be deleted."
+              : "The file will be deleted."}
         </Confirm>
       )}
       {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}

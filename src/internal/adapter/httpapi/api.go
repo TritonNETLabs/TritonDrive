@@ -195,7 +195,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "locked"
 	case errors.Is(err, server.ErrReauth):
 		return http.StatusForbidden, "reauth"
-	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir):
+	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir),
+		errors.Is(err, vfs.ErrSymlink), errors.Is(err, vfs.ErrLoop):
 		return http.StatusBadRequest, "invalid"
 	case errors.Is(err, server.ErrDenied), errors.Is(err, fs.ErrPermission):
 		return http.StatusForbidden, "denied"
@@ -842,10 +843,32 @@ type entryJSON struct {
 	Dir      bool      `json:"dir"`
 	Mode     string    `json:"mode"`
 	Modified time.Time `json:"modified"`
+	// Link is a symbolic link's target (ADR-0024). LinkDir says it leads
+	// to a folder, which lists through the link; LinkBroken that it leads
+	// nowhere in the volume.
+	Link       string `json:"link,omitempty"`
+	LinkDir    bool   `json:"link_dir,omitempty"`
+	LinkBroken bool   `json:"link_broken,omitempty"`
 }
 
 func entryOut(e vfs.Entry) entryJSON {
-	return entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime}
+	return entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime, Link: e.Target}
+}
+
+// at resolves p in v, following symbolic links inside the volume -- the
+// last element only if follow -- as a file browser should (ADR-0024).
+func at(r *http.Request, v *vfs.Volume, p string, follow bool) (string, error) {
+	return v.Resolve(r.Context(), "/", p, follow)
+}
+
+// atNew resolves where something is to be made. Missing folders, which
+// MkdirAll makes, cannot be resolved: such a path is used as it is, and the
+// plain path operations never follow links in it.
+func atNew(r *http.Request, v *vfs.Volume, p string) string {
+	if q, err := at(r, v, p, false); err == nil {
+		return q
+	}
+	return p
 }
 
 // volume opens the request's volume -- or, with ?snapshot=id, that
@@ -897,10 +920,25 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	entries, err := v.List(r.Context(), r.URL.Query().Get("path"))
+	dir, err := at(r, v, r.URL.Query().Get("path"), true)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	entries, err := v.List(r.Context(), dir)
 	out := []entryJSON{}
 	for _, e := range entries {
-		out = append(out, entryOut(e))
+		j := entryOut(e)
+		if e.IsLink() {
+			to, err := at(r, v, path.Join(dir, e.Name), true)
+			if err == nil {
+				var te vfs.Entry
+				te, err = v.Stat(r.Context(), to)
+				j.LinkDir = err == nil && te.IsDir
+			}
+			j.LinkBroken = err != nil
+		}
+		out = append(out, j)
 	}
 	a.respond(w, r, http.StatusOK, out, err)
 }
@@ -915,7 +953,11 @@ func (a *API) remove(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "invalid", "name a file or folder to delete")
 		return
 	}
-	if _, err := v.Stat(r.Context(), p); err != nil {
+	p, err := at(r, v, p, false) // a link goes, not what it leads to
+	if err == nil {
+		_, err = v.Stat(r.Context(), p)
+	}
+	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
@@ -927,14 +969,19 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	f, err := v.Open(r.Context(), r.URL.Query().Get("path"))
+	asked := r.URL.Query().Get("path")
+	p, err := at(r, v, asked, true)
+	var f *vfs.File
+	if err == nil {
+		f, err = v.Open(r.Context(), p)
+	}
 	if err != nil {
 		a.fail(w, r, err)
 		return
 	}
 	defer f.Close()
 	fi, _ := f.Stat()
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(fi.Name()))
+	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(path.Base(path.Clean("/"+asked))))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "", fi.ModTime(), f)
@@ -945,7 +992,7 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	p := r.URL.Query().Get("path")
+	p := atNew(r, v, r.URL.Query().Get("path"))
 	f, err := v.OpenFile(r.Context(), p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		a.fail(w, r, err)
@@ -970,7 +1017,7 @@ func (a *API) mkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	v, ok := a.volume(w, r)
 	if ok && decode(w, r, &body) {
-		a.respond(w, r, 0, nil, v.MkdirAll(r.Context(), body.Path, 0o755))
+		a.respond(w, r, 0, nil, v.MkdirAll(r.Context(), atNew(r, v, body.Path), 0o755))
 	}
 }
 
@@ -981,11 +1028,17 @@ func (a *API) move(w http.ResponseWriter, r *http.Request) {
 	}
 	v, ok := a.volume(w, r)
 	if ok && decode(w, r, &body) {
-		if _, err := v.Stat(r.Context(), body.To); err == nil {
+		from, err := at(r, v, body.From, false) // a link moves, not what it leads to
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		to := atNew(r, v, body.To)
+		if _, err := v.Stat(r.Context(), to); err == nil {
 			fail(w, http.StatusConflict, "conflict", "something named "+strconv.Quote(path.Base(body.To))+" already exists")
 			return
 		}
-		a.respond(w, r, 0, nil, v.Rename(r.Context(), body.From, body.To))
+		a.respond(w, r, 0, nil, v.Rename(r.Context(), from, to))
 	}
 }
 

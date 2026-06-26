@@ -2,7 +2,8 @@
 // meta) must pass: the semantics of volumes, the directory tree, content
 // updates, block references, pins and released blocks, behaviour under
 // concurrent use, volume snapshots (views, history, deletion, locks and
-// restores), and a portable copy that opens with the SQLite driver.
+// restores), symbolic links and extended attributes, and a portable copy
+// that opens with the SQLite driver.
 //
 // A driver's test calls Run with a function that opens a fresh, empty store.
 package metatest
@@ -33,26 +34,30 @@ var ctx = context.Background()
 func Run(t *testing.T, open Opener) {
 	s := &suite{open: open}
 	for name, fn := range map[string]func(*testing.T){
-		"Volumes":                  s.volumes,
-		"Inodes":                   s.inodes,
-		"InodeIDsAreNeverReused":   s.idsNeverReused,
-		"ContentAndQuota":          s.contentAndQuota,
-		"BlockReferences":          s.blockReferences,
-		"PinsAndDiscard":           s.pinsAndDiscard,
-		"Delete":                   s.delete,
-		"DeleteUndecodableContent": s.deleteUndecodable,
-		"Rename":                   s.rename,
-		"DropVolume":               s.dropVolume,
-		"Snapshot":                 s.snapshot,
-		"ClosedStore":              s.closed,
-		"ConcurrentTreeChanges":    s.concurrentTree,
-		"ConcurrentContentUpdates": s.concurrentContent,
-		"VolumeSnapshotViews":      s.snapshotViews,
-		"VolumeSnapshotDeletion":   s.snapshotDeletion,
-		"VolumeSnapshotLocks":      s.snapshotLocks,
-		"VolumeSnapshotRestore":    s.snapshotRestore,
-		"DropVolumeWithSnapshots":  s.dropWithSnapshots,
-		"SnapshotsWhileWriting":    s.snapshotsWhileWriting,
+		"Volumes":                       s.volumes,
+		"Inodes":                        s.inodes,
+		"InodeIDsAreNeverReused":        s.idsNeverReused,
+		"ContentAndQuota":               s.contentAndQuota,
+		"BlockReferences":               s.blockReferences,
+		"PinsAndDiscard":                s.pinsAndDiscard,
+		"Delete":                        s.delete,
+		"DeleteUndecodableContent":      s.deleteUndecodable,
+		"Rename":                        s.rename,
+		"DropVolume":                    s.dropVolume,
+		"Snapshot":                      s.snapshot,
+		"ClosedStore":                   s.closed,
+		"ConcurrentTreeChanges":         s.concurrentTree,
+		"ConcurrentContentUpdates":      s.concurrentContent,
+		"VolumeSnapshotViews":           s.snapshotViews,
+		"VolumeSnapshotDeletion":        s.snapshotDeletion,
+		"VolumeSnapshotLocks":           s.snapshotLocks,
+		"VolumeSnapshotRestore":         s.snapshotRestore,
+		"DropVolumeWithSnapshots":       s.dropWithSnapshots,
+		"SnapshotsWhileWriting":         s.snapshotsWhileWriting,
+		"SymbolicLinks":                 s.symlinks,
+		"ExtendedAttributes":            s.extendedAttributes,
+		"LinksAndAttributesInSnapshots": s.linksAndAttributesInSnapshots,
+		"ConcurrentXattrs":              s.concurrentXattrs,
 	} {
 		t.Run(name, fn)
 	}
@@ -603,6 +608,9 @@ func (x *suite) closed(t *testing.T) {
 	_, checks["Released"] = s.Released(ctx, time.Now(), 1)
 	checks["SetQuota"] = s.SetQuota(ctx, v.ID, 1)
 	checks["SetAttr"] = s.SetAttr(ctx, v.Root, 0, time.Now())
+	_, checks["Symlink"] = s.Symlink(ctx, v.ID, v.Root, "l", "t")
+	checks["SetXattr"] = s.SetXattr(ctx, v.Root, "user.a", nil, meta.XattrAny)
+	checks["RemoveXattr"] = s.RemoveXattr(ctx, v.Root, "user.a")
 	_, checks["Refs"] = s.Refs(ctx, bid(1))
 	_, checks["TakeSnapshot"] = s.TakeSnapshot(ctx, v.ID, "", false, time.Time{})
 	_, checks["ChildrenAt"] = s.ChildrenAt(ctx, meta.View{Volume: v.ID, Gen: 1}, v.Root)

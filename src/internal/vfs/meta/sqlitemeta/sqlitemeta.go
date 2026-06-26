@@ -123,6 +123,13 @@ var migrations = []string{
 	);
 	CREATE INDEX history_by_name   ON history (parent, name);
 	CREATE INDEX history_by_volume ON history (volume, died);`,
+
+	// 4: symbolic links and extended attributes (ADR-0024). Both live in
+	// the record, so the history keeps them as snapshots saw them.
+	`ALTER TABLE inodes  ADD COLUMN target TEXT NOT NULL DEFAULT '';
+	ALTER TABLE inodes  ADD COLUMN xattrs BLOB;
+	ALTER TABLE history ADD COLUMN target TEXT NOT NULL DEFAULT '';
+	ALTER TABLE history ADD COLUMN xattrs BLOB;`,
 }
 
 // Store is the SQLite namespace store.
@@ -298,15 +305,22 @@ func (s *Store) SetPolicy(ctx context.Context, id int64, p meta.Policy) error {
 // ---- Inodes --------------------------------------------------------------------
 
 const (
-	inodeCols = `id, volume, parent, name, kind, mode, size, mtime, ctime, content`
+	inodeCols = `id, volume, parent, name, kind, mode, size, mtime, ctime, content, target, xattrs`
 	histCols  = inodeCols + `, born, died`
 )
 
 func scanInode(row interface{ Scan(...any) error }, extra ...any) (meta.Inode, error) {
 	var n meta.Inode
 	var mt, ct int64
-	err := row.Scan(append([]any{&n.ID, &n.Volume, &n.Parent, &n.Name, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content}, extra...)...)
+	var xattrs []byte
+	err := row.Scan(append([]any{&n.ID, &n.Volume, &n.Parent, &n.Name, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content, &n.Target, &xattrs}, extra...)...)
+	if err != nil {
+		return n, err
+	}
 	n.MTime, n.CTime = fromTS(mt), fromTS(ct)
+	if n.Xattrs, err = decodeXattrs(xattrs); err != nil {
+		err = fmt.Errorf("meta: inode %d: %w", n.ID, err)
+	}
 	return n, err
 }
 
@@ -373,34 +387,47 @@ func checkDir(ctx context.Context, tx *sql.Tx, volume, id int64) error {
 
 // Create implements meta.Store.
 func (s *Store) Create(ctx context.Context, volume, parent int64, name string, kind meta.Kind, mode uint32) (meta.Inode, error) {
+	return s.create(ctx, meta.Inode{Volume: volume, Parent: parent, Name: name, Kind: kind, Mode: mode})
+}
+
+// Symlink implements meta.Store.
+func (s *Store) Symlink(ctx context.Context, volume, parent int64, name, target string) (meta.Inode, error) {
+	return s.create(ctx, meta.Inode{Volume: volume, Parent: parent, Name: name, Kind: meta.Symlink, Mode: 0o777,
+		Size: int64(len(target)), Target: target})
+}
+
+// create adds n under its parent, touching the parent's times.
+func (s *Store) create(ctx context.Context, n meta.Inode) (meta.Inode, error) {
 	now := s.now()
-	var n meta.Inode
 	err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		if err := checkDir(ctx, tx, volume, parent); err != nil {
+		if err := checkDir(ctx, tx, n.Volume, n.Parent); err != nil {
 			return err
 		}
-		if err := s.preserve(ctx, tx, parent); err != nil {
+		if err := s.preserve(ctx, tx, n.Parent); err != nil {
 			return err
 		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, born)
-			VALUES (?, ?, ?, ?, ?, 0, ?, ?, NULL, (SELECT gen FROM volumes WHERE id = ?))`,
-			volume, parent, name, kind, mode, ts(now), ts(now), volume)
+			`INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, target, born)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, (SELECT gen FROM volumes WHERE id = ?))`,
+			n.Volume, n.Parent, n.Name, n.Kind, n.Mode, n.Size, ts(now), ts(now), n.Target, n.Volume)
 		if isUnique(err) {
-			return fmt.Errorf("%w: %q", meta.ErrExist, name)
+			return fmt.Errorf("%w: %q", meta.ErrExist, n.Name)
 		}
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE inodes SET mtime = ?, ctime = ? WHERE id = ?`, ts(now), ts(now), parent); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE inodes SET mtime = ?, ctime = ? WHERE id = ?`, ts(now), ts(now), n.Parent); err != nil {
 			return err
 		}
-		id, _ := res.LastInsertId()
-		t := fromTS(ts(now))
-		n = meta.Inode{ID: id, Volume: volume, Parent: parent, Name: name, Kind: kind, Mode: mode, MTime: t, CTime: t}
+		n.ID, _ = res.LastInsertId()
+		n.MTime = fromTS(ts(now))
+		n.CTime = n.MTime
 		return nil
 	})
-	return n, err
+	if err != nil {
+		return meta.Inode{}, err
+	}
+	return n, nil
 }
 
 // SetAttr implements meta.Store.
@@ -746,8 +773,13 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		it := queue[0]
 		queue = queue[1:]
 		n := it.src
-		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, born) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			volume, it.parent, it.name, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, gen)
+		xattrs, err := encodeXattrs(n.Xattrs)
+		if err != nil {
+			return 0, err
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, parent, name, kind, mode, size, mtime, ctime, content, target, xattrs, born)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			volume, it.parent, it.name, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, n.Target, xattrs, gen)
 		if isUnique(err) {
 			return 0, fmt.Errorf("%w: %q", meta.ErrExist, it.name)
 		}
@@ -765,6 +797,8 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		}
 		if n.Kind == meta.File {
 			grew += n.Size
+		}
+		if n.Kind != meta.Dir {
 			continue
 		}
 		id, _ := res.LastInsertId()

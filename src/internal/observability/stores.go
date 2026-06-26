@@ -47,6 +47,12 @@ func (t *timedMeta) Apply(ctx context.Context, c meta.Change) error {
 	return t.Store.Apply(ctx, c)
 }
 
+// SetXattr is hot over SMB: Samba stores DOS attributes on every new file.
+func (t *timedMeta) SetXattr(ctx context.Context, id int64, name string, value []byte, how meta.XattrHow) error {
+	defer t.m.ObserveStore("namespace", "set_xattr", time.Now())
+	return t.Store.SetXattr(ctx, id, name, value, how)
+}
+
 func (t *timedMeta) Pin(ctx context.Context, id blockstore.BlockID, expires time.Time) error {
 	defer t.m.ObserveStore("namespace", "pin", time.Now())
 	return t.Store.Pin(ctx, id, expires)

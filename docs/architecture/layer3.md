@@ -9,7 +9,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | # | Requirement | NAS equivalent |
 | --- | --- | --- |
 | L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. | Volume / shared folder |
-| L3-R2 | **Directories and files** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
+| L3-R2 | **Directories, files and symbolic links** (L3-R12) with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
 | L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block. Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
@@ -19,13 +19,15 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
 | L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its path can be found from it (`Entry.ID`, `Volume.PathOf`). | Inode numbers |
 | L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions. They cost space only as what they saw changes. | Snapshots, Previous Versions |
+| L3-R12 | **Symbolic links** (ADR-0024): made and read over NFS and SFTP, stored as given and kept by snapshots, restores and pool imports. Followed where clients do not follow them themselves -- SMB, SFTP, WebDAV, the web application -- but never out of the share: not an absolute target, not one that climbs above the share's folder, and at most 40 in a row. Hard links are not kept. | Symbolic links |
+| L3-R13 | **Extended attributes** (ADR-0024): `user.*` attributes on files and folders, up to 64 KiB an entry, changed only with a writable grant and kept by snapshots, restores and pool imports; over SMB they hold Windows' file attributes and streams and Macs' metadata. | Extended attributes, alternate data streams |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
 
-Out of scope for now: symlinks and hard links, POSIX ACLs, ownership,
-extended attributes, byte-range locks across protocols, and snapshots over
-NFS, WebDAV and SFTP.
+Out of scope for now: hard links, POSIX ACLs, ownership, byte-range locks
+across protocols, extended attributes over NFS, SFTP and WebDAV, and
+snapshots over NFS, WebDAV and SFTP.
 
 ## Design
 
@@ -40,7 +42,7 @@ format every driver writes:
 | Table | Holds |
 | --- | --- |
 | `volumes` | name, profile, quota, used bytes, root inode, current generation, snapshot schedule |
-| `inodes` | volume, parent, name (unique per parent), kind, mode, size, times, for files the encoded Layer 2 `FileMeta`, and the generation the record was written in |
+| `inodes` | volume, parent, name (unique per parent), kind (directory, file or symbolic link), mode, size, times, for files the encoded Layer 2 `FileMeta`, a link's target, the extended attributes (one encoded column), and the generation the record was written in |
 | `snapshots` | volume, the generation it froze, label, automatic or not, time, lock |
 | `history` | earlier records snapshots still see, with the generations they lived in |
 | `blocks` | reference count per block id: one per live or history record naming it |
@@ -121,7 +123,9 @@ Versions. They are read-only and grant-checked on every request.
 Adapters ask an `adapter.Directory` (the control plane) on every request who
 the user is and which `Grant`s — share name, volume, folder, writable — they
 hold, so access changes apply to open sessions at once. `Grant.Path` maps a
-client path into the share's folder; `..` can never climb out.
+client path into the share's folder; `..` can never climb out. Adapters that
+follow links use `Volume.Resolve` with the share's folder as the root
+instead (ADR-0024).
 
 - **WebDAV** (`golang.org/x/net/webdav`) at `/dav/<share>/` with HTTP Basic
   authentication. Writes to read-only shares are refused before the library
@@ -130,8 +134,10 @@ client path into the share's folder; `..` can never climb out.
 - **SFTP** (`pkg/sftp` over `x/crypto/ssh`, password sign-in, Ed25519 host
   key created on first start). The top directory lists the user's shares;
   creating anything there is refused. Plain rename refuses to replace;
-  `posix-rename` replaces; append-mode handles write at the end; links are
-  unsupported. Shutdown drains sessions until its deadline.
+  `posix-rename` replaces; append-mode handles write at the end; symbolic
+  links are made, read, and followed except by `lstat`, removal and
+  rename; hard links are unsupported. Shutdown drains sessions until its
+  deadline.
 
 The server remembers a correct share password for five minutes (WebDAV
 clients send it on every request and bcrypt is deliberately slow) and
@@ -161,8 +167,29 @@ forgets it when the password changes.
   file, the user map and the accounts are rewritten at every change, and
   smbd reloads.
 
-Neither protocol has links, owners or extended attributes; locks hold within
-a protocol only.
+NFS clients make, read and follow symbolic links themselves. Samba follows
+them, inside a share only, and keeps DOS attributes, streams and Mac
+metadata in `user.*` extended attributes, which the mount serves
+(ADR-0024). Neither protocol has owners or hard links; locks hold within a
+protocol only.
+
+### Symbolic links and extended attributes (ADR-0024)
+
+A link is an inode of kind `Symlink` whose target is stored as given. Path
+operations never follow one: `Stat` describes the link, `Open` refuses it
+(`ErrSymlink`), and a link inside a path is not a directory, so nothing
+follows a link by accident. `Volume.Resolve(root, path, followLast)` follows
+them for SFTP, WebDAV and the web application: one name at a time, `..`
+after a link going up from where it led, `..` in the path stopping at the
+root, and a link that is absolute or climbs above the root not followed
+(`ErrLinkOutside`, which matches `fs.ErrNotExist`); more than 40 links fail
+with `ErrLoop`. NFS clients and the kernel under Samba resolve links
+themselves, a name at a time.
+
+Extended attributes live in the inode's record, so the history keeps them;
+`SetXattr` and `RemoveXattr` read, change and write them in one transaction.
+Only `user.*` names are stored, at most 64 KiB an entry (names, values and
+a byte each), none on links.
 
 ## Scenario-to-test matrix
 
@@ -214,3 +241,12 @@ a protocol only.
 | Cost of snapshots on writes | `vfs.BenchmarkOverwrite` |
 | Snapshots through the FUSE mount: hidden, read-only, the share's folder only, root resolves only, grants on every read, newer shares and deleted snapshots | `fuse.TestSnapshots` |
 | Previous Versions through Samba: listed for a file, readable by @GMT path, read-only | `smb.TestSMBPreviousVersions`, `TestRenderConf` |
+| Links and attributes in every driver: links stored and listed, no quota; attributes set, created, replaced, removed, bounded, moved and deleted with their entry; snapshots and restores keep both; concurrent changes lose nothing; an upgrade from schema 1; the column's encoding and damaged bytes | `metatest` SymbolicLinks, ExtendedAttributes, LinksAndAttributesInSnapshots, ConcurrentXattrs; `sqlitemeta.TestLinksAndAttributesInAnUpgradedNamespace`, `TestXattrEncoding` |
+| Links never followed by path operations; Readlink; bad targets; chmod and chtimes of a link; rename and removal of the link itself | `vfs.TestSymlinks` |
+| Resolving: relative, absolute and dangling links, `..` after a link, chains to 40 and loops, links out of the root, missing and non-directory elements, snapshot views | `vfs.TestResolve` |
+| Attributes: user.* only, name limits, room, links, snapshots read-only, restore | `vfs.TestExtendedAttributes` |
+| FUSE: links made, read and followed by the kernel, none out of the caller's shares; attributes with getfattr and setfattr, sizes asked first, grants, room, snapshots read-only; setxattr's create and replace flags; security.* never there | `fuse.TestSymlinks`, `TestExtendedAttributes`, `TestSetxattrFlags` |
+| Samba: links followed inside the share only; DOS attributes, a Windows stream, Finder info and a resource fork kept, the fork's `._` file hidden from SMB | `smb.TestSMBLinks`, `TestSMBAttributes` |
+| NFS: FSINFO says symbolic links and no hard ones; SYMLINK, READLINK, link attributes; read-only shares | `nfs.TestSymlinks` |
+| SFTP: symlink, readlink and lstat; stat, open, listing and creation through links; none out of the share; rename and removal of the link itself; read-only users | `sftp.TestSymlinks` |
+| WebDAV: links followed for GET, PROPFIND and PUT; those leading nowhere left out; DELETE and MOVE act on the link | `webdav.TestSymlinks` |

@@ -2,10 +2,12 @@ package webdav
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"path"
 	"strings"
 	"sync"
 
@@ -160,8 +162,18 @@ func outcomeOfStatus(code int) string {
 	return adapter.OutcomeError
 }
 
-// FileSystem is webdav.FileSystem over one share's folder.
+// FileSystem is webdav.FileSystem over one share's folder. WebDAV knows
+// nothing of symbolic links, so they are followed (ADR-0024): a link reads,
+// lists and is described as what it leads to, and one that leads nowhere
+// -- out of the share, or to nothing -- is left out of listings. Deleting
+// or moving a link acts on the link.
 type FileSystem struct{ Grant adapter.Grant }
+
+// at returns where name is in the share's volume, following links inside
+// the share; the last element's only if follow.
+func (s FileSystem) at(ctx context.Context, name string, follow bool) (string, error) {
+	return s.Grant.Volume.Resolve(ctx, s.Grant.Root, name, follow)
+}
 
 const writeFlags = os.O_WRONLY | os.O_RDWR | os.O_CREATE | os.O_TRUNC | os.O_APPEND
 
@@ -185,7 +197,11 @@ func (s FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) er
 	if err := s.writable("mkdir", name); err != nil {
 		return err
 	}
-	return s.Grant.Volume.Mkdir(ctx, s.Grant.Path(name), perm)
+	p, err := s.at(ctx, name, false)
+	if err != nil {
+		return err
+	}
+	return s.Grant.Volume.Mkdir(ctx, p, perm)
 }
 
 // OpenFile implements webdav.FileSystem.
@@ -195,13 +211,17 @@ func (s FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os
 			return nil, err
 		}
 	}
-	p := s.Grant.Path(name)
+	p, err := s.at(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
 	e, err := s.Grant.Volume.Stat(ctx, p)
 	if err == nil && e.IsDir {
 		if flag&writeFlags != 0 {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: vfs.ErrIsDir}
 		}
-		return &dir{ctx: context.WithoutCancel(ctx), vol: s.Grant.Volume, path: p, info: e.FileInfo()}, nil
+		e.Name = path.Base(path.Clean("/" + name))
+		return &dir{ctx: context.WithoutCancel(ctx), fs: s, name: path.Clean("/" + name), path: p, info: e.FileInfo()}, nil
 	}
 	f, err := s.Grant.Volume.OpenFile(ctx, p, flag, perm)
 	if err != nil {
@@ -218,7 +238,11 @@ func (s FileSystem) RemoveAll(ctx context.Context, name string) error {
 	if err := s.root("remove", name); err != nil {
 		return err
 	}
-	return s.Grant.Volume.RemoveAll(ctx, s.Grant.Path(name))
+	p, err := s.at(ctx, name, false)
+	if err != nil {
+		return err
+	}
+	return s.Grant.Volume.RemoveAll(ctx, p)
 }
 
 // Rename implements webdav.FileSystem.
@@ -232,14 +256,30 @@ func (s FileSystem) Rename(ctx context.Context, oldName, newName string) error {
 	if err := s.root("rename", newName); err != nil {
 		return err
 	}
-	return s.Grant.Volume.Rename(ctx, s.Grant.Path(oldName), s.Grant.Path(newName))
+	from, err := s.at(ctx, oldName, false)
+	if err != nil {
+		return err
+	}
+	to, err := s.at(ctx, newName, false)
+	if err != nil {
+		return err
+	}
+	return s.Grant.Volume.Rename(ctx, from, to)
 }
 
-// Stat implements webdav.FileSystem.
+// Stat implements webdav.FileSystem: a link is described as what it leads
+// to, under its own name.
 func (s FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
-	e, err := s.Grant.Volume.Stat(ctx, s.Grant.Path(name))
+	p, err := s.at(ctx, name, true)
 	if err != nil {
 		return nil, err
+	}
+	e, err := s.Grant.Volume.Stat(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if !s.Grant.IsRoot(name) {
+		e.Name = path.Base(path.Clean("/" + name))
 	}
 	return e.FileInfo(), nil
 }
@@ -254,8 +294,9 @@ func (f file) Readdir(int) ([]fs.FileInfo, error) {
 // dir is an open directory: readable as a listing, not as bytes.
 type dir struct {
 	ctx     context.Context
-	vol     *vfs.Volume
-	path    string
+	fs      FileSystem
+	name    string // in the share
+	path    string // in the volume
 	info    fs.FileInfo
 	entries []fs.FileInfo
 	loaded  bool
@@ -272,11 +313,22 @@ func (d *dir) notFile(op string) error        { return &fs.PathError{Op: op, Pat
 // Readdir returns up to count entries, or all remaining ones if count <= 0.
 func (d *dir) Readdir(count int) ([]fs.FileInfo, error) {
 	if !d.loaded {
-		list, err := d.vol.List(d.ctx, d.path)
+		list, err := d.fs.Grant.Volume.List(d.ctx, d.path)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range list {
+			if e.IsLink() {
+				fi, err := d.fs.Stat(d.ctx, path.Join(d.name, e.Name))
+				if err != nil {
+					if errors.Is(err, fs.ErrNotExist) || errors.Is(err, vfs.ErrLoop) || errors.Is(err, vfs.ErrNotDir) {
+						continue // leads nowhere
+					}
+					return nil, err
+				}
+				d.entries = append(d.entries, fi)
+				continue
+			}
 			d.entries = append(d.entries, e.FileInfo())
 		}
 		d.loaded = true

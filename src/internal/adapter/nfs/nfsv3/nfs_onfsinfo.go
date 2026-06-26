@@ -66,9 +66,15 @@ func onFSInfo(ctx context.Context, w *response, userHandle Handler) error {
 	}
 
 	// TritonDrive: every billy.Filesystem has the Symlink methods, so ask
-	// the filesystem instead.
-	if l, ok := fs.(interface{ SupportsLinks() bool }); !ok || l.SupportsLinks() {
+	// the filesystem which kinds of link it keeps.
+	hard, symbolic := true, true
+	if l, ok := fs.(interface{ SupportsLinks() (hard, symbolic bool) }); ok {
+		hard, symbolic = l.SupportsLinks()
+	}
+	if hard {
 		res.Properties |= FSInfoPropertyLink
+	}
+	if symbolic {
 		res.Properties |= FSInfoPropertySymlink
 	}
 	// TODO: if the nfs share spans multiple virtual mounts, may need

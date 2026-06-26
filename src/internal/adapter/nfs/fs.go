@@ -77,8 +77,9 @@ func (s *shareFS) SameFS(other billy.Filesystem) bool {
 	return ok && o.g.ID == s.g.ID
 }
 
-// SupportsLinks tells FSINFO there are no hard or symbolic links.
-func (s *shareFS) SupportsLinks() bool { return false }
+// SupportsLinks tells FSINFO there are symbolic links but no hard ones
+// (ADR-0024).
+func (s *shareFS) SupportsLinks() (hard, symbolic bool) { return false, true }
 
 // Capabilities implements billy.Capable.
 func (s *shareFS) Capabilities() billy.Capability {
@@ -122,7 +123,8 @@ func (s *shareFS) Stat(name string) (os.FileInfo, error) {
 	return s.info(e, path.Base(path.Clean("/"+name))), nil
 }
 
-// Lstat implements billy.Symlink; there are no links.
+// Lstat implements billy.Symlink. NFS clients follow links themselves, so
+// Stat never follows them either.
 func (s *shareFS) Lstat(name string) (os.FileInfo, error) { return s.Stat(name) }
 
 // Rename implements billy.Basic. A file it replaces loses its writes not
@@ -175,14 +177,19 @@ func (s *shareFS) MkdirAll(name string, perm os.FileMode) error {
 	return fsErr(s.g.Volume.MkdirAll(s.ctx, s.g.Path(name), perm))
 }
 
-// Symlink implements billy.Symlink; there are no links.
-func (s *shareFS) Symlink(string, string) error {
-	return &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusNotSupp, WrappedErr: errors.ErrUnsupported}
+// Symlink implements billy.Symlink: the target is stored as the client
+// sent it, for clients to follow (ADR-0024).
+func (s *shareFS) Symlink(target, link string) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	return fsErr(s.g.Volume.Symlink(s.ctx, target, s.g.Path(link)))
 }
 
-// Readlink implements billy.Symlink; there are no links.
-func (s *shareFS) Readlink(string) (string, error) {
-	return "", &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusInval, WrappedErr: errors.ErrUnsupported}
+// Readlink implements billy.Symlink.
+func (s *shareFS) Readlink(link string) (string, error) {
+	t, err := s.g.Volume.Readlink(s.ctx, s.g.Path(link))
+	return t, fsErr(err)
 }
 
 // Chroot implements billy.Chroot; NFS never asks for it.

@@ -17,15 +17,23 @@ import (
 
 // Entry describes one directory entry.
 type Entry struct {
-	Name    string
-	Size    int64
-	Mode    fs.FileMode // permission bits, plus fs.ModeDir for directories
+	Name string
+	// Size is a file's length, or a symbolic link's target's.
+	Size int64
+	// Mode is the permission bits, plus fs.ModeDir for directories and
+	// fs.ModeSymlink for symbolic links.
+	Mode    fs.FileMode
 	ModTime time.Time
 	IsDir   bool
 	// ID identifies the file or directory for as long as it exists,
 	// across renames; ids are never reused. PathOf finds it again.
 	ID int64
+	// Target is a symbolic link's target; "" for anything else.
+	Target string
 }
+
+// IsLink reports whether the entry is a symbolic link.
+func (e Entry) IsLink() bool { return e.Mode&fs.ModeSymlink != 0 }
 
 // FileInfo returns the entry as an fs.FileInfo.
 func (e Entry) FileInfo() fs.FileInfo { return fileInfo{e} }
@@ -41,9 +49,13 @@ func (i fileInfo) Sys() any           { return nil }
 
 func entryOf(n meta.Inode, name string) Entry {
 	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID}
-	if e.IsDir {
+	switch n.Kind {
+	case meta.Dir:
 		e.Mode |= fs.ModeDir
 		e.Size = 0
+	case meta.Symlink:
+		e.Mode = fs.ModeSymlink | 0o777
+		e.Target = n.Target
 	}
 	return e
 }
@@ -51,6 +63,10 @@ func entryOf(n meta.Inode, name string) Entry {
 // Volume is one volume's namespace. Paths are slash-separated and relative
 // to the volume's root; "", "/" and "." all name the root, and ".." cannot
 // climb above it.
+//
+// Path operations never follow symbolic links: a link names itself, like
+// os.Lstat sees it, and a link in the middle of a path is not a directory.
+// Volume.Resolve follows them, for adapters whose clients do not.
 //
 // A Volume from Snapshot is that snapshot's read-only view: it reads
 // entries as they were, ids included, and every change fails with
@@ -177,7 +193,8 @@ func (v *Volume) parent(ctx context.Context, p string) (meta.Inode, string, erro
 	return n, name, nil
 }
 
-// Stat describes the entry at p. The root's name is "/".
+// Stat describes the entry at p, a symbolic link itself if p names one.
+// The root's name is "/".
 func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 	c, err := clean(p)
 	if err != nil {
@@ -394,7 +411,8 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	return pathErr("rename", nc, v.fs.meta.Apply(ctx, ch))
 }
 
-// Chmod changes the permission bits of p.
+// Chmod changes the permission bits of p. A symbolic link keeps its
+// permissions, as on Linux: they mean nothing.
 func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 	c, err := clean(p)
 	if err == nil {
@@ -404,7 +422,7 @@ func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 		return pathErr("chmod", p, err)
 	}
 	n, err := v.lookup(ctx, c)
-	if err == nil {
+	if err == nil && n.Kind != meta.Symlink {
 		err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime)
 	}
 	return pathErr("chmod", c, err)
@@ -451,7 +469,7 @@ func (v *Volume) Create(ctx context.Context, p string) (*File, error) {
 
 // OpenFile opens a file with os.OpenFile flags: O_RDONLY, O_WRONLY or
 // O_RDWR, with O_CREATE, O_EXCL, O_TRUNC and O_APPEND. Directories cannot be
-// opened; use List. The handle keeps ctx's values but not its cancellation:
+// opened (use List), nor symbolic links (use Resolve first). The handle keeps ctx's values but not its cancellation:
 // it outlives the request that opened it.
 func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileMode) (*File, error) {
 	c, err := clean(p)
@@ -479,8 +497,11 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 	if err != nil {
 		return nil, pathErr("open", c, err)
 	}
-	if n.Kind == meta.Dir {
+	switch n.Kind {
+	case meta.Dir:
 		return nil, pathErr("open", c, ErrIsDir)
+	case meta.Symlink:
+		return nil, pathErr("open", c, ErrSymlink)
 	}
 	f, err := v.newFile(ctx, n, c, flag)
 	if err != nil {

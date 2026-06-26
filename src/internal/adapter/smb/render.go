@@ -95,24 +95,35 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 	pam password change = no
 	obey pam restrictions = no
 
-	# The FUSE mount keeps no Unix permissions, owners, attributes or
-	# locks: grants decide access, Samba keeps its own locks.
+	# The FUSE mount keeps no Unix permissions, owners or locks: grants
+	# decide access, Samba keeps its own locks.
 	kernel oplocks = no
 	kernel share modes = no
 	posix locking = no
 	nt acl support = no
-	store dos attributes = no
-	ea support = no
 	map archive = no
 	map hidden = no
 	map system = no
 	map readonly = no
 	unix extensions = no
+	# It keeps user.* extended attributes (ADR-0024): DOS attributes,
+	# Windows extended attributes and streams, and Mac metadata.
+	store dos attributes = yes
+	ea support = yes
+	# Mac clients: Finder info and other streams in extended attributes,
+	# resource forks in ._ files Macs never see over SMB, and the empty
+	# ones Macs leave behind removed.
+	fruit:metadata = stream
+	fruit:resource = file
+	fruit:wipe_intentionally_left_blank_rfork = yes
+	fruit:delete_empty_adfiles = yes
 	# A client's flush stores its writes; files Samba keeps open are also
 	# stored when their writes pause.
 	strict sync = yes
-	follow symlinks = no
+	# Symbolic links are followed, but never out of their share.
+	follow symlinks = yes
 	wide links = no
+	allow insecure wide links = no
 	create mask = 0666
 	directory mask = 0777
 `, port, p.passdb(), p.usermap(), p.sub("private"), p.sub("lock"), p.sub("state"), p.sub("cache"), p.sub("pid"), p.sub("ncalrpc"))
@@ -156,10 +167,11 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 			fmt.Fprintf(&b, "\twrite list = %s\n", strings.Join(write, " "))
 		}
 		b.WriteString("\tbrowseable = yes\n\tguest ok = no\n")
-		// Volume snapshots as Previous Versions (ADR-0021): the mount shows
-		// them in a hidden directory at the top of the share, one @GMT-...
-		// directory each, in shadow_copy2's default format.
-		fmt.Fprintf(&b, "\tvfs objects = shadow_copy2\n\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",
+		// Mac support (ADR-0024), fruit before streams_xattr as it must be;
+		// and volume snapshots as Previous Versions (ADR-0021): the mount
+		// shows them in a hidden directory at the top of the share, one
+		// @GMT-... directory each, in shadow_copy2's default format.
+		fmt.Fprintf(&b, "\tvfs objects = catia fruit streams_xattr shadow_copy2\n\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",
 			filepath.Join(mount, name), adapter.SnapshotDir)
 	}
 	return b.String(), skipped

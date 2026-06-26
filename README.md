@@ -37,8 +37,9 @@ how to use.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write
   shares. Map a share as a network drive on Windows, macOS or Linux over SMB
   or WebDAV, mount it over NFS from the machines on your network, or use any
-  SFTP client. Manage everything from a clean web app, and sign in with
-  authentik or any OpenID Connect provider if you run one.
+  SFTP client. Symbolic links and file attributes are kept, so Macs leave no
+  `._` files behind. Manage everything from a clean web app, and sign in
+  with authentik or any OpenID Connect provider if you run one.
 - **Use storage you already pay for, or get free.** Mix Google Drive, any
   S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
   local or USB disks. Add accounts as you grow; drain one to retire it.
@@ -150,13 +151,14 @@ TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
 and Previous Versions on Windows), small files packed together so a folder
 of them uploads and downloads in a few large objects, large files fetched
-ahead while they are read, SMB, NFS, WebDAV and SFTP shares,
-the web app, and importing a pool on new hardware, all covered by automated
-tests. It's young software: keep an independent backup of anything you
+ahead while they are read, SMB, NFS, WebDAV and SFTP shares, symbolic
+links and file attributes (Windows' hidden flags and streams, Mac metadata
+without `._` files), the web app, and importing a pool on new hardware, all
+covered by automated tests. It's young software: keep an independent backup of anything you
 can't afford to lose; snapshots live in the same pool, so they aren't one.
 
-Not there yet: symbolic links and file ownership, and cloud key management
-(KMS). See the [roadmap notes](AGENTS.md#status).
+Not there yet: hard links, file ownership and ACLs, and cloud key
+management (KMS). See the [roadmap notes](AGENTS.md#status).
 
 ## For developers
 

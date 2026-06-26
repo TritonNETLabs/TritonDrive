@@ -118,6 +118,42 @@ func TestSnapshotsOfAnUpgradedNamespace(t *testing.T) {
 	}
 }
 
+// TestLinksAndAttributesInAnUpgradedNamespace upgrades a namespace from
+// before links and extended attributes: old records have neither, gain
+// attributes, and a snapshot taken before keeps them without.
+func TestLinksAndAttributesInAnUpgradedNamespace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "meta.db")
+	schemaOne(t, path)
+	s, err := sqlitemeta.Open(ctx, path, meta.Options{BlocksOf: metatest.Decode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v, err := s.Volume(ctx, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Get(ctx, 7); err != nil || n.Target != "" || n.Xattrs != nil {
+		t.Fatalf("upgraded a.txt = %+v, %v", n, err)
+	}
+	sn, err := s.TakeSnapshot(ctx, v.ID, "", false, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetXattr(ctx, 7, "user.k", []byte("v"), meta.XattrAny); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.GetAt(ctx, sn.View(), 7); err != nil || n.Xattrs != nil {
+		t.Fatalf("a.txt in the snapshot = %+v, %v", n, err)
+	}
+	if n, err := s.Get(ctx, 7); err != nil || string(n.Xattrs["user.k"]) != "v" {
+		t.Fatalf("a.txt now = %+v, %v", n, err)
+	}
+	if l, err := s.Symlink(ctx, v.ID, 2, "link", "a.txt"); err != nil || l.ID != 8 {
+		t.Fatalf("link = %+v, %v", l, err)
+	}
+}
+
 // schemaOne writes a namespace with the first schema at path: volume v with
 // /docs/a.txt (inode 7).
 func schemaOne(t *testing.T, path string) {

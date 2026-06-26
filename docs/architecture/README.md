@@ -119,7 +119,9 @@ ADR-0013); `vfs` buffers writes per block and commits them copy-on-write
 through Layer 2; `adapter/webdav`, `adapter/sftp` and `adapter/nfs` serve
 folders of volumes as shares, and `adapter/smb` runs Samba over a FUSE mount
 of them (`adapter/fuse`, ADR-0020), all asking the control plane who may see
-what on every request.
+what on every request. Symbolic links and extended attributes live in the
+namespace's records; only `Volume.Resolve` follows a link, never out of a
+share (ADR-0024).
 
 Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
 users, accounts (credentials sealed by Layer 2), shares and the pool's
@@ -140,7 +142,8 @@ Bottom up, and resist adding adapters early:
 6. Adapters ✅ (WebDAV, SFTP), then the web application ✅ — see
    [layer4.md](layer4.md); SMB ✅ and NFS ✅ (ADR-0020); volume snapshots ✅
    (ADR-0021); small blocks packed ✅ (ADR-0022); fetching ahead ✅
-   (ADR-0023). Next: cloud KMS.
+   (ADR-0023); symbolic links and extended attributes ✅ (ADR-0024). Next:
+   cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

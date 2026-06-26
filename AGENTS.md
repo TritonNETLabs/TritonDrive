@@ -32,7 +32,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R10: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  L3-R1–R13: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
@@ -44,7 +44,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   grants are checked on every request. Tests needing root and `/dev/fuse`
   run in the `shares` compose service and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R11: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R12: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -89,10 +89,18 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   id through the `pieces` table, so nothing above changes. Compaction and
   purging of retired packs run in maintenance; snapshots flush the cache
   first (rule 16).
+- **Symbolic links and extended attributes** (ADR-0024): a third kind of
+  entry, and a column of every record, so snapshots, restores and pool
+  imports keep both. `vfs` path operations never follow a link;
+  `Volume.Resolve` follows them for SFTP, WebDAV and the web application,
+  never out of the share (rule 18). NFS clients and the kernel under Samba
+  follow them themselves. `user.*` attributes only, 64 KiB an entry; the
+  FUSE mount serves them, and Samba keeps DOS attributes, streams
+  (`streams_xattr`) and Mac metadata (`fruit`) in them.
 - Not done yet, in rough priority order:
-  - Symlinks, ownership/ACLs, extended attributes (macOS metadata over
-    SMB), byte-range locks across protocols, snapshots over NFS, WebDAV and
-    SFTP; repacking small blocks stored before packing.
+  - Hard links, ownership/ACLs, byte-range locks across protocols,
+    attributes over NFS (NFSv4.2), snapshots over NFS, WebDAV and SFTP;
+    repacking small blocks stored before packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
@@ -221,6 +229,12 @@ Tooling notes:
     queued. A `crypto.ReadAhead` must be closed when its reader goes --
     `vfs.File` closes it on Close, Abort and every commit -- or its
     fetches run on until the cache closes.
+18. **Nothing follows a symbolic link but `Volume.Resolve`** (ADR-0024).
+    `vfs` path operations treat a link as itself; an adapter whose clients
+    do not resolve links (SFTP, WebDAV, the web application) resolves the
+    client's path with `Resolve`, rooted at the share's folder, before any
+    other call, and never joins a link's target onto a path by itself.
+    `Resolve` refuses absolute targets and any climb above the root.
 
 ## Where knowledge lives
 

@@ -50,7 +50,7 @@ func onSymlink(ctx context.Context, w *response, userHandle Handler) error {
 
 	err = fs.Symlink(string(target), newFilePath)
 	if err != nil {
-		return &NFSStatusError{NFSStatusAccess, err}
+		return &NFSStatusError{statusOf(err, NFSStatusAccess), err}
 	}
 
 	fp := userHandle.ToHandle(fs, append(path, string(obj.Filename)))

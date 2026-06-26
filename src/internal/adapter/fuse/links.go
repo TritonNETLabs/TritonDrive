@@ -1,0 +1,196 @@
+//go:build linux
+
+package fuse
+
+import (
+	"context"
+	"path"
+	"strings"
+	"syscall"
+
+	gofs "github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v2/fuse"
+
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// Symbolic links and extended attributes (ADR-0024). The kernel resolves
+// links itself, a name at a time, so the mount only stores and reads them;
+// Samba refuses those that lead out of a share. Attributes are checked
+// against the grants like everything else: reading them needs what looking
+// a name up needs, changing them a writable grant.
+
+var (
+	_ gofs.NodeSymlinker     = (*node)(nil)
+	_ gofs.NodeReadlinker    = (*node)(nil)
+	_ gofs.NodeGetxattrer    = (*node)(nil)
+	_ gofs.NodeListxattrer   = (*node)(nil)
+	_ gofs.NodeSetxattrer    = (*node)(nil)
+	_ gofs.NodeRemovexattrer = (*node)(nil)
+
+	_ gofs.NodeReadlinker    = (*snapNode)(nil)
+	_ gofs.NodeGetxattrer    = (*snapNode)(nil)
+	_ gofs.NodeListxattrer   = (*snapNode)(nil)
+	_ gofs.NodeSetxattrer    = (*snapNode)(nil)
+	_ gofs.NodeRemovexattrer = (*snapNode)(nil)
+)
+
+// setxattr(2) flags.
+const (
+	xattrCreate  = 1
+	xattrReplace = 2
+)
+
+func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	g, p, err := n.resolve(ctx, write)
+	if err != 0 {
+		return nil, n.request("symlink", err)
+	}
+	child := path.Join(p, name)
+	if err := errno(g.Volume.Symlink(ctx, target, child)); err != 0 {
+		return nil, n.request("symlink", err)
+	}
+	e, serr := g.Volume.Stat(ctx, child)
+	if serr != nil {
+		return nil, n.request("symlink", errno(serr))
+	}
+	n.request("symlink", 0)
+	return n.child(ctx, e, out), 0
+}
+
+func (n *node) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
+	g, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return nil, err
+	}
+	return readlink(ctx, g.Volume, p)
+}
+
+func (n *snapNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
+	_, view, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return nil, err
+	}
+	return readlink(ctx, view, p)
+}
+
+func readlink(ctx context.Context, v *vfs.Volume, p string) ([]byte, syscall.Errno) {
+	t, err := v.Readlink(ctx, p)
+	if err != nil {
+		return nil, errno(err)
+	}
+	return []byte(t), 0
+}
+
+// stored reports whether an attribute name is one the volume can hold. The
+// kernel asks for security.capability before writes, and Samba for ACLs:
+// those are answered here, without a request to the volume.
+func stored(attr string) bool { return strings.HasPrefix(attr, vfs.XattrPrefix) }
+
+func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
+	if !stored(attr) {
+		return 0, syscall.ENODATA
+	}
+	g, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	return getxattr(ctx, g.Volume, p, attr, dest)
+}
+
+func (n *snapNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
+	if !stored(attr) {
+		return 0, syscall.ENODATA
+	}
+	_, view, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	return getxattr(ctx, view, p, attr, dest)
+}
+
+// getxattr copies an attribute's value into dest; if dest is too small --
+// empty, when the caller asks for the size -- it returns the size and
+// ERANGE, as go-fuse expects.
+func getxattr(ctx context.Context, v *vfs.Volume, p, attr string, dest []byte) (uint32, syscall.Errno) {
+	val, err := v.GetXattr(ctx, p, attr)
+	if err != nil {
+		return 0, errno(err)
+	}
+	if len(dest) < len(val) {
+		return uint32(len(val)), syscall.ERANGE
+	}
+	return uint32(copy(dest, val)), 0
+}
+
+func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
+	g, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	return listxattr(ctx, g.Volume, p, dest)
+}
+
+func (n *snapNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
+	_, view, p, err := n.resolve(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	return listxattr(ctx, view, p, dest)
+}
+
+// listxattr writes the attributes' names into dest, each ending in a NUL.
+func listxattr(ctx context.Context, v *vfs.Volume, p string, dest []byte) (uint32, syscall.Errno) {
+	names, err := v.ListXattrs(ctx, p)
+	if err != nil {
+		return 0, errno(err)
+	}
+	var b []byte
+	for _, name := range names {
+		b = append(append(b, name...), 0)
+	}
+	if len(dest) < len(b) {
+		return uint32(len(b)), syscall.ERANGE
+	}
+	return uint32(copy(dest, b)), 0
+}
+
+func (n *node) Setxattr(ctx context.Context, attr string, data []byte, flags uint32) syscall.Errno {
+	how := vfs.XattrAny
+	switch flags {
+	case 0:
+	case xattrCreate:
+		how = vfs.XattrCreate
+	case xattrReplace:
+		how = vfs.XattrReplace
+	default:
+		return syscall.EINVAL
+	}
+	if !stored(attr) {
+		return syscall.EOPNOTSUPP
+	}
+	g, p, err := n.resolve(ctx, write)
+	if err != 0 {
+		return n.request("setxattr", err)
+	}
+	return n.request("setxattr", errno(g.Volume.SetXattr(ctx, p, attr, data, how)))
+}
+
+func (n *node) Removexattr(ctx context.Context, attr string) syscall.Errno {
+	if !stored(attr) {
+		return syscall.EOPNOTSUPP
+	}
+	g, p, err := n.resolve(ctx, write)
+	if err != 0 {
+		return n.request("removexattr", err)
+	}
+	return n.request("removexattr", errno(g.Volume.RemoveXattr(ctx, p, attr)))
+}
+
+func (n *snapNode) Setxattr(context.Context, string, []byte, uint32) syscall.Errno {
+	return n.request("setxattr", syscall.EROFS)
+}
+
+func (n *snapNode) Removexattr(context.Context, string) syscall.Errno {
+	return n.request("removexattr", syscall.EROFS)
+}

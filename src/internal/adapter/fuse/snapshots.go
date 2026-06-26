@@ -215,11 +215,7 @@ func snapAttr(e vfs.Entry, out *fuse.Attr) {
 // child makes the inode for an entry below parent, numbered by go-fuse.
 func (n *snapNode) child(ctx context.Context, parent *gofs.Inode, e vfs.Entry, out *fuse.EntryOut) *gofs.Inode {
 	snapAttr(e, &out.Attr)
-	mode := uint32(syscall.S_IFREG)
-	if e.IsDir {
-		mode = syscall.S_IFDIR
-	}
-	return parent.NewInode(ctx, n, gofs.StableAttr{Mode: mode})
+	return parent.NewInode(ctx, n, gofs.StableAttr{Mode: fileType(e)})
 }
 
 func (n *snapNode) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -264,11 +260,7 @@ func (n *snapNode) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) 
 	}
 	out := make([]fuse.DirEntry, len(list))
 	for i, e := range list {
-		mode := uint32(syscall.S_IFREG)
-		if e.IsDir {
-			mode = syscall.S_IFDIR
-		}
-		out[i] = fuse.DirEntry{Name: e.Name, Mode: mode, Ino: listIno(n.snap, e.ID)}
+		out[i] = fuse.DirEntry{Name: e.Name, Mode: fileType(e), Ino: listIno(n.snap, e.ID)}
 	}
 	n.request("list", 0)
 	return gofs.NewListDirStream(out), 0

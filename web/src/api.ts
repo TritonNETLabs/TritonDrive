@@ -189,6 +189,12 @@ export interface Entry {
   dir: boolean;
   mode: string;
   modified: string;
+  /** A symbolic link's target (ADR-0024). */
+  link?: string;
+  /** The link leads to a folder, which lists through it. */
+  link_dir?: boolean;
+  /** The link leads nowhere in the volume. */
+  link_broken?: boolean;
 }
 
 export interface Access {

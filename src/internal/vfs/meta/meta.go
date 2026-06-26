@@ -29,6 +29,11 @@ var (
 	// ErrLocked means a snapshot is locked against deletion, and so is a
 	// volume that has one.
 	ErrLocked = errors.New("meta: snapshot is locked")
+	// ErrNoAttr means an inode has no extended attribute of that name.
+	ErrNoAttr = errors.New("meta: no such extended attribute")
+	// ErrAttrSpace means an inode's extended attributes would take more
+	// than XattrSpace.
+	ErrAttrSpace = errors.New("meta: no room for the extended attribute")
 )
 
 // Kind is an inode's type.
@@ -37,6 +42,27 @@ type Kind int
 const (
 	Dir  Kind = 1
 	File Kind = 2
+	// Symlink is a symbolic link: its Target is stored, never followed by
+	// the store.
+	Symlink Kind = 3
+)
+
+// XattrSpace is how much room an inode's extended attributes may take:
+// every name and value, plus one byte per attribute, as Linux lists names
+// with a terminating NUL. It is Linux's own limit on one value and on a
+// list of names.
+const XattrSpace = 64 << 10
+
+// XattrHow says what SetXattr may do.
+type XattrHow int
+
+const (
+	// XattrAny creates the attribute or replaces its value.
+	XattrAny XattrHow = iota
+	// XattrCreate fails with ErrExist if the attribute exists.
+	XattrCreate
+	// XattrReplace fails with ErrNoAttr if it does not.
+	XattrReplace
 )
 
 // Volume is one volume's record.
@@ -91,17 +117,22 @@ type View struct{ Volume, Gen int64 }
 // View returns the snapshot's view of its volume.
 func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
-// Inode is one directory or file.
+// Inode is one directory, file or symbolic link.
 type Inode struct {
 	ID, Volume, Parent int64
 	Name               string
 	Kind               Kind
 	Mode               uint32
-	Size               int64
-	MTime, CTime       time.Time
-	// Content is the file's encoded Layer 2 metadata; nil for directories
-	// and for files that have never been committed.
+	// Size is a file's length in bytes, or a symbolic link's target's.
+	Size         int64
+	MTime, CTime time.Time
+	// Content is the file's encoded Layer 2 metadata; nil for directories,
+	// links, and files that have never been committed.
 	Content []byte
+	// Target is a symbolic link's target; "" for other kinds.
+	Target string
+	// Xattrs are the inode's extended attributes by name; nil if none.
+	Xattrs map[string][]byte
 }
 
 // BlocksOf decodes a file's content into the blocks it references. The store
@@ -139,8 +170,8 @@ type Change struct {
 // RestoreUpdate copies entries of a snapshot, each with everything below it,
 // into a directory of the volume. The copies are new inodes (ids are never
 // reused) whose files reference the same blocks, so nothing is re-encrypted
-// or uploaded; they keep their modes and modification times, and count
-// towards the quota.
+// or uploaded; they keep their modes, modification times, link targets and
+// extended attributes, and count towards the quota.
 type RestoreUpdate struct {
 	From View
 	// Sources are inodes of the snapshot.
@@ -227,8 +258,19 @@ type Store interface {
 	// never reused, even after the inode is deleted and the store reopened:
 	// clients keep them in file handles.
 	Create(ctx context.Context, volume, parent int64, name string, kind Kind, mode uint32) (Inode, error)
+	// Symlink adds a symbolic link to target under the directory parent,
+	// as Create adds an inode; its size is the target's length.
+	Symlink(ctx context.Context, volume, parent int64, name, target string) (Inode, error)
 	// SetAttr changes an inode's mode and modification time.
 	SetAttr(ctx context.Context, id int64, mode uint32, mtime time.Time) error
+	// SetXattr sets one extended attribute of an inode, as how allows, and
+	// touches its change time. It fails with ErrAttrSpace, changing
+	// nothing, if the inode's attributes would take more than XattrSpace.
+	// Like every change, it keeps the record a snapshot can see.
+	SetXattr(ctx context.Context, id int64, name string, value []byte, how XattrHow) error
+	// RemoveXattr removes one extended attribute of an inode; ErrNoAttr if
+	// it has none of that name.
+	RemoveXattr(ctx context.Context, id int64, name string) error
 
 	// Apply performs a change in one transaction. Nothing changes on error.
 	Apply(ctx context.Context, c Change) error
