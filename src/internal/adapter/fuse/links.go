@@ -194,3 +194,40 @@ func (n *snapNode) Setxattr(context.Context, string, []byte, uint32) syscall.Err
 func (n *snapNode) Removexattr(context.Context, string) syscall.Errno {
 	return n.request("removexattr", syscall.EROFS)
 }
+
+var (
+	_ gofs.NodeLinker = (*node)(nil)
+	_ gofs.NodeLinker = (*snapNode)(nil)
+)
+
+// Link gives a file another name in the same share (a hard link,
+// ADR-0025). The kernel then holds one node for both names: both have the
+// inode's number.
+func (n *node) Link(ctx context.Context, target gofs.InodeEmbedder, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	src, ok := target.(*node)
+	if !ok || src.shareID != n.shareID {
+		return nil, n.request("link", syscall.EXDEV)
+	}
+	g, dir, err := n.resolve(ctx, write)
+	if err != 0 {
+		return nil, n.request("link", err)
+	}
+	_, from, err := src.resolve(ctx, write)
+	if err != 0 {
+		return nil, n.request("link", err)
+	}
+	child := path.Join(dir, name)
+	if err := errno(g.Volume.Link(ctx, from, child)); err != 0 {
+		return nil, n.request("link", err)
+	}
+	e, serr := g.Volume.Stat(ctx, child)
+	if serr != nil {
+		return nil, n.request("link", errno(serr))
+	}
+	n.request("link", 0)
+	return n.child(ctx, e, out), 0
+}
+
+func (n *snapNode) Link(context.Context, gofs.InodeEmbedder, string, *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	return nil, n.request("link", syscall.EROFS)
+}

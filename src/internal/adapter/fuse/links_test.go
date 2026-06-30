@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 )
@@ -191,4 +193,98 @@ func TestSetxattrFlags(t *testing.T) {
 		t.Fatalf("value = %q, %v", got, err)
 	}
 	e.refused(alice, "getfattr -n security.x media/hello.txt", "No such attribute")
+}
+
+// TestHardLinks: ln makes a second name of a file; both are one node to the
+// kernel, with its link count, and one file to the volume (ADR-0025).
+func TestHardLinks(t *testing.T) {
+	e := newEnv(t)
+	e.vol.MkdirAll(ctx, "other", 0o755)
+	other := adapter.Grant{ID: 4, Share: "other", Volume: e.vol, Root: "/other", Writable: true}
+	e.users.set("alice", e.grant(true), other)
+
+	if got := e.must(alice, "ln media/hello.txt media/sub/again && stat -c '%h %i' media/hello.txt media/sub/again"); len(strings.Fields(got)) != 4 ||
+		strings.Fields(got)[0] != "2" || strings.Fields(got)[1] != strings.Fields(got)[3] {
+		t.Fatalf("link counts and inode numbers: %q", got)
+	}
+	a, _ := e.vol.Stat(ctx, "media/hello.txt")
+	b, err := e.vol.Stat(ctx, "media/sub/again")
+	if err != nil || a.ID != b.ID || b.Links != 2 {
+		t.Fatalf("stored: %+v, %+v, %v", a, b, err)
+	}
+	// Written through one name, read through the other.
+	if got := e.must(alice, "printf ' world' >> media/sub/again && cat media/hello.txt"); got != "hello world" {
+		t.Fatalf("through the other name: %q", got)
+	}
+	// Removing one name keeps the file.
+	if got := e.must(alice, "rm media/hello.txt && cat media/sub/again && stat -c %h media/sub/again"); got != "hello world1" {
+		t.Fatalf("after rm: %q", got)
+	}
+	// Refused: readers, other shares, directories, snapshots.
+	e.refused(bob, "ln media/sub/again media/x", "Permission denied")
+	e.refused(alice, "ln media/sub/again other/x", "Invalid cross-device link")
+	e.refused(alice, "ln media/sub media/sub2", "not allowed")
+	s, err := e.f.TakeSnapshot(ctx, "v", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := "media/" + adapter.SnapshotDir + "/" + s.Created.UTC().Format(gmtFormat)
+	e.refused(alice, "ln "+snap+"/sub/again "+snap+"/x", "Read-only file system")
+
+	// A file named in two shares is reached through each share's name.
+	if err := e.vol.Link(ctx, "media/sub/again", "other/again"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.must(alice, "cat media/sub/again && echo && cat other/again && stat -c %h other/again"); got != "hello world\nhello world2" {
+		t.Fatalf("one file in two shares: %q", got)
+	}
+	if err := e.vol.Remove(ctx, "media/sub/again"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.must(alice, "cat other/again"); got != "hello world" {
+		t.Fatalf("after its name in media went: %q", got)
+	}
+}
+
+// TestMovedOutWhileOpen: a file moved out of the share is out of reach even
+// through a descriptor opened before: the mount finds the file's names
+// inside the share on every request, and it has none left (ADR-0025).
+func TestMovedOutWhileOpen(t *testing.T) {
+	e := newEnv(t)
+	e.vol.WriteFile(ctx, "media/sub/held.txt", []byte("held"), 0o644)
+	cmd := e.command(alice, "exec 3<media/sub/held.txt && echo opened && sleep 1 && cat <&3")
+	out := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(out.String(), "opened") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := e.vol.Rename(ctx, "media/sub/held.txt", "held-outside.txt"); err != nil {
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	if err == nil || strings.Contains(out.String(), "held\n") || strings.HasSuffix(out.String(), "held") {
+		t.Fatalf("read a file moved out of the share: %v\n%s", err, out)
+	}
+}
+
+// lockedBuffer is a buffer a command writes while a test reads it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }

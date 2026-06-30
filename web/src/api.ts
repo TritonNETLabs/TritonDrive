@@ -195,6 +195,8 @@ export interface Entry {
   link_dir?: boolean;
   /** The link leads nowhere in the volume. */
   link_broken?: boolean;
+  /** How many names a file with hard links has (ADR-0025); absent for one. */
+  names?: number;
 }
 
 export interface Access {

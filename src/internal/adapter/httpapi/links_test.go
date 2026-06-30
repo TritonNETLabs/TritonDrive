@@ -85,3 +85,38 @@ func TestLinksInTheFileBrowser(t *testing.T) {
 		t.Fatalf("after deleting links: %+v", list)
 	}
 }
+
+// TestHardLinksInTheFileBrowser: a file with several names says how many,
+// and deleting one name leaves the file (ADR-0025).
+func TestHardLinksInTheFileBrowser(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1"}}, http.StatusOK, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "v", "profile": "single"}, http.StatusCreated, nil)
+	e.call("PUT", "/api/files/v/content?path=/a.txt", []byte("hello"), http.StatusCreated, nil)
+	ctx := context.Background()
+	v, err := e.s.Volume(ctx, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Link(ctx, "a.txt", "b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	var list []entryJSON
+	e.call("GET", "/api/files/v?path=/", nil, http.StatusOK, &list)
+	if len(list) != 2 || list[0].Names != 2 || list[1].Names != 2 || list[0].Size != 5 {
+		t.Fatalf("listing = %+v", list)
+	}
+	e.call("DELETE", "/api/files/v?path=/a.txt", nil, http.StatusNoContent, nil)
+	var after []entryJSON
+	e.call("GET", "/api/files/v?path=/", nil, http.StatusOK, &after)
+	if len(after) != 1 || after[0].Name != "b.txt" || after[0].Names != 0 {
+		t.Fatalf("after deleting a name: %+v", after)
+	}
+	var body []byte
+	e.call("GET", "/api/files/v/content?path=/b.txt", nil, http.StatusOK, &body)
+	if string(body) != "hello" {
+		t.Fatalf("the other name reads %q", body)
+	}
+}

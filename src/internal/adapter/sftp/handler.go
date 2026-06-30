@@ -254,7 +254,7 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 	case "Symlink":
 		return h.symlink(r, seen)
 	case "Link":
-		return sftp.ErrSSHFxOpUnsupported // no hard links
+		return h.link(r, seen)
 	}
 	resolve := h.resolve
 	if r.Method == "Mkdir" {
@@ -335,6 +335,39 @@ func (h *handler) symlink(r *sftp.Request, seen *target) error {
 		return status(err)
 	}
 	return status(t.vol().Symlink(h.ctx, r.Filepath, p))
+}
+
+// link gives the entry at r.Filepath another name, r.Target, in the same
+// share: OpenSSH's hardlink@openssh.com (ADR-0025). Like link(2), neither
+// is followed if it is a symbolic link.
+func (h *handler) link(r *sftp.Request, seen *target) error {
+	src, err := h.resolve(r.Filepath)
+	if err != nil {
+		return status(err)
+	}
+	*seen = src
+	dst, err := h.resolveNew(r.Target)
+	if err != nil {
+		return status(err)
+	}
+	if err := changeable(src, true); err != nil {
+		return err
+	}
+	if err := changeable(dst, true); err != nil {
+		return err
+	}
+	if src.g.Share != dst.g.Share {
+		return sftp.ErrSSHFxOpUnsupported
+	}
+	from, err := h.at(src, false)
+	if err != nil {
+		return status(err)
+	}
+	to, err := h.at(dst, false)
+	if err != nil {
+		return status(err)
+	}
+	return status(src.vol().Link(h.ctx, from, to))
 }
 
 // PosixRename implements sftp.PosixRenameFileCmder: rename, replacing the

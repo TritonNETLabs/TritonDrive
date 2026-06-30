@@ -226,9 +226,10 @@ func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, 
 	if err != nil {
 		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusServerFault, WrappedErr: err}
 	}
-	p, err := g.Volume.PathOf(ctx, inode)
+	// Any of the inode's names inside the share will do (ADR-0025).
+	p, err := g.Volume.PathIn(ctx, inode, g.Root)
 	if err != nil {
-		return nil, nil, err // stale
+		return nil, nil, fmt.Errorf("nfs: inode %d is not in share %s: %w", inode, g.Share, err) // stale
 	}
 	root := path.Clean("/" + g.Root)
 	var rel string
@@ -236,10 +237,8 @@ func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, 
 	case p == root:
 	case root == "/":
 		rel = p[1:]
-	case strings.HasPrefix(p, root+"/"):
-		rel = p[len(root)+1:]
 	default:
-		return nil, nil, fmt.Errorf("nfs: inode %d is outside share %s", inode, g.Share) // stale
+		rel = p[len(root)+1:]
 	}
 	var elems []string
 	if rel != "" {

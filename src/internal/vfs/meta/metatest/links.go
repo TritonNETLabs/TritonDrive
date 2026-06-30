@@ -240,7 +240,7 @@ func (x *suite) linksAndAttributesInSnapshots(t *testing.T) {
 	}
 
 	// Restoring the directory beside the live one copies both back.
-	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{d.ID}, Into: v.Root, Name: "d2"}})
+	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: v.Root, Name: "d"}}, Into: v.Root, Name: "d2"}})
 	d2, err := s.Lookup(ctx, v.Root, "d2")
 	if err != nil || string(d2.Xattrs["user.dir"]) != "1" {
 		t.Fatalf("restored directory = %+v, %v", d2, err)

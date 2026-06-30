@@ -54,6 +54,32 @@ func checkRefs(t *testing.T, s meta.Store) {
 	if c, _ := s.Counts(ctx); c.Referenced != int64(len(want)) {
 		t.Errorf("%d blocks referenced, records name %d", c.Referenced, len(want))
 	}
+	for _, v := range vs {
+		checkLinks(t, s, v.Root, map[int64]bool{})
+	}
+}
+
+// checkLinks verifies, below a directory, that every inode's link count is
+// its number of names, whichever name reaches it (ADR-0025).
+func checkLinks(t *testing.T, s meta.Store, dir int64, seen map[int64]bool) {
+	t.Helper()
+	kids, err := s.Children(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range kids {
+		ns, err := s.Names(ctx, k.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if k.Links != len(ns) {
+			t.Errorf("inode %d (%q): %d links, %d names", k.ID, k.Name, k.Links, len(ns))
+		}
+		if k.Kind == meta.Dir && !seen[k.ID] {
+			seen[k.ID] = true
+			checkLinks(t, s, k.ID, seen)
+		}
+	}
 }
 
 func names(ns []meta.Inode) []string {
@@ -333,7 +359,7 @@ func (x *suite) snapshotRestore(t *testing.T) {
 	c.advance(time.Minute)
 
 	// One file, as a copy beside the live one: same blocks, new id.
-	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{f.ID}, Into: d.ID, Name: "f (restored)"}})
+	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: d.ID, Name: "f"}}, Into: d.ID, Name: "f (restored)"}})
 	cp, err := s.Lookup(ctx, d.ID, "f (restored)")
 	if err != nil || cp.ID == f.ID || cp.Size != 10 || !bytes.Equal(cp.Content, content(bid(1))) || cp.Mode != 0o600 || !cp.MTime.Equal(mt) || !cp.CTime.Equal(c.now()) {
 		t.Fatalf("restored copy = %+v, %v", cp, err)
@@ -343,7 +369,7 @@ func (x *suite) snapshotRestore(t *testing.T) {
 	}
 
 	// A directory in place: the live one deleted, the old one copied back.
-	mustApply(t, s, meta.Change{Volume: v.ID, Delete: []int64{d.ID}, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{d.ID}, Into: v.Root}})
+	mustApply(t, s, meta.Change{Volume: v.ID, Delete: []int64{d.ID}, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: v.Root, Name: "d"}}, Into: v.Root}})
 	nd, err := s.Lookup(ctx, v.Root, "d")
 	if err != nil || nd.ID == d.ID {
 		t.Fatalf("restored directory = %+v, %v", nd, err)
@@ -370,13 +396,13 @@ func (x *suite) snapshotRestore(t *testing.T) {
 		c   meta.Change
 		err error
 	}{
-		"name taken":      {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{f.ID}, Into: nd.ID}}, fs.ErrExist},
-		"over quota":      {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{d.ID}, Into: v.Root, Name: "copy"}}, meta.ErrQuota},
-		"other volume":    {meta.Change{Volume: other.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{f.ID}, Into: other.Root}}, fs.ErrNotExist},
-		"missing source":  {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{999}, Into: v.Root}}, fs.ErrNotExist},
-		"no directory":    {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{f.ID}, Into: cp.ID + 1000}}, fs.ErrNotExist},
-		"name, 2 sources": {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{f.ID, g.ID}, Into: v.Root, Name: "x"}}, nil},
-		"unnamed root":    {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{v.Root}, Into: v.Root}}, nil},
+		"name taken":      {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: d.ID, Name: "f"}}, Into: nd.ID}}, fs.ErrExist},
+		"over quota":      {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: v.Root, Name: "d"}}, Into: v.Root, Name: "copy"}}, meta.ErrQuota},
+		"other volume":    {meta.Change{Volume: other.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: d.ID, Name: "f"}}, Into: other.Root}}, fs.ErrNotExist},
+		"missing source":  {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: v.Root, Name: "missing"}}, Into: v.Root}}, fs.ErrNotExist},
+		"no directory":    {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: d.ID, Name: "f"}}, Into: cp.ID + 1000}}, fs.ErrNotExist},
+		"name, 2 sources": {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{Parent: d.ID, Name: "f"}, {Parent: sub.ID, Name: "g"}}, Into: v.Root, Name: "x"}}, nil},
+		"unnamed root":    {meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{}}, Into: v.Root}}, nil},
 	} {
 		err := s.Apply(ctx, want.c)
 		if err == nil || (want.err != nil && !errors.Is(err, want.err)) {
@@ -392,12 +418,13 @@ func (x *suite) snapshotRestore(t *testing.T) {
 	publish(t, s, v, mustCreate(t, s, v, v.Root, "new", meta.File), 5, bid(5))
 	kids, _ := s.Children(ctx, v.Root)
 	old, _ := s.ChildrenAt(ctx, at, v.Root)
-	var del, src []int64
+	var del []int64
+	var src []meta.Name
 	for _, k := range kids {
 		del = append(del, k.ID)
 	}
 	for _, k := range old {
-		src = append(src, k.ID)
+		src = append(src, meta.Name{Parent: v.Root, Name: k.Name})
 	}
 	mustApply(t, s, meta.Change{Volume: v.ID, Delete: del, Restore: &meta.RestoreUpdate{From: at, Sources: src, Into: v.Root}})
 	if kids, _ := s.Children(ctx, v.Root); !slices.Equal(names(kids), []string{"d"}) || used(t, s, v) != 30 {
@@ -405,7 +432,7 @@ func (x *suite) snapshotRestore(t *testing.T) {
 	}
 	// And the root as a folder of its own.
 	s.SetQuota(ctx, v.ID, 0)
-	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []int64{v.Root}, Into: v.Root, Name: "Restored"}})
+	mustApply(t, s, meta.Change{Volume: v.ID, Restore: &meta.RestoreUpdate{From: at, Sources: []meta.Name{{}}, Into: v.Root, Name: "Restored"}})
 	r, err := s.Lookup(ctx, v.Root, "Restored")
 	if err != nil || r.Kind != meta.Dir {
 		t.Fatalf("restored root = %+v, %v", r, err)

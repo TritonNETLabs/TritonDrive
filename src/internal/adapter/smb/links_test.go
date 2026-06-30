@@ -140,3 +140,27 @@ func TestSMBAttributes(t *testing.T) {
 		t.Fatalf("stream after bob: %q", got)
 	}
 }
+
+// TestSMBHardLinks: an SMB client makes a hard link (Windows' CreateHardLink,
+// here smbclient's hardlink): one file under two names (ADR-0025).
+func TestSMBHardLinks(t *testing.T) {
+	e := newEnv(t)
+	e.must("alice", "hardlink hello.txt again.txt")
+	a, _ := e.vol.Stat(ctx, "media/hello.txt")
+	b, err := e.vol.Stat(ctx, "media/again.txt")
+	if err != nil || a.ID != b.ID || b.Links != 2 {
+		t.Fatalf("stored: %+v, %+v, %v", a, b, err)
+	}
+	e.must("alice", "del hello.txt")
+	back := filepath.Join(t.TempDir(), "back")
+	e.must("bob", "get again.txt "+back)
+	if got, _ := os.ReadFile(back); string(got) != "hello" {
+		t.Fatalf("the other name reads %q", got)
+	}
+	if out, err := e.smbclient("bob", e.pw["bob"], "media", "hardlink again.txt bobs.txt"); err == nil && !strings.Contains(out, "NT_STATUS_") {
+		t.Fatalf("bob made a hard link:\n%s", out)
+	}
+	if e, _ := e.vol.Stat(ctx, "media/again.txt"); e.Links != 1 {
+		t.Fatalf("%d links after the delete and bob's attempt", e.Links)
+	}
+}

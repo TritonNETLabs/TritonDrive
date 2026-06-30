@@ -16,11 +16,12 @@
 //
 // Everything appears owned by root with every permission bit set: the
 // grants decide, and Samba's own permission checks must not get in their
-// way. Symbolic links and user.* extended attributes are stored (ADR-0024):
+// way. Hard links are made here and counted (ADR-0025): a file's names in
+// one share are one node, as the kernel expects of a hard link. Symbolic
+// links and user.* extended attributes are stored (ADR-0024):
 // Samba keeps DOS attributes, Windows streams and Mac metadata in the
 // attributes, and follows links itself, never out of a share (wide links
-// = no). There are no owners, hard links or locks; Samba keeps its own
-// locks.
+// = no). There are no owners or locks; Samba keeps its own locks.
 package fuse
 
 import (
@@ -280,7 +281,7 @@ func attr(share int64, e vfs.Entry, out *fuse.Attr) {
 	out.Size = uint64(e.Size)
 	out.Blocks = (out.Size + 511) / 512
 	out.Blksize = 1 << 20
-	out.Nlink = 1
+	out.Nlink = uint32(max(e.Links, 1))
 	out.Mode = syscall.S_IFREG | 0o666
 	switch {
 	case e.IsDir:

@@ -193,12 +193,8 @@ func (n *snapNode) resolve(ctx context.Context, w need) (adapter.Grant, *vfs.Vol
 	if verr != nil {
 		return g, nil, "", syscall.ESTALE // the snapshot was deleted
 	}
-	p, perr := view.PathOf(ctx, n.id)
+	p, perr := view.PathIn(ctx, n.id, g.Root)
 	if perr != nil {
-		return g, nil, "", syscall.ESTALE
-	}
-	root := path.Clean("/" + g.Root)
-	if p != root && root != "/" && !strings.HasPrefix(p, root+"/") {
 		return g, nil, "", syscall.ESTALE // the share's folder was elsewhere then
 	}
 	return g, view, p, 0

@@ -203,8 +203,8 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 
 **What they don't do.**
 
-- **Owners, ACLs and hard links.** Files have no owners or ACLs: the
-  share's grants decide. Hard links are refused.
+- **Owners and ACLs.** Files have no owners or ACLs: the share's grants
+  decide.
 - **Locks.** Locks hold within one protocol: Samba's don't stop a WebDAV
   writer, and NFS clients mount with locks off.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
@@ -218,16 +218,21 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 
 ## Links and file attributes
 
-Symbolic links and extended attributes are kept, and snapshots, restores
-and pool imports keep them too (ADR-0024).
+Symbolic links, hard links and extended attributes are kept, and
+snapshots, restores and pool imports keep them too (ADR-0024, ADR-0025).
 
-| | Symbolic links | Extended attributes |
-| --- | --- | --- |
-| SMB | Followed, inside the share only. Windows and Mac clients can't make them | Windows' hidden, read-only and system flags, alternate data streams, Mac Finder info |
-| NFS | Made, read and followed by the client | Not in NFSv3 |
-| SFTP | `ln -s`, `readlink`; files and folders open through them | Not in SFTP |
-| WebDAV | Followed, inside the share only; one that leads nowhere isn't listed | No |
-| Web app | Shown with their target; a link to a folder opens it, to a file downloads it | Not shown |
+| | Symbolic links | Hard links | Extended attributes |
+| --- | --- | --- | --- |
+| SMB | Followed, inside the share only. Windows and Mac clients can't make them | Windows makes them (`fsutil hardlink create`); link counts show | Windows' hidden, read-only and system flags, alternate data streams, Mac Finder info |
+| NFS | Made, read and followed by the client | `ln`; link counts show | Not in NFSv3 |
+| SFTP | `ln -s`, `readlink`; files and folders open through them | `ln` in OpenSSH's `sftp` | Not in SFTP |
+| WebDAV | Followed, inside the share only; one that leads nowhere isn't listed | Each name is a file | No |
+| Web app | Shown with their target; a link to a folder opens it, to a file downloads it | Each name is a file; it says how many names a file has | Not shown |
+
+- **Hard links** are one file under several names, in one share. It counts
+  once towards the volume's size limit and is deleted with its last name.
+  Folders can't have them. A restore brings back the names of a file that
+  are inside what it restores, as one file.
 
 - **Inside the share only.** A link is followed only if it's relative and
   stays inside the share's folder. `../other-share/file` and `/home/me/file`

@@ -30,6 +30,7 @@ var (
 	_ billy.Change     = (*shareFS)(nil)
 	_ billy.Capable    = (*shareFS)(nil)
 	_ nfsv3.SameFS     = (*shareFS)(nil)
+	_ nfsv3.Linker     = (*shareFS)(nil)
 )
 
 // stat describes rel. A file with writes not yet committed is described as
@@ -51,7 +52,7 @@ func (s *shareFS) stat(rel string) (vfs.Entry, error) {
 }
 
 func (s *shareFS) info(e vfs.Entry, name string) os.FileInfo {
-	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: 1, UID: s.cred.UID, GID: s.cred.GID, Fileid: uint64(e.ID)}}
+	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: uint32(max(e.Links, 1)), UID: s.cred.UID, GID: s.cred.GID, Fileid: uint64(e.ID)}}
 }
 
 func (s *shareFS) writable() error {
@@ -77,9 +78,17 @@ func (s *shareFS) SameFS(other billy.Filesystem) bool {
 	return ok && o.g.ID == s.g.ID
 }
 
-// SupportsLinks tells FSINFO there are symbolic links but no hard ones
-// (ADR-0024).
-func (s *shareFS) SupportsLinks() (hard, symbolic bool) { return false, true }
+// SupportsLinks tells FSINFO there are symbolic links (ADR-0024) and hard
+// ones (ADR-0025).
+func (s *shareFS) SupportsLinks() (hard, symbolic bool) { return true, true }
+
+// Link implements nfsv3.Linker: another name for a file, in the same share.
+func (s *shareFS) Link(oldname, newname string) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	return fsErr(s.g.Volume.Link(s.ctx, s.g.Path(oldname), s.g.Path(newname)))
+}
 
 // Capabilities implements billy.Capable.
 func (s *shareFS) Capabilities() billy.Capability {

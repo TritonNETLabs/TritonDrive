@@ -62,3 +62,24 @@ func TestSymlinks(t *testing.T) {
 		t.Fatal("the link is still there")
 	}
 }
+
+// TestHardLinks: WebDAV knows no hard links; each name is a file, with the
+// file's content, and deleting one leaves the others (ADR-0025).
+func TestHardLinks(t *testing.T) {
+	e := newEnv(t)
+	e.vol.WriteFile(ctx, "docs/a.txt", []byte("one"), 0o644)
+	if err := e.vol.Link(ctx, "docs/a.txt", "docs/b.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.propfindNames("bob", "/dav/docs/"); !slices.Equal(got, []string{"/dav/docs/", "/dav/docs/a.txt", "/dav/docs/b.txt"}) {
+		t.Fatalf("listing = %q", got)
+	}
+	e.expect(e.do("alice", "PUT", "/dav/docs/b.txt", []byte("changed")), http.StatusCreated)
+	if got := string(e.expect(e.do("bob", "GET", "/dav/docs/a.txt", nil), http.StatusOK)); got != "changed" {
+		t.Fatalf("the other name reads %q", got)
+	}
+	e.expect(e.do("alice", "DELETE", "/dav/docs/a.txt", nil), http.StatusNoContent)
+	if got := string(e.expect(e.do("bob", "GET", "/dav/docs/b.txt", nil), http.StatusOK)); got != "changed" {
+		t.Fatalf("after deleting a name: %q", got)
+	}
+}

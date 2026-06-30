@@ -58,6 +58,10 @@ func Run(t *testing.T, open Opener) {
 		"ExtendedAttributes":            s.extendedAttributes,
 		"LinksAndAttributesInSnapshots": s.linksAndAttributesInSnapshots,
 		"ConcurrentXattrs":              s.concurrentXattrs,
+		"HardLinks":                     s.hardLinks,
+		"RenamingLinks":                 s.renamingLinks,
+		"HardLinksInSnapshots":          s.hardLinksInSnapshots,
+		"ConcurrentLinks":               s.concurrentLinks,
 	} {
 		t.Run(name, fn)
 	}
@@ -609,6 +613,9 @@ func (x *suite) closed(t *testing.T) {
 	checks["SetQuota"] = s.SetQuota(ctx, v.ID, 1)
 	checks["SetAttr"] = s.SetAttr(ctx, v.Root, 0, time.Now())
 	_, checks["Symlink"] = s.Symlink(ctx, v.ID, v.Root, "l", "t")
+	_, checks["Link"] = s.Link(ctx, v.ID, v.Root, v.Root, "l")
+	_, checks["Names"] = s.Names(ctx, v.Root)
+	_, checks["NamesAt"] = s.NamesAt(ctx, meta.View{Volume: v.ID, Gen: 1}, v.Root)
 	checks["SetXattr"] = s.SetXattr(ctx, v.Root, "user.a", nil, meta.XattrAny)
 	checks["RemoveXattr"] = s.RemoveXattr(ctx, v.Root, "user.a")
 	_, checks["Refs"] = s.Refs(ctx, bid(1))

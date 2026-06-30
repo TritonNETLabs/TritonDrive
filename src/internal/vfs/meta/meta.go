@@ -34,6 +34,10 @@ var (
 	// ErrAttrSpace means an inode's extended attributes would take more
 	// than XattrSpace.
 	ErrAttrSpace = errors.New("meta: no room for the extended attribute")
+	// ErrLinkDir means a second name was asked for a directory: a
+	// directory has one name. It matches fs.ErrPermission, as link(2)'s
+	// EPERM.
+	ErrLinkDir = fmt.Errorf("meta: a directory has one name: %w", fs.ErrPermission)
 )
 
 // Kind is an inode's type.
@@ -117,12 +121,25 @@ type View struct{ Volume, Gen int64 }
 // View returns the snapshot's view of its volume.
 func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
-// Inode is one directory, file or symbolic link.
+// Name is one name of an inode: an entry of a directory. A directory has
+// one name, a volume's root none, a file or link one or more (hard links,
+// ADR-0025).
+type Name struct {
+	Parent int64
+	Name   string
+}
+
+// Inode is one directory, file or symbolic link. Parent and Name are the
+// name it was found by -- Lookup's, a listing's -- or, from Get, its first
+// name in (parent, name) order; the root has none.
 type Inode struct {
 	ID, Volume, Parent int64
 	Name               string
-	Kind               Kind
-	Mode               uint32
+	// Links is how many names the inode has: 0 for a volume's root, 1 for
+	// a directory.
+	Links int
+	Kind  Kind
+	Mode  uint32
 	// Size is a file's length in bytes, or a symbolic link's target's.
 	Size         int64
 	MTime, CTime time.Time
@@ -148,16 +165,19 @@ type Change struct {
 	// Content publishes a new file version: the volume's usage moves by the
 	// size difference, checked against the quota when it grows.
 	Content *ContentUpdate
-	// Delete removes each listed inode with everything below it, releasing
-	// every file's blocks and their usage. With RequireEmpty, a listed
+	// Unlink removes each listed name, and a directory's everything below
+	// it. An inode goes with its last name, releasing a file's blocks and
+	// usage; one that keeps a name elsewhere stays. Delete does the same
+	// for each listed inode's every name. With RequireEmpty, a listed
 	// directory that has entries fails the change with ErrNotEmpty.
+	Unlink       []Name
 	Delete       []int64
 	RequireEmpty bool
-	// Rename moves an inode, after Delete, so a rename replaces an entry it
-	// deletes.
+	// Rename moves one name of an inode, after Unlink and Delete, so a
+	// rename replaces an entry it removes.
 	Rename *RenameUpdate
 	// Restore copies entries of a snapshot back into the volume, after
-	// Delete, so a restore can replace what it deletes.
+	// Unlink and Delete, so a restore can replace what it removes.
 	Restore *RestoreUpdate
 	// DropVolume removes the volume with all its inodes, its snapshots and
 	// their blocks. It fails with ErrLocked while a snapshot is locked.
@@ -171,11 +191,13 @@ type Change struct {
 // into a directory of the volume. The copies are new inodes (ids are never
 // reused) whose files reference the same blocks, so nothing is re-encrypted
 // or uploaded; they keep their modes, modification times, link targets and
-// extended attributes, and count towards the quota.
+// extended attributes, and count towards the quota once each. Names of one
+// inode among the entries copied are names of one copy: hard links stay
+// hard links.
 type RestoreUpdate struct {
 	From View
-	// Sources are inodes of the snapshot.
-	Sources []int64
+	// Sources are names in the snapshot.
+	Sources []Name
 	// Into is the directory of the volume the copies go in.
 	Into int64
 	// Name, if set, names the copy of a single source; otherwise each copy
@@ -194,10 +216,14 @@ type ContentUpdate struct {
 	MTime   time.Time
 }
 
-// RenameUpdate moves an inode.
+// RenameUpdate moves the name OldParent/OldName of an inode to
+// NewParent/NewName. With OldName empty, the inode must have one name, and
+// that one moves.
 type RenameUpdate struct {
 	Inode, NewParent int64
 	NewName          string
+	OldParent        int64
+	OldName          string
 }
 
 // Counts summarises block bookkeeping, for status pages and tests.
@@ -261,6 +287,15 @@ type Store interface {
 	// Symlink adds a symbolic link to target under the directory parent,
 	// as Create adds an inode; its size is the target's length.
 	Symlink(ctx context.Context, volume, parent int64, name, target string) (Inode, error)
+	// Link gives inode id another name, under the directory parent of the
+	// same volume (a hard link), touching the parent's times and the
+	// inode's change time. ErrExist if the name is taken, ErrLinkDir for a
+	// directory.
+	Link(ctx context.Context, volume, id, parent int64, name string) (Inode, error)
+	// Names lists an inode's names in (parent, name) order; none for a
+	// volume's root. NamesAt lists those a snapshot saw.
+	Names(ctx context.Context, id int64) ([]Name, error)
+	NamesAt(ctx context.Context, at View, id int64) ([]Name, error)
 	// SetAttr changes an inode's mode and modification time.
 	SetAttr(ctx context.Context, id int64, mode uint32, mtime time.Time) error
 	// SetXattr sets one extended attribute of an inode, as how allows, and

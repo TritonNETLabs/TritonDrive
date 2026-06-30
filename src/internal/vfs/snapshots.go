@@ -263,7 +263,7 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 	for i := 1; ; i++ {
 		copyName := restoredName(name, src.Kind == meta.Dir, snap.snap.Created.In(v.fs.opts.TimeZone), i)
 		err := v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{
-			From: *snap.at, Sources: []int64{src.ID}, Into: parent.ID, Name: copyName}})
+			From: *snap.at, Sources: []meta.Name{nameOf(src)}, Into: parent.ID, Name: copyName}})
 		if errors.Is(err, fs.ErrExist) && i < 100 {
 			continue
 		}
@@ -280,14 +280,14 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 			return err
 		}
 		for _, n := range live {
-			ch.Delete = append(ch.Delete, n.ID)
+			ch.Unlink = append(ch.Unlink, nameOf(n))
 		}
 		then, err := snap.children(ctx, src.ID)
 		if err != nil {
 			return err
 		}
 		for _, n := range then {
-			ch.Restore.Sources = append(ch.Restore.Sources, n.ID)
+			ch.Restore.Sources = append(ch.Restore.Sources, nameOf(n))
 		}
 		ch.Restore.Into = v.rec.Root
 		return v.fs.meta.Apply(ctx, ch)
@@ -300,11 +300,11 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 	if err != nil {
 		return err
 	}
-	ch.Restore.Sources, ch.Restore.Into, ch.Restore.Name = []int64{src.ID}, parent.ID, path.Base(c)
+	ch.Restore.Sources, ch.Restore.Into, ch.Restore.Name = []meta.Name{nameOf(src)}, parent.ID, path.Base(c)
 	cur, err := v.fs.meta.Lookup(ctx, parent.ID, path.Base(c))
 	switch {
 	case err == nil:
-		ch.Delete = []int64{cur.ID}
+		ch.Unlink = []meta.Name{nameOf(cur)}
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}

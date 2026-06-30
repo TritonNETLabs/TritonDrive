@@ -32,7 +32,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R13: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  L3-R1–R14: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
@@ -97,8 +97,16 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   follow them themselves. `user.*` attributes only, 64 KiB an entry; the
   FUSE mount serves them, and Samba keeps DOS attributes, streams
   (`streams_xattr`) and Mac metadata (`fruit`) in them.
+- **Hard links** (ADR-0025): names live in their own table (`names`,
+  keyed by directory and name), so a file can have several; an inode goes
+  with its last name, counts once towards the quota, and keeps a count of
+  its names (`links`). Changes name the names they unlink or rename
+  (`meta.Change.Unlink`, `RenameUpdate.OldName`), restores take names, and
+  `names_history` keeps the names snapshots saw (rule 15). Shares reach a
+  file through any of its names inside them (`Volume.PathIn`). SMB, NFS
+  (LINK, rewritten in the fork) and SFTP (OpenSSH's extension) make them.
 - Not done yet, in rough priority order:
-  - Hard links, ownership/ACLs, byte-range locks across protocols,
+  - Ownership/ACLs, byte-range locks across protocols,
     attributes over NFS (NFSv4.2), snapshots over NFS, WebDAV and SFTP;
     repacking small blocks stored before packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
@@ -215,7 +223,10 @@ Tooling notes:
     attributes, renames, entries added to a directory, deletes -- first
     keeps the old record in the history with its block references
     (`sqlitemeta`'s `preserve`); a new write path that skips it silently
-    rewrites the past. Snapshots are never deleted to free space, and a
+    rewrites the past. Names too (ADR-0025): a name goes through
+    `dropName`, which keeps it in `names_history`, and a change to an
+    inode's names goes through `changed`, which keeps the record and counts
+    its names again. Snapshots are never deleted to free space, and a
     locked one never before its lock runs out.
 16. **Layers above Layer 1 never see a pack, and a pack never goes while it
     holds a piece** (ADR-0022). `ListBlocks` lists pieces, not packs;

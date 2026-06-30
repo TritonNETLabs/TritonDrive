@@ -437,6 +437,24 @@ describe("Files", () => {
     expect(fileIcon("unknown.xyz")).toBe(fileIcon("noext"));
   });
 
+  it("says a file with hard links keeps its other names", async () => {
+    fakeServer({
+      "GET /api/files/media": [
+        { name: "two.txt", size: 3, dir: false, mode: "-rw-r--r--", modified: "2026-11-20T10:00:00Z", names: 2 },
+        { name: "three.txt", size: 3, dir: false, mode: "-rw-r--r--", modified: "2026-11-20T10:00:00Z", names: 3 },
+      ],
+      "DELETE /api/files/media": undefined,
+    });
+    render(<Files volume="media" path="/" />);
+    await screen.findByRole("link", { name: "two.txt" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for two.txt", "Delete");
+    expect(screen.getByText("This name will be deleted. The file has 1 other name, and stays under it.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await pick(user, "Actions for three.txt", "Delete");
+    expect(screen.getByText("This name will be deleted. The file has 2 other names, and stays under them.")).toBeInTheDocument();
+  });
+
   it("shows symbolic links with their targets, and deletes the link", async () => {
     const calls = fakeServer({
       "GET /api/files/media": [

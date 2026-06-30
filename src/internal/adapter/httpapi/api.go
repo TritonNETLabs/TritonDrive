@@ -849,10 +849,17 @@ type entryJSON struct {
 	Link       string `json:"link,omitempty"`
 	LinkDir    bool   `json:"link_dir,omitempty"`
 	LinkBroken bool   `json:"link_broken,omitempty"`
+	// Names is how many names a file with hard links has (ADR-0025);
+	// omitted for one.
+	Names int `json:"names,omitempty"`
 }
 
 func entryOut(e vfs.Entry) entryJSON {
-	return entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime, Link: e.Target}
+	j := entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime, Link: e.Target}
+	if e.Links > 1 {
+		j.Names = e.Links
+	}
+	return j
 }
 
 // at resolves p in v, following symbolic links inside the volume -- the

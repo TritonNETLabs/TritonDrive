@@ -9,7 +9,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | # | Requirement | NAS equivalent |
 | --- | --- | --- |
 | L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. | Volume / shared folder |
-| L3-R2 | **Directories, files and symbolic links** (L3-R12) with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
+| L3-R2 | **Directories, files, symbolic links (L3-R12) and hard links (L3-R14)** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
 | L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block. Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
@@ -17,16 +17,17 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R7 | **File shares** over WebDAV (mountable as a network drive on Windows, macOS, Linux) and SFTP, each share a volume folder with per-user read-write or read-only access. | SMB/AFP/NFS shares |
 | L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. | SMB shares |
 | L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
-| L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its path can be found from it (`Entry.ID`, `Volume.PathOf`). | Inode numbers |
+| L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its paths can be found from it -- a file has one for each hard link (`Entry.ID`, `Volume.PathOf`, `PathsOf`, `PathIn`). | Inode numbers |
 | L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions. They cost space only as what they saw changes. | Snapshots, Previous Versions |
-| L3-R12 | **Symbolic links** (ADR-0024): made and read over NFS and SFTP, stored as given and kept by snapshots, restores and pool imports. Followed where clients do not follow them themselves -- SMB, SFTP, WebDAV, the web application -- but never out of the share: not an absolute target, not one that climbs above the share's folder, and at most 40 in a row. Hard links are not kept. | Symbolic links |
+| L3-R12 | **Symbolic links** (ADR-0024): made and read over NFS and SFTP, stored as given and kept by snapshots, restores and pool imports. Followed where clients do not follow them themselves -- SMB, SFTP, WebDAV, the web application -- but never out of the share: not an absolute target, not one that climbs above the share's folder, and at most 40 in a row. | Symbolic links |
 | L3-R13 | **Extended attributes** (ADR-0024): `user.*` attributes on files and folders, up to 64 KiB an entry, changed only with a writable grant and kept by snapshots, restores and pool imports; over SMB they hold Windows' file attributes and streams and Macs' metadata. | Extended attributes, alternate data streams |
+| L3-R14 | **Hard links** (ADR-0025): a file or symbolic link can have several names, in one share, made over SMB, NFS and SFTP. Its content, attributes and id are one file's whichever name reached it; it counts once towards the quota and goes with its last name. Link counts show over SMB and NFS. Snapshots, restores and pool imports keep the names together. Directories have one name. | Hard links |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
 
-Out of scope for now: hard links, POSIX ACLs, ownership, byte-range locks
-across protocols, extended attributes over NFS, SFTP and WebDAV, and
+Out of scope for now: POSIX ACLs, ownership, byte-range locks across
+protocols, extended attributes over NFS, SFTP and WebDAV, and
 snapshots over NFS, WebDAV and SFTP.
 
 ## Design
@@ -42,9 +43,11 @@ format every driver writes:
 | Table | Holds |
 | --- | --- |
 | `volumes` | name, profile, quota, used bytes, root inode, current generation, snapshot schedule |
-| `inodes` | volume, parent, name (unique per parent), kind (directory, file or symbolic link), mode, size, times, for files the encoded Layer 2 `FileMeta`, a link's target, the extended attributes (one encoded column), and the generation the record was written in |
+| `inodes` | volume, kind (directory, file or symbolic link), mode, size, times, for files the encoded Layer 2 `FileMeta`, a symbolic link's target, the extended attributes (one encoded column), how many names it has, and the generation the record was written in |
+| `names` | directory, name (the key), the inode it names, and the generation the name was made in: a directory has one, a volume's root none, a file any number (ADR-0025) |
 | `snapshots` | volume, the generation it froze, label, automatic or not, time, lock |
-| `history` | earlier records snapshots still see, with the generations they lived in |
+| `history` | earlier inode records snapshots still see, with the generations they lived in |
+| `names_history` | names snapshots still see, with the generations they lived in |
 | `blocks` | reference count per block id: one per live or history record naming it |
 | `pins` | blocks being stored for a commit, with an expiry |
 | `released` | blocks whose last reference went away, with the time |
@@ -170,8 +173,26 @@ forgets it when the password changes.
 NFS clients make, read and follow symbolic links themselves. Samba follows
 them, inside a share only, and keeps DOS attributes, streams and Mac
 metadata in `user.*` extended attributes, which the mount serves
-(ADR-0024). Neither protocol has owners or hard links; locks hold within a
-protocol only.
+(ADR-0024). Both make hard links, and show link counts (ADR-0025). Neither
+protocol has owners; locks hold within a protocol only.
+
+### Hard links (ADR-0025)
+
+Names live in their own table, so a file can have several. An inode goes
+when its last name does: `meta.Change.Unlink` removes names (a directory's
+with everything below it) and drops the inodes left without one, releasing
+their blocks and usage; `Delete` removes every name of an inode. Renames
+move one name (`RenameUpdate.OldParent`/`OldName`). Every change to an
+inode's names re-counts them into its `links` column after keeping the
+record a snapshot can see, and a name a snapshot can see moves to
+`names_history` when it goes, so snapshots show the names and link counts
+they saw. A restore copies the names of one inode among its entries as names
+of one copy. Lookups read the inode by a scalar subquery on the names table,
+keyed by (directory, name), and do not read the root's record except for
+"/".
+
+NFS handles and FUSE nodes, which name inodes, stay valid while any of the
+inode's names is inside the share (`Volume.PathIn`).
 
 ### Symbolic links and extended attributes (ADR-0024)
 
@@ -249,4 +270,8 @@ a byte each), none on links.
 | Samba: links followed inside the share only; DOS attributes, a Windows stream, Finder info and a resource fork kept, the fork's `._` file hidden from SMB | `smb.TestSMBLinks`, `TestSMBAttributes` |
 | NFS: FSINFO says symbolic links and no hard ones; SYMLINK, READLINK, link attributes; read-only shares | `nfs.TestSymlinks` |
 | SFTP: symlink, readlink and lstat; stat, open, listing and creation through links; none out of the share; rename and removal of the link itself; read-only users | `sftp.TestSymlinks` |
+| Hard links in every driver: names added, counted, removed one at a time and by directory, the last taking the file; renames of one name; snapshots seeing the names they saw, restores keeping them together; linking while writing and snapshotting; the link count matching the names after every case that checks references; upgrades from schema 4 with snapshot history, and from an empty namespace | `metatest` HardLinks, RenamingLinks, HardLinksInSnapshots, ConcurrentLinks (and `checkLinks`); `sqlitemeta.TestNamesFromSchemaFour`, `TestIDsGoOnAfterUpgradingAnEmptyNamespace`, `TestDeletedSnapshotsLeaveNoNames` |
+| vfs: Link, one file through both names, quota once, PathsOf and PathIn (a folder whose name starts with another's is not in it), renames of one name, removal by name and by folder; snapshots and restore | `vfs.TestHardLinks`, `TestHardLinksInSnapshots` |
+| FUSE: `ln`, link counts and one inode number, writes through either name, readers and other shares refused, snapshots read-only; a file named in two shares; a file moved out of the share unreadable through a descriptor opened before | `fuse.TestHardLinks`, `TestMovedOutWhileOpen` |
+| Samba, NFS, SFTP, WebDAV: smbclient's hardlink; LINK, link counts and NFS3ERR_XDEV across shares; OpenSSH's hard link extension, in one share; each name a file | `smb.TestSMBHardLinks`, `nfs.TestHardLinks`, `sftp.TestHardLinks`, `webdav.TestHardLinks` |
 | WebDAV: links followed for GET, PROPFIND and PUT; those leading nowhere left out; DELETE and MOVE act on the link | `webdav.TestSymlinks` |

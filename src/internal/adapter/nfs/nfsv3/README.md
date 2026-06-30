@@ -40,7 +40,11 @@ Changes from upstream:
 - **Links.** FSINFO asks the filesystem which kinds of link it keeps
   (`SupportsLinks() (hard, symbolic bool)`): every `billy.Filesystem` has
   the symlink methods, so upstream always advertised both. A failed SYMLINK
-  keeps its error's meaning, like CREATE and MKDIR.
+  keeps its error's meaning, like CREATE and MKDIR. LINK is rewritten:
+  upstream read its arguments as SYMLINK's (a file handle and a directory
+  operation, RFC 1813) and could not work; it now calls a `Linker`, refuses
+  links across filesystems (`SameFS`, NFS3ERR_XDEV) and read-only ones, and
+  replies with the file's attributes and the directory's wcc data.
 - **A refused MOUNT** no longer asks for a root handle of the filesystem
   it does not have, and a panic in a request handler fails that request,
   not the server. Failed requests are logged at debug level.

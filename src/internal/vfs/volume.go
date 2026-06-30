@@ -30,6 +30,9 @@ type Entry struct {
 	ID int64
 	// Target is a symbolic link's target; "" for anything else.
 	Target string
+	// Links is how many names the entry has: more than 1 for a file with
+	// hard links (ADR-0025), 1 otherwise.
+	Links int
 }
 
 // IsLink reports whether the entry is a symbolic link.
@@ -48,7 +51,7 @@ func (i fileInfo) IsDir() bool        { return i.e.IsDir }
 func (i fileInfo) Sys() any           { return nil }
 
 func entryOf(n meta.Inode, name string) Entry {
-	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID}
+	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1)}
 	switch n.Kind {
 	case meta.Dir:
 		e.Mode |= fs.ModeDir
@@ -154,15 +157,14 @@ func validName(name string) bool {
 	return name != "" && name != "." && name != ".." && len(name) <= 255 && !strings.ContainsAny(name, "/\x00")
 }
 
-// lookup resolves a cleaned path.
+// lookup resolves a cleaned path. The root's record is read only when
+// asked for: below it, its id is all a lookup needs.
 func (v *Volume) lookup(ctx context.Context, p string) (meta.Inode, error) {
-	n, err := v.get(ctx, v.rec.Root)
-	if err != nil {
-		return meta.Inode{}, err
-	}
 	if p == "/" {
-		return n, nil
+		return v.get(ctx, v.rec.Root)
 	}
+	n := meta.Inode{ID: v.rec.Root, Kind: meta.Dir}
+	var err error
 	for _, name := range strings.Split(p[1:], "/") {
 		if n.Kind != meta.Dir {
 			return meta.Inode{}, ErrNotDir
@@ -212,8 +214,9 @@ func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 const maxDepth = 4096
 
 // PathOf returns the current path of the file or directory with the given
-// id (Entry.ID): "/" for the root. It fails with fs.ErrNotExist if there is
-// no such entry in this volume.
+// id (Entry.ID): "/" for the root, and for a file with hard links the path
+// of its first name. It fails with fs.ErrNotExist if there is no such entry
+// in this volume.
 func (v *Volume) PathOf(ctx context.Context, id int64) (string, error) {
 	var names []string
 	for range maxDepth {
@@ -326,10 +329,13 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 	}
 	n, err := v.lookup(ctx, c)
 	if err == nil {
-		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Delete: []int64{n.ID}, RequireEmpty: true})
+		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: []meta.Name{nameOf(n)}, RequireEmpty: true})
 	}
 	return pathErr("remove", c, err)
 }
+
+// nameOf is the name an inode was looked up by.
+func nameOf(n meta.Inode) meta.Name { return meta.Name{Parent: n.Parent, Name: n.Name} }
 
 // RemoveAll deletes p and everything below it. It succeeds if p does not
 // exist. On the root it empties the volume.
@@ -348,21 +354,21 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	if err != nil {
 		return pathErr("removeall", c, err)
 	}
-	ids := []int64{n.ID}
+	names := []meta.Name{nameOf(n)}
 	if c == "/" {
 		kids, err := v.fs.meta.Children(ctx, n.ID)
 		if err != nil {
 			return pathErr("removeall", c, err)
 		}
-		ids = ids[:0]
+		names = names[:0]
 		for _, k := range kids {
-			ids = append(ids, k.ID)
+			names = append(names, nameOf(k))
 		}
-		if len(ids) == 0 {
+		if len(names) == 0 {
 			return nil
 		}
 	}
-	return pathErr("removeall", c, v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Delete: ids}))
+	return pathErr("removeall", c, v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: names}))
 }
 
 // Rename moves oldPath to newPath atomically. An existing file at newPath is
@@ -394,7 +400,7 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	if err != nil {
 		return pathErr("rename", nc, err)
 	}
-	ch := meta.Change{Volume: v.rec.ID, Rename: &meta.RenameUpdate{Inode: src.ID, NewParent: dir.ID, NewName: name}}
+	ch := meta.Change{Volume: v.rec.ID, Rename: &meta.RenameUpdate{Inode: src.ID, OldParent: src.Parent, OldName: src.Name, NewParent: dir.ID, NewName: name}}
 	dst, err := v.fs.meta.Lookup(ctx, dir.ID, name)
 	switch {
 	case err == nil && dst.ID == src.ID:
@@ -404,7 +410,7 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	case err == nil && src.Kind != meta.Dir && dst.Kind == meta.Dir:
 		return pathErr("rename", nc, ErrIsDir)
 	case err == nil:
-		ch.Delete, ch.RequireEmpty = []int64{dst.ID}, true
+		ch.Unlink, ch.RequireEmpty = []meta.Name{nameOf(dst)}, true
 	case !errors.Is(err, fs.ErrNotExist):
 		return pathErr("rename", nc, err)
 	}

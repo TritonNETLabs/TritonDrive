@@ -16,7 +16,7 @@ type Handler interface {
 	Mount(context.Context, net.Conn, MountRequest) (MountStatus, billy.Filesystem, []AuthFlavor)
 
 	// Change can return 'nil' if filesystem is read-only
-	// If the returned value can be cast to `UnixChange`, mknod and link RPCs will be available.
+	// If the returned value can be cast to `UnixChange`, mknod RPCs will be available; LINK needs a `Linker`.
 	Change(billy.Filesystem) billy.Change
 
 	// Optional methods - generic helpers or trivial implementations can be sufficient depending on use case.

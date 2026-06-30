@@ -308,10 +308,7 @@ func TestFileOperations(t *testing.T) {
 		t.Fatal("mkdir of an existing folder")
 	}
 
-	// Unsupported: hard links. Symbolic links are in links_test.go.
-	if err := c.Link("/docs/t.txt", "/docs/l"); err == nil {
-		t.Fatal("hard link supported")
-	}
+	// Links are in links_test.go.
 	if _, err := c.ReadLink("/docs/t.txt"); err == nil {
 		t.Fatal("readlink of a file")
 	}

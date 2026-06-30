@@ -379,7 +379,9 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
             ? "The link will be deleted; what it leads to stays."
             : deleting.dir
               ? "The folder and everything in it will be deleted."
-              : "The file will be deleted."}
+              : deleting.names && deleting.names > 1
+                ? `This name will be deleted. The file has ${deleting.names - 1} other ${deleting.names === 2 ? "name" : "names"}, and stays under ${deleting.names === 2 ? "it" : "them"}.`
+                : "The file will be deleted."}
         </Confirm>
       )}
       {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}

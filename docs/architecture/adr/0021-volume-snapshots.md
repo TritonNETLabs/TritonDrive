@@ -1,6 +1,7 @@
 # ADR-0021: Volume snapshots
 
-**Status:** Accepted — 2026-11-27.
+**Status:** Accepted — 2026-11-27. Amended by ADR-0025: names have a
+history of their own, beside the inode records'.
 
 ## Context
 

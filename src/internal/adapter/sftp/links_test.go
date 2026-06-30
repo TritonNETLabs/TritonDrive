@@ -117,7 +117,50 @@ func TestSymlinks(t *testing.T) {
 	if err := c.Symlink("x", "/new-top-level"); err == nil {
 		t.Fatal("a link beside the shares")
 	}
-	if err := c.Link("/docs/dir/f.txt", "/docs/hard"); err == nil {
-		t.Fatal("a hard link")
+}
+
+// TestHardLinks: OpenSSH's hard link extension makes another name of a
+// file, in the same share only (ADR-0025).
+func TestHardLinks(t *testing.T) {
+	e := newEnv(t)
+	e.vol.WriteFile(ctx, "docs/f.txt", []byte("one file"), 0o644)
+	c := e.client("alice", "pw-a")
+	if err := c.Link("/docs/f.txt", "/docs/g.txt"); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := e.vol.Stat(ctx, "docs/f.txt")
+	b, err := e.vol.Stat(ctx, "docs/g.txt")
+	if err != nil || a.ID != b.ID || b.Links != 2 {
+		t.Fatalf("stored: %+v, %+v, %v", a, b, err)
+	}
+	if err := c.Remove("/docs/f.txt"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.Open("/docs/g.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(f)
+	f.Close()
+	if string(got) != "one file" {
+		t.Fatalf("the other name reads %q", got)
+	}
+	for _, tc := range []struct{ from, to, why string }{
+		{"/docs/g.txt", "/pub/g.txt", "another share"},
+		{"/docs/g.txt", "/g.txt", "beside the shares"},
+		{"/docs", "/docs/d2", "the share's folder"},
+		{"/docs/nothing", "/docs/x", "nothing"},
+		{"/docs/g.txt", "/docs/g.txt", "its own name"},
+	} {
+		if err := c.Link(tc.from, tc.to); err == nil {
+			t.Errorf("a hard link from %s: %s", tc.why, tc.to)
+		}
+	}
+	e.vol.MkdirAll(ctx, "docs/dir", 0o755)
+	if err := c.Link("/docs/dir", "/docs/dir2"); err == nil {
+		t.Fatal("a hard link of a folder")
+	}
+	if err := e.client("bob", "pw-b").Link("/docs/g.txt", "/docs/bobs.txt"); err == nil {
+		t.Fatal("bob made a hard link")
 	}
 }

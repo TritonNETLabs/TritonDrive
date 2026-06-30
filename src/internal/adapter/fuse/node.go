@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -79,13 +78,11 @@ func (n *node) resolve(ctx context.Context, w need) (adapter.Grant, string, sysc
 	if w == write && !g.Writable {
 		return g, "", syscall.EACCES
 	}
-	p, perr := g.Volume.PathOf(ctx, n.id)
+	// Any of the inode's names inside the share will do: one moved out of
+	// it, or a hard link elsewhere, does not count (ADR-0025).
+	p, perr := g.Volume.PathIn(ctx, n.id, g.Root)
 	if perr != nil {
-		return g, "", syscall.ESTALE
-	}
-	root := path.Clean("/" + g.Root)
-	if p != root && root != "/" && !strings.HasPrefix(p, root+"/") {
-		return g, "", syscall.ESTALE // moved out of the share
+		return g, "", syscall.ESTALE // gone, or no longer in the share
 	}
 	return g, p, 0
 }
