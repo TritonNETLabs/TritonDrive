@@ -36,6 +36,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
+	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
 	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
 	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
@@ -128,28 +129,43 @@ func users(t *testing.T, s systemstore.Store) {
 		}
 		return nil
 	})
-	// SMB passwords: a sealed hash and a Unix user id no one else has.
-	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSMB(alice, []byte("sealed-nt"), 100001) })
-	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetUserSMB(admin, []byte("x"), 100001) }); !errors.Is(err, systemstore.ErrExists) {
-		t.Errorf("a second user with the same SMB user id: %v", err)
+	// User ids no one else has, and SMB passwords: a sealed hash.
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.SetUserUID(alice, 100001); err != nil {
+			return err
+		}
+		return tx.SetUserSMB(alice, []byte("sealed-nt"))
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetUserUID(admin, 100001) }); !errors.Is(err, systemstore.ErrExists) {
+		t.Errorf("a second user with the same user id: %v", err)
 	}
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateUser(systemstore.User{Name: "copycat", Created: t0, UID: 100001})
+		return err
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Errorf("a new user with a taken user id: %v", err)
+	}
+	withID := mustUser(t, s, systemstore.User{Name: "dave", Created: t0, UID: 100007})
 	view(t, s, func(tx systemstore.Tx) error {
-		u, err := tx.UserBySMBUID(100001)
-		if err != nil || u.ID != alice || string(u.SMB) != "sealed-nt" || u.SMBUID != 100001 {
-			t.Errorf("UserBySMBUID = %+v, %v", u, err)
+		u, err := tx.UserByUID(100001)
+		if err != nil || u.ID != alice || string(u.SMB) != "sealed-nt" || u.UID != 100001 {
+			t.Errorf("UserByUID = %+v, %v", u, err)
 		}
-		if u, _ := tx.UserByName("admin"); len(u.SMB) != 0 || u.SMBUID != 0 {
-			t.Errorf("a user without an SMB password = %+v", u)
+		if u, _ := tx.UserByName("admin"); len(u.SMB) != 0 || u.UID != 0 {
+			t.Errorf("a user without an id or an SMB password = %+v", u)
 		}
-		if _, err := tx.UserBySMBUID(100002); !errors.Is(err, systemstore.ErrNotFound) {
-			t.Errorf("unknown SMB user id: %v", err)
+		if u, err := tx.UserByUID(100007); err != nil || u.ID != withID {
+			t.Errorf("a user made with an id = %+v, %v", u, err)
+		}
+		if _, err := tx.UserByUID(100002); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("unknown user id: %v", err)
 		}
 		return nil
 	})
-	// Removing the password keeps the id, so it is never handed out again.
-	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSMB(alice, nil, 100001) })
+	// Removing the password keeps the id.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSMB(alice, nil) })
 	view(t, s, func(tx systemstore.Tx) error {
-		if u, err := tx.UserBySMBUID(100001); err != nil || len(u.SMB) != 0 {
+		if u, err := tx.UserByUID(100001); err != nil || len(u.SMB) != 0 {
 			t.Errorf("after removing the password = %+v, %v", u, err)
 		}
 		return nil
@@ -157,7 +173,8 @@ func users(t *testing.T, s systemstore.Store) {
 	for name, fn := range map[string]func(systemstore.Tx) error{
 		"SetUserHash":  func(tx systemstore.Tx) error { return tx.SetUserHash(999, nil) },
 		"SetUserAdmin": func(tx systemstore.Tx) error { return tx.SetUserAdmin(999, true) },
-		"SetUserSMB":   func(tx systemstore.Tx) error { return tx.SetUserSMB(999, nil, 0) },
+		"SetUserSMB":   func(tx systemstore.Tx) error { return tx.SetUserSMB(999, nil) },
+		"SetUserUID":   func(tx systemstore.Tx) error { return tx.SetUserUID(999, 5) },
 		"DeleteUser":   func(tx systemstore.Tx) error { return tx.DeleteUser(999) },
 	} {
 		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
@@ -427,7 +444,7 @@ func shares(t *testing.T, s systemstore.Store) {
 	update(t, s, func(tx systemstore.Tx) error {
 		if _, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/photos", Created: t0,
 			Access: []systemstore.Access{{User: "bob", Writable: false}, {User: "amy", Writable: true}},
-			NFS:    []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}, {Network: "10.0.0.7/32"}}}); err != nil {
+			NFS:    []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}, {Network: "10.0.0.7/32", User: "amy"}}}); err != nil {
 			return err
 		}
 		_, err := tx.CreateShare(systemstore.Share{Name: "docs", Volume: "office", Path: "/", Created: t0})
@@ -471,14 +488,14 @@ func shares(t *testing.T, s systemstore.Store) {
 		if len(g) != 1 || g[0].ID != all[1].ID || g[0].Share != "photos" || g[0].Volume != "media" || g[0].Path != "/photos" || !g[0].Writable || !g[0].Created.Equal(t0) {
 			t.Errorf("GrantsFor = %+v", g)
 		}
-		if n := all[1].NFS; len(n) != 2 || n[0] != (systemstore.NFSAccess{Network: "10.0.0.7/32"}) || n[1] != (systemstore.NFSAccess{Network: "192.168.1.0/24", Writable: true}) {
+		if n := all[1].NFS; len(n) != 2 || n[0] != (systemstore.NFSAccess{Network: "10.0.0.7/32", User: "amy"}) || n[1] != (systemstore.NFSAccess{Network: "192.168.1.0/24", Writable: true}) {
 			t.Errorf("NFS access = %+v", n)
 		}
 		if all[0].NFS == nil || len(all[0].NFS) != 0 {
 			t.Errorf("a share without NFS access = %+v", all[0].NFS)
 		}
 		ng, _ := tx.NFSGrants()
-		if len(ng) != 2 || ng[0] != (systemstore.NFSGrant{ID: all[1].ID, Share: "photos", Volume: "media", Path: "/photos", Network: "10.0.0.7/32"}) || !ng[1].Writable {
+		if len(ng) != 2 || ng[0] != (systemstore.NFSGrant{ID: all[1].ID, Share: "photos", Volume: "media", Path: "/photos", Network: "10.0.0.7/32", User: "amy"}) || !ng[1].Writable || ng[1].User != "" {
 			t.Errorf("NFSGrants = %+v", ng)
 		}
 		return nil
@@ -505,6 +522,25 @@ func shares(t *testing.T, s systemstore.Store) {
 	}); !errors.Is(err, systemstore.ErrNotFound) {
 		t.Errorf("updating a missing share: %v", err)
 	}
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", NFS: []systemstore.NFSAccess{{Network: "fd00::/8", User: "ghost"}}})
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("NFS clients acting as a missing user: %v", err)
+	}
+	// NFS clients acting as a deleted user act as nobody.
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", NFS: []systemstore.NFSAccess{{Network: "fd00::/8", User: "amy"}}}); err != nil {
+			return err
+		}
+		amy, _ := tx.UserByName("amy")
+		return tx.DeleteUser(amy.ID)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if ng, _ := tx.NFSGrants(); len(ng) != 1 || ng[0].User != "" {
+			t.Errorf("NFS clients acting as a deleted user = %+v", ng)
+		}
+		return nil
+	})
 	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteShare("photos") })
 	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.DeleteShare("photos") }); !errors.Is(err, systemstore.ErrNotFound) {
 		t.Errorf("deleting a missing share: %v", err)
@@ -518,6 +554,97 @@ func shares(t *testing.T, s systemstore.Store) {
 		}
 		return nil
 	})
+}
+
+func groups(t *testing.T, s systemstore.Store) {
+	for _, n := range []string{"alice", "bob", "carol"} {
+		mustUser(t, s, systemstore.User{Name: n, Created: t0})
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateGroup(systemstore.Group{Name: "staff", GID: 200001, Members: []string{"bob", "alice"}, Created: t0}); err != nil {
+			return err
+		}
+		_, err := tx.CreateGroup(systemstore.Group{Name: "empty", GID: 200002, Created: t0})
+		return err
+	})
+	for name, g := range map[string]systemstore.Group{
+		"same name": {Name: "staff", GID: 200009, Created: t0},
+		"same id":   {Name: "other", GID: 200001, Created: t0},
+	} {
+		if err := s.Update(ctx, func(tx systemstore.Tx) error { _, err := tx.CreateGroup(g); return err }); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateGroup(systemstore.Group{Name: "ghosts", GID: 200003, Members: []string{"nobody"}, Created: t0})
+		return err
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a member who is not a user: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		all, err := tx.Groups()
+		if err != nil || len(all) != 2 || all[0].Name != "empty" || len(all[0].Members) != 0 || all[0].Members == nil ||
+			all[1].Name != "staff" || all[1].GID != 200001 || fmt.Sprint(all[1].Members) != "[alice bob]" || !all[1].Created.Equal(t0) {
+			t.Errorf("Groups = %+v, %v", all, err)
+		}
+		if g, err := tx.Group("staff"); err != nil || fmt.Sprint(g.Members) != "[alice bob]" {
+			t.Errorf("Group = %+v, %v", g, err)
+		}
+		if g, err := tx.GroupByGID(200002); err != nil || g.Name != "empty" {
+			t.Errorf("GroupByGID = %+v, %v", g, err)
+		}
+		if _, err := tx.Group("nope"); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("unknown group: %v", err)
+		}
+		if _, err := tx.GroupByGID(1); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("unknown group id: %v", err)
+		}
+		if g, err := tx.GroupsOf("alice"); err != nil || len(g) != 1 || g[0].Name != "staff" || g[0].GID != 200001 {
+			t.Errorf("GroupsOf = %+v, %v", g, err)
+		}
+		if g, err := tx.GroupsOf("carol"); err != nil || len(g) != 0 {
+			t.Errorf("GroupsOf a user in none = %+v, %v", g, err)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetGroupMembers("empty", []string{"carol", "alice", "carol"}) })
+	view(t, s, func(tx systemstore.Tx) error {
+		if g, _ := tx.GroupsOf("alice"); len(g) != 2 || g[0].Name != "empty" || g[1].Name != "staff" {
+			t.Errorf("GroupsOf after SetGroupMembers = %+v", g)
+		}
+		return nil
+	})
+	// A deleted user leaves their groups; a deleted group, its members.
+	update(t, s, func(tx systemstore.Tx) error {
+		a, _ := tx.UserByName("alice")
+		if err := tx.DeleteUser(a.ID); err != nil {
+			return err
+		}
+		return tx.DeleteGroup("empty")
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if g, _ := tx.Group("staff"); fmt.Sprint(g.Members) != "[bob]" {
+			t.Errorf("a deleted user is still a member: %+v", g)
+		}
+		if g, _ := tx.GroupsOf("carol"); len(g) != 0 {
+			t.Errorf("a deleted group is still listed: %+v", g)
+		}
+		return nil
+	})
+	for name, fn := range map[string]func(systemstore.Tx) error{
+		"SetGroupMembers": func(tx systemstore.Tx) error { return tx.SetGroupMembers("nope", nil) },
+		"DeleteGroup":     func(tx systemstore.Tx) error { return tx.DeleteGroup("nope") },
+		"a missing member": func(tx systemstore.Tx) error {
+			return tx.SetGroupMembers("staff", []string{"bob", "nobody"})
+		},
+	} {
+		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := s.View(ctx, func(tx systemstore.Tx) error { return tx.DeleteGroup("staff") }); err == nil {
+		t.Error("a view deleted a group")
+	}
 }
 
 func states(t *testing.T, s systemstore.Store) {
@@ -681,11 +808,23 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if err := tx.SetSetting("google.client", []byte("sealed")); err != nil {
 			return err
 		}
-		if err := tx.SetUserSMB(bob, []byte("sealed-nt"), 100001); err != nil {
+		if err := tx.SetUserSMB(bob, []byte("sealed-nt")); err != nil {
+			return err
+		}
+		for name, uid := range map[string]int64{"alice": 100001, "bob": 100002, "carol": 100003} {
+			u, _ := tx.UserByName(name)
+			if err := tx.SetUserUID(u.ID, uid); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.CreateGroup(systemstore.Group{Name: "staff", GID: 200001, Members: []string{"alice", "bob"}, Created: t0}); err != nil {
+			return err
+		}
+		if _, err := tx.CreateGroup(systemstore.Group{Name: "ops", GID: 200002, Created: t0}); err != nil {
 			return err
 		}
 		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}}})
+			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}})
 		return err
 	})
 	snap := filepath.Join(t.TempDir(), "system.db")
@@ -695,7 +834,15 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	if err := from.Export(ctx, snap); err == nil {
 		t.Fatal("exported over an existing file")
 	}
-	mustUser(t, into, systemstore.User{Name: "bob", Hash: []byte("local"), Created: t0}) // already here: kept
+	mustUser(t, into, systemstore.User{Name: "bob", Hash: []byte("local"), Created: t0, UID: 100009}) // already here: kept, with the imported id
+	mustUser(t, into, systemstore.User{Name: "root2", Created: t0, UID: 100001})                      // holds an imported id: loses it
+	update(t, into, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateGroup(systemstore.Group{Name: "local", GID: 200002, Created: t0}); err != nil {
+			return err
+		}
+		_, err := tx.CreateGroup(systemstore.Group{Name: "staff", GID: 200005, Created: t0})
+		return err
+	})
 	users, shares, err := into.Merge(ctx, snap)
 	if err != nil || users != 2 || shares != 1 {
 		t.Fatalf("Merge = %d users, %d shares, %v", users, shares, err)
@@ -714,8 +861,26 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].Network != "192.168.1.0/24" || !g[0].Writable {
 			t.Errorf("merged NFS access = %+v", g)
 		}
-		if _, err := tx.UserBySMBUID(100001); !errors.Is(err, systemstore.ErrNotFound) {
-			t.Errorf("an SMB password was merged: %v", err)
+		if b, _ := tx.UserByName("bob"); len(b.SMB) != 0 || b.UID != 100002 {
+			t.Errorf("merged bob = %+v; want the imported id and no SMB password", b)
+		}
+		if a, _ := tx.UserByName("alice"); a.UID != 100001 {
+			t.Errorf("merged alice's id = %d", a.UID)
+		}
+		if r, _ := tx.UserByName("root2"); r.UID != 0 {
+			t.Errorf("a user holding an imported id kept it: %d", r.UID)
+		}
+		if g, err := tx.Group("staff"); err != nil || g.GID != 200001 || fmt.Sprint(g.Members) != "[alice bob]" {
+			t.Errorf("merged staff = %+v, %v", g, err)
+		}
+		if g, err := tx.Group("ops"); err != nil || g.GID != 200002 {
+			t.Errorf("merged ops = %+v, %v", g, err)
+		}
+		if g, err := tx.Group("local"); err != nil || g.GID != -200002 {
+			t.Errorf("a group holding an imported id = %+v, %v; want it marked negative", g, err)
+		}
+		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].User != "carol" {
+			t.Errorf("merged NFS user = %+v", g)
 		}
 		if v, ok, _ := tx.Setting("google.client"); !ok || string(v) != "sealed" {
 			t.Errorf("merged setting = %q %v", v, ok)

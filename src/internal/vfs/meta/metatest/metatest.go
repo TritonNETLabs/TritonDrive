@@ -62,6 +62,9 @@ func Run(t *testing.T, open Opener) {
 		"RenamingLinks":                 s.renamingLinks,
 		"HardLinksInSnapshots":          s.hardLinksInSnapshots,
 		"ConcurrentLinks":               s.concurrentLinks,
+		"Owners":                        s.owners,
+		"OwnersInSnapshots":             s.ownersInSnapshots,
+		"ConcurrentOwners":              s.concurrentOwners,
 	} {
 		t.Run(name, fn)
 	}
@@ -615,6 +618,10 @@ func (x *suite) closed(t *testing.T) {
 	_, checks["Symlink"] = s.Symlink(ctx, v.ID, v.Root, "l", "t")
 	_, checks["Link"] = s.Link(ctx, v.ID, v.Root, v.Root, "l")
 	_, checks["Names"] = s.Names(ctx, v.Root)
+	_, checks["CreateNew"] = s.CreateNew(ctx, v.ID, v.Root, "n", meta.New{Kind: meta.File})
+	checks["SetOwner"] = s.SetOwner(ctx, v.Root, 1, 1)
+	_, checks["SetACL"] = s.SetACL(ctx, v.Root, []byte("x"))
+	_, checks["ACL"] = s.ACL(ctx, 1)
 	_, checks["NamesAt"] = s.NamesAt(ctx, meta.View{Volume: v.ID, Gen: 1}, v.Root)
 	checks["SetXattr"] = s.SetXattr(ctx, v.Root, "user.a", nil, meta.XattrAny)
 	checks["RemoveXattr"] = s.RemoveXattr(ctx, v.Root, "user.a")

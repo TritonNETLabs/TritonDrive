@@ -188,7 +188,7 @@ func TestReadWriteAndTree(t *testing.T) {
 	e.must(alice, "rm media/d/moved.txt && rmdir media/d")
 	e.refused(alice, "cat secret.txt", "No such file")
 	e.refused(alice, "cat media/../secret.txt", "No such file")
-	if got := e.must(alice, "stat -c '%U %a' media media/hello.txt"); got != "root 777\nroot 666" {
+	if got := e.must(alice, "stat -c '%U %a' media media/hello.txt"); got != "nobody 777\nnobody 666" {
 		t.Fatalf("owners and modes = %q", got)
 	}
 	if n := e.obs.Bytes("media smb in"); n < 10000 {

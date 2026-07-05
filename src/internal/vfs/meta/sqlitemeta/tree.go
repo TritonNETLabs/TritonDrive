@@ -3,6 +3,7 @@ package sqlitemeta
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -23,9 +24,9 @@ const (
 	// tables; iCols the same, qualified, for queries that join names. links
 	// counts the inode's names, kept with every change to them, so the
 	// history has it as snapshots saw it.
-	inodeCols = `id, volume, kind, mode, size, mtime, ctime, content, target, xattrs, links`
+	inodeCols = `id, volume, kind, mode, size, mtime, ctime, content, target, xattrs, links, owner, grp, acl`
 	histCols  = inodeCols + `, born, died`
-	iCols     = `i.id, i.volume, i.kind, i.mode, i.size, i.mtime, i.ctime, i.content, i.target, i.xattrs, i.links`
+	iCols     = `i.id, i.volume, i.kind, i.mode, i.size, i.mtime, i.ctime, i.content, i.target, i.xattrs, i.links, i.owner, i.grp, i.acl`
 	// named selects inodes by a name, with that name, for listings.
 	named = `SELECT ` + iCols + `, n.parent, n.name FROM names n JOIN inodes i ON i.id = n.inode WHERE `
 	// lookupSQL selects the inode a name names. A scalar subquery, not a
@@ -45,7 +46,8 @@ func scanInode(row scanner, extra ...any) (meta.Inode, error) {
 	var n meta.Inode
 	var mt, ct int64
 	var xattrs []byte
-	err := row.Scan(append([]any{&n.ID, &n.Volume, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content, &n.Target, &xattrs, &n.Links}, extra...)...)
+	err := row.Scan(append([]any{&n.ID, &n.Volume, &n.Kind, &n.Mode, &n.Size, &mt, &ct, &n.Content, &n.Target, &xattrs, &n.Links,
+		&n.Owner, &n.Group, &n.ACLID}, extra...)...)
 	if err != nil {
 		return n, err
 	}
@@ -179,17 +181,26 @@ func checkDir(ctx context.Context, tx *sql.Tx, volume, id int64) error {
 
 // Create implements meta.Store.
 func (s *Store) Create(ctx context.Context, volume, parent int64, name string, kind meta.Kind, mode uint32) (meta.Inode, error) {
-	return s.create(ctx, meta.Inode{Volume: volume, Parent: parent, Name: name, Kind: kind, Mode: mode})
+	return s.CreateNew(ctx, volume, parent, name, meta.New{Kind: kind, Mode: mode})
 }
 
 // Symlink implements meta.Store.
 func (s *Store) Symlink(ctx context.Context, volume, parent int64, name, target string) (meta.Inode, error) {
-	return s.create(ctx, meta.Inode{Volume: volume, Parent: parent, Name: name, Kind: meta.Symlink, Mode: 0o777,
-		Size: int64(len(target)), Target: target})
+	return s.CreateNew(ctx, volume, parent, name, meta.New{Kind: meta.Symlink, Target: target})
 }
 
-// create adds n under its parent, touching the parent's times.
-func (s *Store) create(ctx context.Context, n meta.Inode) (meta.Inode, error) {
+// CreateNew implements meta.Store.
+func (s *Store) CreateNew(ctx context.Context, volume, parent int64, name string, nw meta.New) (meta.Inode, error) {
+	n := meta.Inode{Volume: volume, Parent: parent, Name: name, Kind: nw.Kind, Mode: nw.Mode, Owner: nw.Owner, Group: nw.Group}
+	if nw.Kind == meta.Symlink {
+		n.Mode, n.Size, n.Target = 0o777, int64(len(nw.Target)), nw.Target
+	}
+	return s.create(ctx, n, nw.ACL)
+}
+
+// create adds n under its parent, with the encoded ACL acl, touching the
+// parent's times.
+func (s *Store) create(ctx context.Context, n meta.Inode, acl []byte) (meta.Inode, error) {
 	now := s.now()
 	err := s.db.Write(ctx, func(tx *sql.Tx) error {
 		if err := checkDir(ctx, tx, n.Volume, n.Parent); err != nil {
@@ -199,9 +210,13 @@ func (s *Store) create(ctx context.Context, n meta.Inode) (meta.Inode, error) {
 		if err != nil {
 			return err
 		}
+		if n.ACLID, err = aclID(ctx, tx, acl); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO inodes (volume, kind, mode, size, mtime, ctime, content, target, links, born) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?)`,
-			n.Volume, n.Kind, n.Mode, n.Size, ts(now), ts(now), n.Target, gen)
+			`INSERT INTO inodes (volume, kind, mode, size, mtime, ctime, content, target, links, born, owner, grp, acl)
+			VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 1, ?, ?, ?, ?)`,
+			n.Volume, n.Kind, n.Mode, n.Size, ts(now), ts(now), n.Target, gen, n.Owner, n.Group, n.ACLID)
 		if err != nil {
 			return err
 		}
@@ -301,6 +316,72 @@ func (s *Store) Link(ctx context.Context, volume, id, parent int64, name string)
 		return err
 	})
 	return n, err
+}
+
+// aclID returns the id of the ACL encoded as acl, storing it if no inode
+// has it yet; 0 for nil. The triggers count its users.
+func aclID(ctx context.Context, tx *sql.Tx, acl []byte) (int64, error) {
+	if acl == nil {
+		return 0, nil
+	}
+	sum := sha256.Sum256(acl)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO acls (hash, body) VALUES (?, ?) ON CONFLICT (hash) DO NOTHING`, sum[:], acl); err != nil {
+		return 0, err
+	}
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM acls WHERE hash = ?`, sum[:]).Scan(&id)
+	return id, err
+}
+
+// SetOwner implements meta.Store.
+func (s *Store) SetOwner(ctx context.Context, id, owner, group int64) error {
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.preserve(ctx, tx, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE inodes SET owner = ?, grp = ?, ctime = ? WHERE id = ?`, owner, group, ts(s.now()), id)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
+		}
+		return nil
+	})
+}
+
+// SetACL implements meta.Store.
+func (s *Store) SetACL(ctx context.Context, id int64, acl []byte) (meta.Inode, error) {
+	var n meta.Inode
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		if err := s.preserve(ctx, tx, id); err != nil {
+			return err
+		}
+		aid, err := aclID(ctx, tx, acl)
+		if err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE inodes SET acl = ?, ctime = ? WHERE id = ?`, aid, ts(s.now()), id)
+		if err != nil {
+			return err
+		}
+		if c, _ := res.RowsAffected(); c == 0 {
+			return fmt.Errorf("%w: inode %d", meta.ErrNotExist, id)
+		}
+		n, err = scanNamed(tx.QueryRowContext(ctx, getSQL, id))
+		return err
+	})
+	return n, err
+}
+
+// ACL implements meta.Store.
+func (s *Store) ACL(ctx context.Context, id int64) ([]byte, error) {
+	var body []byte
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM acls WHERE id = ?`, id).Scan(&body)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: ACL %d", meta.ErrNotExist, id)
+	}
+	return body, err
 }
 
 // SetAttr implements meta.Store.
@@ -761,9 +842,9 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		if err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, kind, mode, size, mtime, ctime, content, target, xattrs, links, born)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-			volume, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, n.Target, xattrs, gen)
+		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, kind, mode, size, mtime, ctime, content, target, xattrs, links, born, owner, grp, acl)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+			volume, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, n.Target, xattrs, gen, n.Owner, n.Group, n.ACLID)
 		if err != nil {
 			return 0, err
 		}

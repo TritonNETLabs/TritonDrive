@@ -14,9 +14,11 @@
 // every request (vfs.Volume.PathOf), so a file renamed or moved by another
 // protocol is still found, and one moved out of the share is not.
 //
-// Everything appears owned by root with every permission bit set: the
-// grants decide, and Samba's own permission checks must not get in their
-// way. Hard links are made here and counted (ADR-0025): a file's names in
+// Entries show their owners and groups (ADR-0026), and every permission
+// bit: the grants and ACLs decide, as the volume checks them for the user
+// each request acts for, and Samba's own checks of modes must not get in
+// their way. Samba reads and writes ACLs through an extended attribute the
+// mount answers from the volume's ACLs (acl.go). Hard links are made here and counted (ADR-0025): a file's names in
 // one share are one node, as the kernel expects of a hard link. Symbolic
 // links and user.* extended attributes are stored (ADR-0024):
 // Samba keeps DOS attributes, Windows streams and Mac metadata in the
@@ -282,6 +284,7 @@ func attr(share int64, e vfs.Entry, out *fuse.Attr) {
 	out.Blocks = (out.Size + 511) / 512
 	out.Blksize = 1 << 20
 	out.Nlink = uint32(max(e.Links, 1))
+	out.Uid, out.Gid = ids(e)
 	out.Mode = syscall.S_IFREG | 0o666
 	switch {
 	case e.IsDir:
@@ -352,7 +355,7 @@ func (r *root) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 	if err != 0 {
 		return nil, syscall.ENOENT
 	}
-	e, serr := g.Volume.Stat(ctx, g.Root)
+	e, serr := g.Volume.Stat(g.Context(ctx), g.Root)
 	if serr != nil {
 		return nil, errno(serr)
 	}

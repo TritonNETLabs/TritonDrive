@@ -42,7 +42,15 @@ type Grant struct {
 	Root   string
 	// Writable is false for read-only access.
 	Writable bool
+	// Actor is who uses the share: the user, with their groups, whom ACLs
+	// are checked for and who owns what they make (ADR-0026). NFS clients
+	// act as the user their network's access names, or nobody.
+	Actor vfs.Actor
 }
+
+// Context returns ctx acting as the grant's actor, for the volume's
+// operations.
+func (g Grant) Context(ctx context.Context) context.Context { return vfs.WithActor(ctx, g.Actor) }
 
 // Path maps a path inside the share to a path in the volume. However many
 // ".." elements p holds, the result stays inside Root.
@@ -80,11 +88,21 @@ type SMBUser struct {
 	NT   []byte // the NT hash of their SMB password
 }
 
+// SMBGroup is a group as Samba needs it: the Unix group its members' SMB
+// sessions are in, so Samba's own checks of ACLs see it (ADR-0026).
+type SMBGroup struct {
+	Name    string
+	GID     int64
+	Members []string // user names
+}
+
 // SMBDirectory is what the SMB adapter asks.
 type SMBDirectory interface {
 	Directory
 	// SMBUsers lists the users who have an SMB password.
 	SMBUsers(ctx context.Context) ([]SMBUser, error)
+	// SMBGroups lists every group.
+	SMBGroups(ctx context.Context) ([]SMBGroup, error)
 	// SMBUser returns the user Samba acts as with a Unix user id; ErrDenied
 	// if there is none, or they no longer have an SMB password.
 	SMBUser(ctx context.Context, uid int64) (string, error)
@@ -96,7 +114,7 @@ type SMBDirectory interface {
 	// away before asking.
 	ShareUsers(ctx context.Context) (map[string]map[string]bool, error)
 	// Changed returns a channel that is closed at the next change to
-	// users, shares or SMB passwords.
+	// users, groups, shares or SMB passwords.
 	Changed() <-chan struct{}
 }
 

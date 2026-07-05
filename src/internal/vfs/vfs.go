@@ -143,6 +143,7 @@ type FS struct {
 	blocks blockstore.BlockStore
 	engine *crypto.Engine
 	locks  keylock.Map[int64] // per-inode commit locks
+	acls   aclCache
 }
 
 // blocksOf decodes a file's stored content into its blocks.

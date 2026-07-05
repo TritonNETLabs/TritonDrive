@@ -41,6 +41,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 )
 
 // Config configures an NFS server.
@@ -294,7 +295,9 @@ func (h *handler) fs(ctx context.Context, g adapter.Grant) *shareFS {
 	if !ok {
 		cred = nfsv3.UnixCred{UID: 65534, GID: 65534}
 	}
-	return &shareFS{h: h, ctx: ctx, g: g, cred: cred}
+	// The share's operations act as the user the client's network acts
+	// as, or nobody (ADR-0026), whatever user id the client sent.
+	return &shareFS{h: h, ctx: g.Context(ctx), g: g, cred: cred}
 }
 
 // ---- Open files ----------------------------------------------------------------------
@@ -332,6 +335,21 @@ type failure struct {
 // changed elsewhere or is needed for writing -- with its lock held.
 func (h *handler) open(sf *shareFS, rel string, e vfs.Entry, write bool) (*openFile, error) {
 	key := fileKey{sf.g.ID, e.ID}
+	// An open file is shared by every client: one whose ACL lets this
+	// client's user in is used only if it may (ADR-0026).
+	if e.HasACL {
+		m, err := sf.g.Volume.Access(sf.ctx, sf.g.Path(rel))
+		if err != nil {
+			return nil, err
+		}
+		want := acl.ReadData
+		if write {
+			want = acl.WriteData
+		}
+		if m&want != want {
+			return nil, fs.ErrPermission
+		}
+	}
 	for {
 		h.mu.Lock()
 		of := h.files[key]

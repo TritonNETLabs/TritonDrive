@@ -121,6 +121,12 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/files/{volume}/mkdir", a.mkdir)
 	auth("POST /api/files/{volume}/move", a.move)
 	auth("POST /api/files/{volume}/restore", a.restore)
+	auth("GET /api/files/{volume}/permissions", a.permissions)
+	auth("PUT /api/files/{volume}/permissions", a.setPermissions)
+	auth("GET /api/groups", a.groups)
+	auth("POST /api/groups", a.createGroup)
+	auth("PUT /api/groups/{name}", a.setGroup)
+	auth("DELETE /api/groups/{name}", a.deleteGroup)
 
 	auth("POST /api/recovery-key", a.recoveryKey)
 	m.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +165,13 @@ func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 				fail(w, http.StatusForbidden, "admin_only", "only administrators may do this")
 				return
 			}
-			r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, u))
+			ctx := context.WithValue(r.Context(), ctxKey{}, u)
+			if level == levelAdmin {
+				// The file browser acts as the server, which no ACL keeps
+				// out; what an administrator makes is theirs (ADR-0026).
+				ctx = vfs.WithActor(ctx, vfs.Actor{User: u.UID, System: true})
+			}
+			r = r.WithContext(ctx)
 		}
 		h(w, r)
 	})
@@ -852,14 +864,31 @@ type entryJSON struct {
 	// Names is how many names a file with hard links has (ADR-0025);
 	// omitted for one.
 	Names int `json:"names,omitempty"`
+	// Owner and Group are the owner's and group's names, or #id for ones
+	// that no longer exist; omitted for none. ACL marks an entry with
+	// permissions of its own (ADR-0026).
+	Owner string `json:"owner,omitempty"`
+	Group string `json:"group,omitempty"`
+	ACL   bool   `json:"acl,omitempty"`
 }
 
-func entryOut(e vfs.Entry) entryJSON {
-	j := entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime, Link: e.Target}
+func entryOut(e vfs.Entry, names server.IDNames) entryJSON {
+	j := entryJSON{Name: e.Name, Size: e.Size, Dir: e.IsDir, Mode: e.Mode.String(), Modified: e.ModTime, Link: e.Target,
+		Owner: nameOf(e.Owner, names.Users), Group: nameOf(e.Group, names.Groups), ACL: e.HasACL}
 	if e.Links > 1 {
 		j.Names = e.Links
 	}
 	return j
+}
+
+func nameOf(id int64, names map[int64]string) string {
+	if id == 0 {
+		return ""
+	}
+	if n, ok := names[id]; ok {
+		return n
+	}
+	return "#" + strconv.FormatInt(id, 10)
 }
 
 // at resolves p in v, following symbolic links inside the volume -- the
@@ -933,9 +962,13 @@ func (a *API) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entries, err := v.List(r.Context(), dir)
+	var names server.IDNames
+	if err == nil {
+		names, err = a.S.Names(r.Context())
+	}
 	out := []entryJSON{}
 	for _, e := range entries {
-		j := entryOut(e)
+		j := entryOut(e, names)
 		if e.IsLink() {
 			to, err := at(r, v, path.Join(dir, e.Name), true)
 			if err == nil {
@@ -1015,7 +1048,11 @@ func (a *API) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	e, err := v.Stat(r.Context(), p)
-	a.respond(w, r, http.StatusCreated, entryOut(e), err)
+	var names server.IDNames
+	if err == nil {
+		names, err = a.S.Names(r.Context())
+	}
+	a.respond(w, r, http.StatusCreated, entryOut(e, names), err)
 }
 
 func (a *API) mkdir(w http.ResponseWriter, r *http.Request) {

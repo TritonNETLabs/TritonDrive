@@ -100,6 +100,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+	// The share's operations act as the user (ADR-0026).
+	r = r.WithContext(g.Context(r.Context()))
 	dav := &xwebdav.Handler{
 		Prefix:     h.Prefix + "/" + share,
 		FileSystem: FileSystem{Grant: g},

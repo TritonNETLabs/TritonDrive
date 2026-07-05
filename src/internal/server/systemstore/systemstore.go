@@ -39,11 +39,23 @@ type User struct {
 	// not linked.
 	Issuer, Subject string
 	// SMB is the sealed NT hash of the user's SMB password; empty when they
-	// have none. SMBUID is the Unix user id Samba acts as for them,
-	// allocated with their first SMB password and never given to anyone
-	// else; 0 if none.
-	SMB    []byte
-	SMBUID int64
+	// have none.
+	SMB []byte
+	// UID is the user's numeric id: the owner of the files they make, in
+	// ACL entries, and the Unix user Samba acts as for them (ADR-0026).
+	// Never given to anyone else; 0 until one is given.
+	UID int64
+}
+
+// Group is a set of users that ACL entries can name (ADR-0026).
+type Group struct {
+	ID   int64
+	Name string
+	// GID is the group's numeric id, in ACL entries and as the Unix group
+	// Samba sees; never given to another group.
+	GID     int64
+	Members []string // user names, sorted; nil from GroupsOf
+	Created time.Time
 }
 
 // Session is a signed-in browser.
@@ -103,10 +115,15 @@ type Access struct {
 }
 
 // NFSAccess lets NFS clients in a network use a share. NFS has no user
-// sign-in, so access is by client address.
+// sign-in, so access is by client address, and the clients act as one
+// user, whatever user ids they send (ADR-0026).
 type NFSAccess struct {
 	Network  string // a CIDR prefix, such as 192.168.1.0/24
 	Writable bool
+	// User is who the clients act as: the owner of what they make, and
+	// whom ACLs are checked for; "" for nobody, whom only entries for
+	// everyone let in.
+	User string
 }
 
 // Grant is a share as one of its users may use it.
@@ -122,6 +139,7 @@ type NFSGrant struct {
 	ID                           int64 // the share's id
 	Share, Volume, Path, Network string
 	Writable                     bool
+	User                         string // who the clients act as; "" for nobody
 }
 
 // OAuthState is a Google sign-in in progress, started by an administrator.
@@ -166,19 +184,35 @@ type Tx interface {
 	UserByIdentity(issuer, subject string) (User, error)
 	CountUsers() (int, error)
 	CountAdmins() (int, error)
-	// CreateUser adds a user and returns its id; ErrExists if the name or
-	// the identity is taken.
+	// CreateUser adds a user, with u.UID unless it is 0, and returns its
+	// id; ErrExists if the name, the identity or the user id is taken.
 	CreateUser(u User) (int64, error)
 	SetUserHash(id int64, hash []byte) error
 	SetUserAdmin(id int64, admin bool) error
-	// SetUserSMB sets a user's sealed SMB hash (nil removes it) and SMB
-	// user id; ErrExists if another user has that id.
-	SetUserSMB(id int64, sealed []byte, uid int64) error
-	// UserBySMBUID returns the user Samba acts as with a Unix user id.
-	UserBySMBUID(uid int64) (User, error)
-	// DeleteUser removes a user with their sessions, share access and
-	// login links.
+	// SetUserSMB sets a user's sealed SMB hash; nil removes it.
+	SetUserSMB(id int64, sealed []byte) error
+	// SetUserUID gives a user a user id; ErrExists if another user has it.
+	SetUserUID(id, uid int64) error
+	// UserByUID returns the user with a user id.
+	UserByUID(uid int64) (User, error)
+	// DeleteUser removes a user with their sessions, share access, group
+	// memberships and login links; NFS access acting as them acts as
+	// nobody.
 	DeleteUser(id int64) error
+
+	// Groups.
+	Groups() ([]Group, error) // by name, with members
+	Group(name string) (Group, error)
+	GroupByGID(gid int64) (Group, error)
+	// CreateGroup adds a group with its members and returns its id;
+	// ErrExists if the name or the group id is taken, ErrNotFound if a
+	// member is not a user.
+	CreateGroup(g Group) (int64, error)
+	// SetGroupMembers replaces a group's members.
+	SetGroupMembers(name string, members []string) error
+	DeleteGroup(name string) error
+	// GroupsOf lists the groups a user is in, by name, without members.
+	GroupsOf(user string) ([]Group, error)
 
 	// Sessions.
 	CreateSession(s Session) error
@@ -238,10 +272,14 @@ type Store interface {
 	// not exist, in the portable snapshot format: a SQLite database with
 	// sqlitesystem's schema.
 	Export(ctx context.Context, path string) error
-	// Merge copies users (with their identity links), shares, share access
-	// and settings from an exported snapshot -- possibly from an older
-	// schema -- keeping records that already exist here. It returns how many
-	// users and shares were added.
+	// Merge copies users (with their identity links and user ids), groups,
+	// shares, share access and settings from an exported snapshot --
+	// possibly from an older schema -- keeping records that already exist
+	// here. The imported user and group ids win: a user or group here with
+	// the same name takes the imported id, and one holding an imported id
+	// under another name loses it (a user's becomes 0, a group's negative)
+	// for the caller to give it a new one. It returns how many users and
+	// shares were added.
 	Merge(ctx context.Context, path string) (users, shares int, err error)
 	// Close releases the store.
 	Close() error

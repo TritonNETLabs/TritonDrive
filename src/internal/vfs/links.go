@@ -54,8 +54,13 @@ func (v *Volume) Symlink(ctx context.Context, target, p string) error {
 		return pathErr("symlink", p, err)
 	}
 	dir, name, err := v.parent(ctx, c)
+	var nw meta.New
 	if err == nil {
-		_, err = v.fs.meta.Symlink(ctx, v.rec.ID, dir.ID, name, target)
+		nw, err = v.newInode(ctx, dir, meta.Symlink, 0o777)
+	}
+	if err == nil {
+		nw.Target = target
+		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
 	}
 	return pathErr("symlink", c, err)
 }
@@ -179,6 +184,10 @@ func (v *Volume) Resolve(ctx context.Context, root, p string, followLast bool) (
 
 // ---- Extended attributes ----------------------------------------------------------
 
+// reservedXattrs starts the names of attributes no volume stores: the
+// FUSE mount answers user.tritondrive.acl from ACLs (ADR-0026).
+const reservedXattrs = "user.tritondrive."
+
 // checkXattrName fails unless name is an attribute this package stores.
 func checkXattrName(name string) error {
 	switch {
@@ -186,6 +195,8 @@ func checkXattrName(name string) error {
 		return ErrAttrNotSupported
 	case len(name) == len(XattrPrefix) || len(name) > MaxXattrName || strings.IndexByte(name, 0) >= 0:
 		return fs.ErrInvalid
+	case strings.HasPrefix(name, reservedXattrs):
+		return fs.ErrPermission
 	}
 	return nil
 }
@@ -203,6 +214,9 @@ func (v *Volume) attrTarget(ctx context.Context, p, name string, write bool) (me
 		return meta.Inode{}, p, err
 	}
 	n, err := v.lookup(ctx, c)
+	if err == nil {
+		err = v.allow(ctx, n, xattrRight(name, write))
+	}
 	return n, c, err
 }
 

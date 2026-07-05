@@ -216,6 +216,10 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		sys.Close()
 		return nil, fmt.Errorf("server: %w", err)
 	}
+	if err := s.ensureIDs(ctx); err != nil {
+		sys.Close()
+		return nil, fmt.Errorf("server: %w", err)
+	}
 	if err := m.Register(&poolCollector{s: s}); err != nil {
 		sys.Close()
 		return nil, fmt.Errorf("server: metrics: %w", err)

@@ -227,6 +227,9 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 	if err == nil {
 		err = v.writable()
 	}
+	if err == nil && !ActorOf(ctx).System {
+		err = fs.ErrPermission // administrators restore, from the web application
+	}
 	if err != nil {
 		return "", pathErr("restore", p, err)
 	}

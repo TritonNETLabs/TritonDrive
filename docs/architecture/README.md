@@ -122,7 +122,9 @@ of them (`adapter/fuse`, ADR-0020), all asking the control plane who may see
 what on every request. Symbolic links and extended attributes live in the
 namespace's records; only `Volume.Resolve` follows a link, never out of a
 share (ADR-0024). Names live in a table of their own, so a file can have
-several (hard links, ADR-0025).
+several (hard links, ADR-0025). Every file may have an owner, a group and an
+ACL, checked in `vfs` for the user each request acts for, whatever the
+protocol (ADR-0026).
 
 Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
 users, accounts (credentials sealed by Layer 2), shares and the pool's
@@ -144,7 +146,7 @@ Bottom up, and resist adding adapters early:
    [layer4.md](layer4.md); SMB ✅ and NFS ✅ (ADR-0020); volume snapshots ✅
    (ADR-0021); small blocks packed ✅ (ADR-0022); fetching ahead ✅
    (ADR-0023); symbolic links and extended attributes ✅ (ADR-0024); hard
-   links ✅ (ADR-0025). Next: cloud KMS.
+   links ✅ (ADR-0025); owners and ACLs ✅ (ADR-0026). Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

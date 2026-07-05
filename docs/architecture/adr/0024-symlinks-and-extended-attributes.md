@@ -1,7 +1,8 @@
 # ADR-0024: Symbolic links and extended attributes
 
 **Status:** Accepted — 2026-11-28. Amends ADR-0020, whose shares kept no
-links or extended attributes. Amended by ADR-0025: hard links are kept.
+links or extended attributes. Amended by ADR-0025: hard links are kept;
+and by ADR-0026: Samba keeps ACLs, through an attribute no volume stores.
 
 ## Context
 

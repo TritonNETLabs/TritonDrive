@@ -240,7 +240,7 @@ func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (i
 				return fmt.Errorf("%w: no free user name for %s", ErrConflict, base)
 			}
 		}
-		uid, err = tx.CreateUser(systemstore.User{Name: name, Admin: admin, Created: s.now(), Issuer: id.Issuer, Subject: id.Subject})
+		uid, _, err = newUser(tx, systemstore.User{Name: name, Admin: admin, Created: s.now(), Issuer: id.Issuer, Subject: id.Subject})
 		created = true
 		return err
 	})

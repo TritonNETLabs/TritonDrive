@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/netip"
 	"sort"
-	"strconv"
 	"sync"
 	"unicode/utf16"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 // This file holds what the NFS and SMB shares need from the control plane
@@ -79,7 +79,7 @@ func cleanNFS(in []NFSAccess) ([]NFSAccess, error) {
 			return nil, invalid("network %s is listed twice", key)
 		}
 		seen[key] = true
-		out = append(out, NFSAccess{Network: key, Writable: n.Writable})
+		out = append(out, NFSAccess{Network: key, Writable: n.Writable, User: n.User})
 	}
 	return out, nil
 }
@@ -103,9 +103,19 @@ func (s *Server) HostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Gra
 	}
 	addr = addr.Unmap()
 	var all []systemstore.NFSGrant
+	actors := map[string]vfs.Actor{}
 	err = s.view(ctx, func(tx systemstore.Tx) (err error) {
-		all, err = tx.NFSGrants()
-		return err
+		if all, err = tx.NFSGrants(); err != nil {
+			return err
+		}
+		for _, g := range all {
+			if _, ok := actors[g.User]; !ok {
+				if actors[g.User], err = actorOf(tx, g.User); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -127,22 +137,13 @@ func (s *Server) HostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Gra
 		if err != nil {
 			continue
 		}
-		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable})
+		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Actor: actors[g.User]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Share < out[j].Share })
 	return out, nil
 }
 
 // ---- SMB ------------------------------------------------------------------------
-
-// smbUIDSetting holds the last Unix user id given to an SMB user. Ids are
-// never given out twice: a Samba session that outlives its user must not
-// become someone else's.
-const smbUIDSetting = "smb.last-uid"
-
-// SMBUIDBase is the first Unix user id given to an SMB user, far above the
-// ids a container's own accounts use.
-const SMBUIDBase = 100000
 
 // ntHash is the NT hash of a password: MD4 of its UTF-16LE encoding.
 func ntHash(password string) []byte {
@@ -174,34 +175,16 @@ func (s *Server) SetSMBPassword(ctx context.Context, user string) (string, error
 		if err != nil {
 			return err
 		}
-		uid := u.SMBUID
-		if uid == 0 {
-			if uid, err = nextSMBUID(tx); err != nil {
-				return err
-			}
+		if u.UID == 0 { // ids are given at startup; a user made since has one
+			return fmt.Errorf("server: user %s has no user id", user)
 		}
-		return tx.SetUserSMB(u.ID, sealed, uid)
+		return tx.SetUserSMB(u.ID, sealed)
 	})
 	if err != nil {
 		return "", err
 	}
 	s.changes.notify()
 	return pw, nil
-}
-
-func nextSMBUID(tx systemstore.Tx) (int64, error) {
-	last := int64(SMBUIDBase)
-	if v, ok, err := tx.Setting(smbUIDSetting); err != nil {
-		return 0, err
-	} else if ok {
-		if last, err = strconv.ParseInt(string(v), 10, 64); err != nil {
-			return 0, fmt.Errorf("server: setting %s: %w", smbUIDSetting, err)
-		}
-	}
-	if last >= 1<<31-2 {
-		return 0, errors.New("server: no SMB user ids left")
-	}
-	return last + 1, tx.SetSetting(smbUIDSetting, []byte(strconv.FormatInt(last+1, 10)))
 }
 
 // ClearSMBPassword removes a user's SMB password; their SMB sessions end.
@@ -211,7 +194,7 @@ func (s *Server) ClearSMBPassword(ctx context.Context, user string) error {
 		if err != nil {
 			return err
 		}
-		return tx.SetUserSMB(u.ID, nil, u.SMBUID)
+		return tx.SetUserSMB(u.ID, nil)
 	})
 	if err != nil {
 		return err
@@ -232,23 +215,36 @@ func (s *Server) SMBUsers(ctx context.Context) ([]adapter.SMBUser, error) {
 	}
 	var out []adapter.SMBUser
 	for _, u := range all {
-		if len(u.SMB) == 0 || u.SMBUID == 0 {
+		if len(u.SMB) == 0 || u.UID == 0 {
 			continue
 		}
 		nt, err := s.unseal(ctx, u.SMB)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, adapter.SMBUser{Name: u.Name, UID: u.SMBUID, NT: nt})
+		out = append(out, adapter.SMBUser{Name: u.Name, UID: u.UID, NT: nt})
 	}
 	return out, nil
+}
+
+// SMBGroups implements adapter.SMBDirectory.
+func (s *Server) SMBGroups(ctx context.Context) ([]adapter.SMBGroup, error) {
+	var out []adapter.SMBGroup
+	err := s.view(ctx, func(tx systemstore.Tx) error {
+		all, err := tx.Groups()
+		for _, g := range all {
+			out = append(out, adapter.SMBGroup{Name: g.Name, GID: g.GID, Members: g.Members})
+		}
+		return err
+	})
+	return out, err
 }
 
 // SMBUser implements adapter.SMBDirectory.
 func (s *Server) SMBUser(ctx context.Context, uid int64) (string, error) {
 	var u systemstore.User
 	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
-		u, err = tx.UserBySMBUID(uid)
+		u, err = tx.UserByUID(uid)
 		return err
 	})
 	if errors.Is(err, systemstore.ErrNotFound) || (err == nil && len(u.SMB) == 0) {
@@ -283,7 +279,9 @@ func (s *Server) ShareGrant(ctx context.Context, share string) (adapter.Grant, e
 	if err != nil {
 		return adapter.Grant{}, adapter.ErrDenied
 	}
-	return adapter.Grant{ID: found.ID, Share: found.Name, Volume: v, Root: found.Path}, nil
+	// Read-only, for looking names up and reading attributes: as the
+	// server, which no ACL keeps from that.
+	return adapter.Grant{ID: found.ID, Share: found.Name, Volume: v, Root: found.Path, Actor: vfs.System}, nil
 }
 
 // ShareUsers implements adapter.SMBDirectory.

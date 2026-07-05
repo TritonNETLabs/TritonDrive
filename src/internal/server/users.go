@@ -52,10 +52,13 @@ type User struct {
 	SharePassword bool `json:"share_password"`
 	// SMBPassword reports whether the user has an SMB password.
 	SMBPassword bool `json:"smb_password"`
+	// UID is the user's numeric id: the owner of their files over NFS and
+	// SFTP, and in ACLs (ADR-0026).
+	UID int64 `json:"uid"`
 }
 
 func toUser(u systemstore.User) User {
-	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0}
+	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0, UID: u.UID}
 }
 
 type authEntry struct {
@@ -118,7 +121,7 @@ func (s *Server) Setup(ctx context.Context, name, password string) (string, User
 		} else if n > 0 {
 			return fmt.Errorf("%w: setup is already complete", ErrConflict)
 		}
-		_, err := tx.CreateUser(systemstore.User{Name: name, Hash: h, Admin: true, Created: s.now()})
+		_, _, err := newUser(tx, systemstore.User{Name: name, Hash: h, Admin: true, Created: s.now()})
 		return err
 	})
 	if err != nil {
@@ -141,8 +144,8 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 		return User{}, err
 	}
 	u := systemstore.User{Name: name, Hash: h, Admin: admin, Created: time.Unix(0, s.now().UnixNano()).UTC()}
-	err = s.update(ctx, func(tx systemstore.Tx) error {
-		_, err := tx.CreateUser(u)
+	err = s.update(ctx, func(tx systemstore.Tx) (err error) {
+		_, u, err = newUser(tx, u)
 		return err
 	})
 	if errors.Is(err, systemstore.ErrExists) {

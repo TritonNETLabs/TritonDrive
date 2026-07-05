@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 )
 
 // What Samba is given is rendered here, as plain functions of the users and
@@ -30,6 +31,12 @@ const gecos = "TritonDrive SMB user"
 // prefix keeps TritonDrive names from ever meaning a system account: a
 // user called root is td-root.
 func UnixName(user string) string { return "td-" + user }
+
+// GroupUnixName is the Unix group of a TritonDrive group; its prefix marks
+// the groups this package owns in /etc/group.
+func GroupUnixName(group string) string { return groupPrefix + group }
+
+const groupPrefix = "tdg-"
 
 // reserved are section names smb.conf gives a meaning of their own.
 var reserved = map[string]bool{"global": true, "homes": true, "printers": true, "print$": true, "ipc$": true}
@@ -95,12 +102,14 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 	pam password change = no
 	obey pam restrictions = no
 
-	# The FUSE mount keeps no Unix permissions, owners or locks: grants
-	# decide access, Samba keeps its own locks.
+	# The FUSE mount keeps no Unix permissions or locks: grants and ACLs
+	# decide access, Samba keeps its own locks. ACLs are the volume's
+	# (ADR-0026): nfs4acl_xattr, in each share, reads and writes them through
+	# an extended attribute the mount answers.
 	kernel oplocks = no
 	kernel share modes = no
 	posix locking = no
-	nt acl support = no
+	nt acl support = yes
 	map archive = no
 	map hidden = no
 	map system = no
@@ -171,8 +180,16 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 		// and volume snapshots as Previous Versions (ADR-0021): the mount
 		// shows them in a hidden directory at the top of the share, one
 		// @GMT-... directory each, in shadow_copy2's default format.
-		fmt.Fprintf(&b, "\tvfs objects = catia fruit streams_xattr shadow_copy2\n\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",
-			filepath.Join(mount, name), adapter.SnapshotDir)
+		// ACLs (ADR-0026): Samba's Windows ACLs as NFSv4.1 ACLs with
+		// numeric ids, in the attribute the mount answers from the
+		// volume's; owners may be changed, by the mount's rules; the
+		// mode is not checked against the ACL, which snapshots' read-only
+		// modes would fail.
+		fmt.Fprintf(&b, "\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2\n"+
+			"\tnfs4acl_xattr:encoding = xdr\n\tnfs4acl_xattr:version = 41\n\tnfs4acl_xattr:xattr_name = %s\n"+
+			"\tnfs4acl_xattr:validate_mode = no\n\tnfs4acl_xattr:default acl style = everyone\n\tnfs4:chown = yes\n"+
+			"\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",
+			acl.SambaAttr, filepath.Join(mount, name), adapter.SnapshotDir)
 	}
 	return b.String(), skipped
 }
@@ -216,17 +233,32 @@ func mergePasswd(base []byte, users []adapter.SMBUser) []byte {
 	return b.Bytes()
 }
 
-// mergeGroup returns /etc/group with this package's group in it.
-func mergeGroup(base []byte) []byte {
+// mergeGroup returns /etc/group with this package's groups in it: the one
+// every SMB user is in, and one for each TritonDrive group, with its
+// members, so their SMB sessions are in it (ADR-0026). Groups of the same
+// name or id as one of these are replaced.
+func mergeGroup(base []byte, groups []adapter.SMBGroup) []byte {
+	ours := map[string]bool{groupName: true}
+	ids := map[string]bool{strconv.Itoa(GID): true}
+	for _, g := range groups {
+		ours[GroupUnixName(g.Name)], ids[strconv.FormatInt(g.GID, 10)] = true, true
+	}
+	var b bytes.Buffer
 	sc := bufio.NewScanner(bytes.NewReader(base))
 	for sc.Scan() {
-		if f := strings.Split(sc.Text(), ":"); len(f) >= 3 && (f[0] == groupName || f[2] == strconv.Itoa(GID)) {
-			return base
+		if f := strings.Split(sc.Text(), ":"); len(f) >= 3 && (ours[f[0]] || ids[f[2]] || strings.HasPrefix(f[0], groupPrefix)) {
+			continue
 		}
+		b.WriteString(sc.Text() + "\n")
 	}
-	out := append([]byte{}, base...)
-	if len(out) > 0 && out[len(out)-1] != '\n' {
-		out = append(out, '\n')
+	fmt.Fprintf(&b, "%s:x:%d:\n", groupName, GID)
+	for _, g := range groups {
+		members := make([]string, len(g.Members))
+		for i, m := range g.Members {
+			members[i] = UnixName(m)
+		}
+		sort.Strings(members)
+		fmt.Fprintf(&b, "%s:x:%d:%s\n", GroupUnixName(g.Name), g.GID, strings.Join(members, ","))
 	}
-	return append(out, fmt.Sprintf("%s:x:%d:\n", groupName, GID)...)
+	return b.Bytes()
 }

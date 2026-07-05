@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users } from "lucide-react";
-import { api, type Access, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
+import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users, UsersRound } from "lucide-react";
+import { api, type Access, type Group, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
 import {
   Alert,
   Avatar,
@@ -118,6 +118,7 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
                     <span key={n.network} className="badge mono" style={{ height: 26 }} title="NFS clients in this network">
                       <Network size={12} aria-hidden />
                       {n.network} · {n.writable ? "read & write" : "read only"}
+                      {n.user ? ` · as ${n.user}` : ""}
                     </span>
                   ))}
                 </div>
@@ -138,6 +139,7 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
       )}
       <div style={{ marginTop: 24 }}>
         <UsersSection users={users} signIn={signIn} smb={smb} />
+        <GroupsSection users={users.data ?? []} />
       </div>
       {editing && volumes.data && users.data && (
         <ShareDialog
@@ -321,6 +323,21 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
                           <option value="ro">Read only</option>
                           <option value="rw">Read & write</option>
                         </select>
+                        <select
+                          className="input"
+                          style={{ width: 150, height: 32 }}
+                          aria-label={`User NFS clients in ${c.network} act as`}
+                          title="Who the clients act as: whose permissions apply, and who owns what they make"
+                          value={c.user ?? ""}
+                          onChange={(e) => setClients(clients.map((x) => (x.network === c.network ? { ...x, user: e.target.value || undefined } : x)))}
+                        >
+                          <option value="">As nobody</option>
+                          {props.users.map((u) => (
+                            <option key={u.name} value={u.name}>
+                              As {u.name}
+                            </option>
+                          ))}
+                        </select>
                         <Button type="button" size="sm" variant="ghost" icon={Trash2} aria-label={`Remove ${c.network}`} onClick={() => setClients(clients.filter((x) => x.network !== c.network))} />
                       </span>
                     </div>
@@ -345,6 +362,120 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
           </Button>
           <Button variant="primary" loading={act.busy}>
             {s ? "Save" : "Create share"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** GroupsSection lists groups, which permissions can name (ADR-0026). */
+function GroupsSection({ users }: { users: User[] }) {
+  const groups = useLoad(() => api.groups());
+  const [editing, setEditing] = useState<Group | "new" | null>(null);
+  const [deleting, setDeleting] = useState<Group | null>(null);
+  const toast = useToast();
+  return (
+    <Card
+      title={
+        <span className="row" style={{ gap: 8 }}>
+          <UsersRound size={16} aria-hidden />
+          Groups
+        </span>
+      }
+      subtitle="Permissions on files and folders can name a group instead of each of its members."
+      actions={
+        <Button icon={Plus} onClick={() => setEditing("new")}>
+          Add group
+        </Button>
+      }
+    >
+      <div style={{ padding: groups.error ? "12px 18px 0" : 0 }}>
+        <ErrorBanner error={groups.error} />
+      </div>
+      <table>
+        <tbody>
+          {(groups.data ?? []).map((g) => (
+            <tr key={g.name}>
+              <td style={{ width: "35%", fontWeight: 600 }}>{g.name}</td>
+              <td className="muted">{g.members.length ? g.members.join(", ") : "No members"}</td>
+              <td className="actions-cell">
+                <Menu
+                  label={`Actions for group ${g.name}`}
+                  items={[
+                    { label: "Edit members", icon: Pencil, onSelect: () => setEditing(g) },
+                    { label: "Delete group", icon: Trash2, danger: true, onSelect: () => setDeleting(g) },
+                  ]}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {editing && (
+        <GroupDialog
+          group={editing === "new" ? null : editing}
+          users={users}
+          onClose={() => setEditing(null)}
+          onSaved={(name) => {
+            setEditing(null);
+            toast("ok", `Group ${name} saved`);
+            groups.reload();
+          }}
+        />
+      )}
+      {deleting && (
+        <Confirm
+          title={`Delete group ${deleting.name}?`}
+          confirmLabel="Delete group"
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => {
+            await api.deleteGroup(deleting.name);
+            toast("ok", `Group ${deleting.name} deleted`);
+            groups.reload();
+          }}
+        >
+          Permissions that name it stop giving its members anything. Its members and their files stay.
+        </Confirm>
+      )}
+    </Card>
+  );
+}
+
+function GroupDialog({ group, users, onClose, onSaved }: { group: Group | null; users: User[]; onClose: () => void; onSaved: (name: string) => void }) {
+  const [name, setName] = useState(group?.name ?? "");
+  const [members, setMembers] = useState<string[]>(group?.members ?? []);
+  const act = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    const n = name.trim();
+    const ok = await act.run(() => (group ? api.setGroupMembers(group.name, members) : api.createGroup(n, members)));
+    if (ok) onSaved(group?.name ?? n);
+  };
+  return (
+    <Modal title={group ? `Members of ${group.name}` : "Add group"} icon={UsersRound} onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="modal-body">
+          {!group && <TextField label="Name" value={name} onChange={setName} required autoFocus />}
+          <div className="field">
+            <label>Members</label>
+            {users.map((u) => (
+              <Checkbox
+                key={u.name}
+                label={u.name}
+                checked={members.includes(u.name)}
+                onChange={(v) => setMembers(v ? [...members, u.name] : members.filter((m) => m !== u.name))}
+              />
+            ))}
+          </div>
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy}>
+            Save
           </Button>
         </div>
       </form>

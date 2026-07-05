@@ -101,7 +101,7 @@ func (t target) vol() *vfs.Volume { return t.g.Volume }
 // POSIX system would -- the last element only if follow, as lstat, unlink
 // and rename do not -- but never out of the share (ADR-0024).
 func (h *handler) at(t target, follow bool) (string, error) {
-	return t.vol().Resolve(h.ctx, t.g.Root, t.inner, follow)
+	return t.vol().Resolve(t.g.Context(h.ctx), t.g.Root, t.inner, follow)
 }
 
 func (h *handler) resolve(p string) (target, error) {
@@ -181,7 +181,7 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	var f *vfs.File
 	p, err := h.at(t, true)
 	if err == nil {
-		f, err = t.vol().OpenFile(h.ctx, p, os.O_RDONLY, 0)
+		f, err = t.vol().OpenFile(t.g.Context(h.ctx), p, os.O_RDONLY, 0)
 	}
 	h.report(t, "read", err)
 	if err != nil {
@@ -214,7 +214,7 @@ func (h *handler) open(r *sftp.Request, access int) (sftp.WriterAtReaderAt, erro
 	var f *vfs.File
 	p, err := h.at(t, true)
 	if err == nil {
-		f, err = t.vol().OpenFile(h.ctx, p, access|openFlags(pf), 0o644)
+		f, err = t.vol().OpenFile(t.g.Context(h.ctx), p, access|openFlags(pf), 0o644)
 	}
 	h.report(t, "write", err)
 	if err != nil {
@@ -280,17 +280,24 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 		}
 		attrs, set := r.Attributes(), r.AttrFlags()
 		if set.Size {
-			if err := vol.Truncate(h.ctx, p, int64(attrs.Size)); err != nil {
+			if err := vol.Truncate(t.g.Context(h.ctx), p, int64(attrs.Size)); err != nil {
 				return status(err)
 			}
 		}
 		if set.Permissions {
-			if err := vol.Chmod(h.ctx, p, fs.FileMode(attrs.Mode)); err != nil {
+			if err := vol.Chmod(t.g.Context(h.ctx), p, fs.FileMode(attrs.Mode)); err != nil {
 				return status(err)
 			}
 		}
 		if set.Acmodtime {
-			if err := vol.Chtimes(h.ctx, p, time.Unix(int64(attrs.Mtime), 0)); err != nil {
+			if err := vol.Chtimes(t.g.Context(h.ctx), p, time.Unix(int64(attrs.Mtime), 0)); err != nil {
+				return status(err)
+			}
+		}
+		if set.UidGid {
+			// Owners change by the volume's rules (ADR-0026): taking a file
+			// over, or moving it to a group one is in.
+			if err := vol.Chown(t.g.Context(h.ctx), p, int64(attrs.UID), int64(attrs.GID)); err != nil {
 				return status(err)
 			}
 		}
@@ -299,12 +306,12 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 		if err := changeable(t, true); err != nil {
 			return err
 		}
-		return status(vol.Mkdir(h.ctx, p, 0o755))
+		return status(vol.Mkdir(t.g.Context(h.ctx), p, 0o755))
 	case "Rmdir", "Remove":
 		if err := changeable(t, true); err != nil {
 			return err
 		}
-		e, err := vol.Stat(h.ctx, p)
+		e, err := vol.Stat(t.g.Context(h.ctx), p)
 		if err != nil {
 			return status(err)
 		}
@@ -314,7 +321,7 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 		if r.Method == "Remove" && e.IsDir {
 			return &fs.PathError{Op: "remove", Path: r.Filepath, Err: vfs.ErrIsDir}
 		}
-		return status(vol.Remove(h.ctx, p))
+		return status(vol.Remove(t.g.Context(h.ctx), p))
 	}
 	return sftp.ErrSSHFxOpUnsupported
 }
@@ -334,7 +341,7 @@ func (h *handler) symlink(r *sftp.Request, seen *target) error {
 	if err != nil {
 		return status(err)
 	}
-	return status(t.vol().Symlink(h.ctx, r.Filepath, p))
+	return status(t.vol().Symlink(t.g.Context(h.ctx), r.Filepath, p))
 }
 
 // link gives the entry at r.Filepath another name, r.Target, in the same
@@ -367,7 +374,7 @@ func (h *handler) link(r *sftp.Request, seen *target) error {
 	if err != nil {
 		return status(err)
 	}
-	return status(src.vol().Link(h.ctx, from, to))
+	return status(src.vol().Link(src.g.Context(h.ctx), from, to))
 }
 
 // PosixRename implements sftp.PosixRenameFileCmder: rename, replacing the
@@ -410,11 +417,11 @@ func (h *handler) rename(r *sftp.Request, replace bool, seen *target) error {
 		return status(err)
 	}
 	if !replace {
-		if _, err := src.vol().Stat(h.ctx, to); err == nil {
+		if _, err := src.vol().Stat(src.g.Context(h.ctx), to); err == nil {
 			return &fs.PathError{Op: "rename", Path: r.Target, Err: fs.ErrExist}
 		}
 	}
-	return status(src.vol().Rename(h.ctx, from, to))
+	return status(src.vol().Rename(src.g.Context(h.ctx), from, to))
 }
 
 // Filelist implements sftp.FileLister.
@@ -454,7 +461,7 @@ func (h *handler) filelist(r *sftp.Request, seen *target, follow bool) (sftp.Lis
 	}
 	switch r.Method {
 	case "List":
-		entries, err := t.vol().List(h.ctx, p)
+		entries, err := t.vol().List(t.g.Context(h.ctx), p)
 		if err != nil {
 			return nil, status(err)
 		}
@@ -464,7 +471,7 @@ func (h *handler) filelist(r *sftp.Request, seen *target, follow bool) (sftp.Lis
 		}
 		return out, nil
 	case "Stat", "Lstat":
-		e, err := t.vol().Stat(h.ctx, p)
+		e, err := t.vol().Stat(t.g.Context(h.ctx), p)
 		if err != nil {
 			return nil, status(err)
 		}
@@ -488,7 +495,7 @@ func (h *handler) Readlink(p string) (string, error) {
 	q, err := h.at(t, false)
 	var link string
 	if err == nil {
-		link, err = t.vol().Readlink(h.ctx, q)
+		link, err = t.vol().Readlink(t.g.Context(h.ctx), q)
 	}
 	h.report(t, "readlink", err)
 	return link, status(err)
@@ -516,7 +523,7 @@ func (h *handler) shares() (sftp.ListerAt, error) {
 	}
 	var out listerat
 	for _, g := range grants {
-		e, err := g.Volume.Stat(h.ctx, g.Path("/"))
+		e, err := g.Volume.Stat(g.Context(h.ctx), g.Path("/"))
 		if err != nil {
 			continue // a share whose folder is gone is not listed
 		}

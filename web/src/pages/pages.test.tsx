@@ -491,6 +491,7 @@ describe("Shares", () => {
   it("creates a share with per-user access and shows how to connect", async () => {
     let shares: object[] = [];
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": () => shares,
       "GET /api/users": [{ name: "admin", admin: true, created: "" }, { name: "alice", admin: false, created: "" }],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
@@ -528,6 +529,7 @@ describe("Shares", () => {
   it("edits and deletes a share", async () => {
     const share = { name: "films", volume: "media", path: "/films", access: [{ user: "alice", writable: false }], created: "", webdav: "/dav/films/" };
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": [share],
       "GET /api/users": [{ name: "alice", admin: false, created: "" }],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
@@ -550,6 +552,7 @@ describe("Shares", () => {
 
   it("manages users", async () => {
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": [],
       "GET /api/users": [{ name: "admin", admin: true, created: "" }],
       "GET /api/volumes": [],
@@ -585,6 +588,7 @@ describe("Shares", () => {
       smb: "smb://nas.example.com/films", nfs: "nfs://nas.example.com:2049/films", nfs_clients: [{ network: "192.168.1.0/24", writable: false }],
     };
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": [share],
       "GET /api/users": [],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
@@ -617,6 +621,7 @@ describe("Shares", () => {
 
   it("makes and removes SMB passwords for users", async () => {
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": [],
       "GET /api/users": [{ name: "bob", admin: false, created: "", sso: false, share_password: true, smb_password: true }, { name: "cat", admin: false, created: "", sso: false, share_password: true }],
       "GET /api/volumes": [],
@@ -636,6 +641,7 @@ describe("Shares", () => {
 
   it("leaves roles to the identity provider", async () => {
     const calls = fakeServer({
+      "GET /api/groups": [],
       "GET /api/shares": [],
       "GET /api/users": [ssoAdmin, { name: "bob", admin: false, created: "", sso: true, share_password: true }, { ...localAdmin, name: "scanner", admin: false }],
       "GET /api/volumes": [],
@@ -785,6 +791,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/accounts": [account("a", { in_pool: true, stored: GB }), account("b", { in_pool: true, quota: 20 * GB, stored: 5 * GB }), account("c")],
       "GET /api/pool": { exists: true, name: "home", health: "healthy", degraded_blocks: 0, last_snapshot: "2026-11-26T10:00:00Z" },
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: GB, free: 9 * GB, created: "" }],
+      "GET /api/groups": [],
       "GET /api/shares": [{ name: "s" }],
     });
     render(<Dashboard />);
@@ -798,7 +805,8 @@ describe("Settings and Dashboard", () => {
   });
 
   it("guides a new NAS through setup", async () => {
-    fakeServer({ "GET /api/accounts": [account("a")], "GET /api/pool": { exists: false }, "GET /api/volumes": [], "GET /api/shares": [] });
+    fakeServer({ "GET /api/accounts": [account("a")], "GET /api/pool": { exists: false }, "GET /api/volumes": [], "GET /api/groups": [],
+      "GET /api/shares": [] });
     render(<Dashboard />);
     expect(await screen.findByText("Getting started")).toBeInTheDocument();
     expect(screen.getByText("1 of 4 steps done")).toBeInTheDocument();

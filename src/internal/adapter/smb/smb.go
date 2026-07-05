@@ -205,7 +205,11 @@ func (s *Server) sync(ctx context.Context) (bool, error) {
 	for _, why := range skipped {
 		s.cfg.Logger.Warn("SMB: share not offered", "why", why)
 	}
-	if err := s.accounts(users); err != nil {
+	groups, err := s.cfg.Directory.SMBGroups(ctx)
+	if err != nil {
+		return false, err
+	}
+	if err := s.accounts(users, groups); err != nil {
 		return false, err
 	}
 	if err := writeFile(s.paths.usermap(), []byte(renderUserMap(users))); err != nil {
@@ -248,13 +252,14 @@ type samba struct {
 	uid  int64
 }
 
-// accounts puts a Unix account in place for every SMB user.
-func (s *Server) accounts(users []adapter.SMBUser) error {
+// accounts puts a Unix account in place for every SMB user, and a Unix
+// group for every group.
+func (s *Server) accounts(users []adapter.SMBUser, groups []adapter.SMBGroup) error {
 	group, err := os.ReadFile(s.cfg.Group)
 	if err != nil {
 		return fmt.Errorf("smb: %w", err)
 	}
-	if g := mergeGroup(group); !bytes.Equal(g, group) {
+	if g := mergeGroup(group, groups); !bytes.Equal(g, group) {
 		if err := writeFile(s.cfg.Group, g); err != nil {
 			return err
 		}

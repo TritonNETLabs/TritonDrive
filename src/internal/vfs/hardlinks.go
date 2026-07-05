@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 )
 
@@ -37,7 +38,13 @@ func (v *Volume) Link(ctx context.Context, oldPath, newPath string) error {
 	if src.Kind == meta.Dir {
 		return pathErr("link", oc, fs.ErrPermission)
 	}
+	if err := v.allow(ctx, src, acl.WriteAttributes); err != nil {
+		return pathErr("link", oc, err)
+	}
 	dir, name, err := v.parent(ctx, nc)
+	if err == nil {
+		err = v.allow(ctx, dir, acl.AddFile)
+	}
 	if err == nil {
 		_, err = v.fs.meta.Link(ctx, v.rec.ID, src.ID, dir.ID, name)
 	}

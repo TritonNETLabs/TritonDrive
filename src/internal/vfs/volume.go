@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 )
 
@@ -33,6 +34,11 @@ type Entry struct {
 	// Links is how many names the entry has: more than 1 for a file with
 	// hard links (ADR-0025), 1 otherwise.
 	Links int
+	// Owner and Group are the user and group ids the entry belongs to; 0
+	// for none. HasACL reports an ACL; Mode's permission bits then are
+	// what it amounts to (ADR-0026).
+	Owner, Group int64
+	HasACL       bool
 }
 
 // IsLink reports whether the entry is a symbolic link.
@@ -50,8 +56,26 @@ func (i fileInfo) ModTime() time.Time { return i.e.ModTime }
 func (i fileInfo) IsDir() bool        { return i.e.IsDir }
 func (i fileInfo) Sys() any           { return nil }
 
+// Uid and Gid are the owner's and group's ids, 0 for none: SFTP shows them
+// (pkg/sftp's FileInfoUidGid).
+func (i fileInfo) Uid() uint32 { return uint32(i.e.Owner) }
+func (i fileInfo) Gid() uint32 { return uint32(i.e.Group) }
+
+// entry describes an inode: with an ACL, its mode shows what the ACL
+// amounts to.
+func (v *Volume) entry(ctx context.Context, n meta.Inode, name string) Entry {
+	e := entryOf(n, name)
+	if n.ACLID != 0 && n.Kind != meta.Symlink {
+		if a, err := v.fs.acl(ctx, n.ACLID); err == nil {
+			e.Mode = e.Mode&^fs.ModePerm | fs.FileMode(a.Mode(n.Owner, n.Group))
+		}
+	}
+	return e
+}
+
 func entryOf(n meta.Inode, name string) Entry {
-	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1)}
+	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1),
+		Owner: n.Owner, Group: n.Group, HasACL: n.ACLID != 0}
 	switch n.Kind {
 	case meta.Dir:
 		e.Mode |= fs.ModeDir
@@ -206,7 +230,7 @@ func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 	if err != nil {
 		return Entry{}, pathErr("stat", c, err)
 	}
-	return entryOf(n, path.Base(c)), nil
+	return v.entry(ctx, n, path.Base(c)), nil
 }
 
 // maxDepth bounds the walk from an inode up to the root, so a damaged tree
@@ -252,13 +276,16 @@ func (v *Volume) List(ctx context.Context, p string) ([]Entry, error) {
 	if n.Kind != meta.Dir {
 		return nil, pathErr("readdir", c, ErrNotDir)
 	}
+	if err := v.allow(ctx, n, acl.ListDirectory); err != nil {
+		return nil, pathErr("readdir", c, err)
+	}
 	kids, err := v.children(ctx, n.ID)
 	if err != nil {
 		return nil, pathErr("readdir", c, err)
 	}
 	out := make([]Entry, len(kids))
 	for i, k := range kids {
-		out[i] = entryOf(k, k.Name)
+		out[i] = v.entry(ctx, k, k.Name)
 	}
 	return out, nil
 }
@@ -273,8 +300,12 @@ func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
 		return pathErr("mkdir", p, err)
 	}
 	dir, name, err := v.parent(ctx, c)
+	var nw meta.New
 	if err == nil {
-		_, err = v.fs.meta.Create(ctx, v.rec.ID, dir.ID, name, meta.Dir, uint32(perm&fs.ModePerm))
+		nw, err = v.newInode(ctx, dir, meta.Dir, uint32(perm&fs.ModePerm))
+	}
+	if err == nil {
+		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
 	}
 	return pathErr("mkdir", c, err)
 }
@@ -299,7 +330,11 @@ func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error
 		}
 		next, err := v.fs.meta.Lookup(ctx, n.ID, name)
 		if errors.Is(err, fs.ErrNotExist) {
-			next, err = v.fs.meta.Create(ctx, v.rec.ID, n.ID, name, meta.Dir, uint32(perm&fs.ModePerm))
+			var nw meta.New
+			if nw, err = v.newInode(ctx, n, meta.Dir, uint32(perm&fs.ModePerm)); err != nil {
+				return pathErr("mkdir", c, err)
+			}
+			next, err = v.fs.meta.CreateNew(ctx, v.rec.ID, n.ID, name, nw)
 			if errors.Is(err, fs.ErrExist) { // created concurrently
 				next, err = v.fs.meta.Lookup(ctx, n.ID, name)
 			}
@@ -329,6 +364,9 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 	}
 	n, err := v.lookup(ctx, c)
 	if err == nil {
+		err = v.mayDeleteName(ctx, n)
+	}
+	if err == nil {
 		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: []meta.Name{nameOf(n)}, RequireEmpty: true})
 	}
 	return pathErr("remove", c, err)
@@ -336,6 +374,45 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 
 // nameOf is the name an inode was looked up by.
 func nameOf(n meta.Inode) meta.Name { return meta.Name{Parent: n.Parent, Name: n.Name} }
+
+// mayDeleteName checks ctx's actor may delete n, found by a name, from that
+// name's directory.
+func (v *Volume) mayDeleteName(ctx context.Context, n meta.Inode) error {
+	if ActorOf(ctx).System || n.ACLID == 0 && n.Parent == 0 {
+		return nil
+	}
+	dir, err := v.get(ctx, n.Parent)
+	if err != nil {
+		return err
+	}
+	return v.mayDelete(ctx, dir, n)
+}
+
+// mayDeleteTree checks ctx's actor may delete everything below the
+// directory n.
+func (v *Volume) mayDeleteTree(ctx context.Context, n meta.Inode) error {
+	if ActorOf(ctx).System {
+		return nil
+	}
+	queue := []meta.Inode{n}
+	for len(queue) > 0 {
+		d := queue[0]
+		queue = queue[1:]
+		kids, err := v.fs.meta.Children(ctx, d.ID)
+		if err != nil {
+			return err
+		}
+		for _, k := range kids {
+			if err := v.mayDelete(ctx, d, k); err != nil {
+				return err
+			}
+			if k.Kind == meta.Dir {
+				queue = append(queue, k)
+			}
+		}
+	}
+	return nil
+}
 
 // RemoveAll deletes p and everything below it. It succeeds if p does not
 // exist. On the root it empties the volume.
@@ -350,6 +427,15 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	n, err := v.lookup(ctx, c)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return pathErr("removeall", c, err)
+	}
+	if c != "/" {
+		err = v.mayDeleteName(ctx, n)
+	}
+	if err == nil && n.Kind == meta.Dir {
+		err = v.mayDeleteTree(ctx, n)
 	}
 	if err != nil {
 		return pathErr("removeall", c, err)
@@ -411,7 +497,17 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 		return pathErr("rename", nc, ErrIsDir)
 	case err == nil:
 		ch.Unlink, ch.RequireEmpty = []meta.Name{nameOf(dst)}, true
+		if err := v.mayDelete(ctx, dir, dst); err != nil {
+			return pathErr("rename", nc, err)
+		}
 	case !errors.Is(err, fs.ErrNotExist):
+		return pathErr("rename", nc, err)
+	}
+	// Moving takes deleting the old name and adding to the new folder.
+	if err := v.mayDeleteName(ctx, src); err != nil {
+		return pathErr("rename", oc, err)
+	}
+	if err := v.allow(ctx, dir, adding(src.Kind)); err != nil {
 		return pathErr("rename", nc, err)
 	}
 	return pathErr("rename", nc, v.fs.meta.Apply(ctx, ch))
@@ -428,7 +524,12 @@ func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 		return pathErr("chmod", p, err)
 	}
 	n, err := v.lookup(ctx, c)
-	if err == nil && n.Kind != meta.Symlink {
+	if err == nil {
+		err = v.allow(ctx, n, acl.WriteAttributes)
+	}
+	// An entry with an ACL keeps its mode: the ACL decides (ADR-0026), and
+	// cp -p, rsync -a and SFTP clients set modes as a matter of course.
+	if err == nil && n.Kind != meta.Symlink && n.ACLID == 0 {
 		err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime)
 	}
 	return pathErr("chmod", c, err)
@@ -444,6 +545,9 @@ func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 		return pathErr("chtimes", p, err)
 	}
 	n, err := v.lookup(ctx, c)
+	if err == nil {
+		err = v.allow(ctx, n, acl.WriteAttributes)
+	}
 	if err == nil {
 		err = v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime)
 	}
@@ -486,6 +590,7 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 		return nil, pathErr("open", p, err)
 	}
 	n, err := v.lookup(ctx, c)
+	made := false
 	switch {
 	case err == nil && flag&os.O_CREATE != 0 && flag&os.O_EXCL != 0:
 		return nil, pathErr("open", c, fs.ErrExist)
@@ -495,7 +600,12 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 		if dir, name, err = v.parent(ctx, c); err != nil {
 			return nil, pathErr("open", c, err)
 		}
-		n, err = v.fs.meta.Create(ctx, v.rec.ID, dir.ID, name, meta.File, uint32(perm&fs.ModePerm))
+		var nw meta.New
+		if nw, err = v.newInode(ctx, dir, meta.File, uint32(perm&fs.ModePerm)); err != nil {
+			return nil, pathErr("open", c, err)
+		}
+		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+		made = err == nil
 		if errors.Is(err, fs.ErrExist) && flag&os.O_EXCL == 0 { // created concurrently
 			n, err = v.fs.meta.Lookup(ctx, dir.ID, name)
 		}
@@ -509,11 +619,36 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 	case meta.Symlink:
 		return nil, pathErr("open", c, ErrSymlink)
 	}
+	// Whoever makes a file may open it as they asked; anyone else needs the
+	// rights, checked when the file is opened, as POSIX and Windows do.
+	if !made {
+		if err := v.allow(ctx, n, openRights(flag)); err != nil {
+			return nil, pathErr("open", c, err)
+		}
+	}
 	f, err := v.newFile(ctx, n, c, flag)
 	if err != nil {
 		return nil, pathErr("open", c, err)
 	}
 	return f, nil
+}
+
+// openRights are the rights opening a file with flag needs: appending
+// alone needs AppendData, any other write WriteData.
+func openRights(flag int) acl.Mask {
+	var m acl.Mask
+	if flag&(os.O_WRONLY|os.O_RDWR) != os.O_WRONLY {
+		m |= acl.ReadData
+	}
+	switch {
+	case flag&os.O_TRUNC != 0:
+		m |= acl.WriteData
+	case flag&(os.O_WRONLY|os.O_RDWR) != 0 && flag&os.O_APPEND != 0:
+		m |= acl.AppendData
+	case flag&(os.O_WRONLY|os.O_RDWR) != 0:
+		m |= acl.WriteData
+	}
+	return m
 }
 
 // ReadFile returns the whole content of the file at p.

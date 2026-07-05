@@ -195,3 +195,53 @@ func TestIDsGoOnAfterUpgradingAnEmptyNamespace(t *testing.T) {
 		t.Fatalf("the new root = %d, %v; want 6", v.Root, err)
 	}
 }
+
+// TestOwnersFromSchemaFive: a namespace from before owners and ACLs (schema
+// 5), with a snapshot's history record, upgrades to inodes with no owner,
+// group or ACL, live and kept; ACLs set afterwards are counted as ever.
+func TestOwnersFromSchemaFive(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "meta.db")
+	db, err := sqlitedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedb.Migrate(ctx, db, migrations[:5]); err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `
+		INSERT INTO volumes (id, name, profile, quota, used, root, created, gen) VALUES (1, 'v', 'single', 0, 0, 1, 1, 2);
+		INSERT INTO inodes (id, volume, kind, mode, size, mtime, ctime, links, born) VALUES
+			(1, 1, 1, 493, 0, 1, 1, 0, 1),
+			(2, 1, 2, 420, 0, 1, 2, 1, 2);
+		INSERT INTO names (volume, parent, name, inode, born) VALUES (1, 1, 'f', 2, 1);
+		INSERT INTO snapshots (id, volume, gen, name, auto, created, locked_until) VALUES (1, 1, 1, '', 0, 1, 0);
+		INSERT INTO history (id, volume, kind, mode, size, mtime, ctime, links, born, died) VALUES (2, 1, 2, 384, 0, 1, 1, 1, 1, 2);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(ctx, path, meta.Options{BlocksOf: noBlocks})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	f, err := s.Lookup(ctx, 1, "f")
+	if err != nil || f.Owner != 0 || f.Group != 0 || f.ACLID != 0 {
+		t.Fatalf("upgraded file = %+v, %v", f, err)
+	}
+	old, err := s.LookupAt(ctx, meta.View{Volume: 1, Gen: 1}, 1, "f")
+	if err != nil || old.Mode != 384 || old.Owner != 0 || old.ACLID != 0 {
+		t.Fatalf("the snapshot's file = %+v, %v", old, err)
+	}
+	n, err := s.SetACL(ctx, 2, []byte("acl"))
+	if err != nil || n.ACLID == 0 {
+		t.Fatalf("SetACL = %+v, %v", n, err)
+	}
+	if _, err := s.SetACL(ctx, 2, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ACL(ctx, n.ACLID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("an unused ACL after the upgrade = %v", err)
+	}
+}

@@ -95,7 +95,7 @@ func TestSnapshotViews(t *testing.T) {
 		"truncate": snap.Truncate(ctx, "a", 1),
 		"open rw":  func() error { _, err := snap.OpenFile(ctx, "a", os.O_RDWR, 0); return err }(),
 		"create":   func() error { _, err := snap.Create(ctx, "new"); return err }(),
-		"restore":  func() error { _, err := snap.Restore(ctx, s.ID, "a", true); return err }(),
+		"restore":  func() error { _, err := snap.Restore(sysCtx, s.ID, "a", true); return err }(),
 	} {
 		if !errors.Is(err, ErrReadOnly) || !errors.Is(err, fs.ErrPermission) {
 			t.Errorf("%s on a snapshot: %v", name, err)
@@ -187,7 +187,7 @@ func TestRestore(t *testing.T) {
 	puts := x.store.putCount()
 
 	// A copy beside the file, keeping its extension.
-	got, err := v.Restore(ctx, s.ID, "docs/report.txt", false)
+	got, err := v.Restore(sysCtx, s.ID, "docs/report.txt", false)
 	if err != nil || got != "/docs/report (restored 2026-11-26 12.00).txt" {
 		t.Fatalf("Restore copy = %q, %v", got, err)
 	}
@@ -197,18 +197,18 @@ func TestRestore(t *testing.T) {
 	if e, _ := v.Stat(ctx, got); e.Mode != 0o640 {
 		t.Fatalf("restored mode = %v", e.Mode)
 	}
-	if again, err := v.Restore(ctx, s.ID, "docs/report.txt", false); err != nil || again != "/docs/report (restored 2026-11-26 12.00, 2).txt" {
+	if again, err := v.Restore(sysCtx, s.ID, "docs/report.txt", false); err != nil || again != "/docs/report (restored 2026-11-26 12.00, 2).txt" {
 		t.Fatalf("second copy = %q, %v", again, err)
 	}
 	// A deleted folder, back in place, its parents recreated as needed.
-	if got, err := v.Restore(ctx, s.ID, "docs/sub", true); err != nil || got != "/docs/sub" {
+	if got, err := v.Restore(sysCtx, s.ID, "docs/sub", true); err != nil || got != "/docs/sub" {
 		t.Fatalf("Restore folder = %q, %v", got, err)
 	}
 	if !bytes.Equal(mustRead(t, v, "docs/sub/n"), pattern(20, 2)) {
 		t.Fatal("restored folder content")
 	}
 	// The whole volume.
-	if _, err := v.Restore(ctx, s.ID, "/", true); err != nil {
+	if _, err := v.Restore(sysCtx, s.ID, "/", true); err != nil {
 		t.Fatal(err)
 	}
 	if ls, _ := v.List(ctx, "/"); !slices.Equal(entryNames(ls), []string{"docs", "top"}) {
@@ -235,7 +235,7 @@ func TestRestore(t *testing.T) {
 	}
 
 	// The root as a folder of its own.
-	if got, err := v.Restore(ctx, s.ID, "/", false); err != nil || got != "/Restored 2026-11-26 12.00" {
+	if got, err := v.Restore(sysCtx, s.ID, "/", false); err != nil || got != "/Restored 2026-11-26 12.00" {
 		t.Fatalf("Restore root copy = %q, %v", got, err)
 	}
 	if !bytes.Equal(mustRead(t, v, "Restored 2026-11-26 12.00/docs/sub/n"), pattern(20, 2)) {
@@ -243,8 +243,8 @@ func TestRestore(t *testing.T) {
 	}
 
 	for name, err := range map[string]error{
-		"missing path":     func() error { _, err := v.Restore(ctx, s.ID, "nope", false); return err }(),
-		"missing snapshot": func() error { _, err := v.Restore(ctx, 999, "top", false); return err }(),
+		"missing path":     func() error { _, err := v.Restore(sysCtx, s.ID, "nope", false); return err }(),
+		"missing snapshot": func() error { _, err := v.Restore(sysCtx, 999, "top", false); return err }(),
 	} {
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s: %v", name, err)
@@ -257,10 +257,10 @@ func TestRestoreRespectsQuota(t *testing.T) {
 	v := x.volume("v", 250)
 	v.WriteFile(ctx, "f", pattern(200, 1), 0o644)
 	s, _ := x.fs.TakeSnapshot(ctx, "v", "")
-	if _, err := v.Restore(ctx, s.ID, "f", false); !errors.Is(err, ErrNoSpace) {
+	if _, err := v.Restore(sysCtx, s.ID, "f", false); !errors.Is(err, ErrNoSpace) {
 		t.Fatalf("a copy over the quota: %v", err)
 	}
-	if _, err := v.Restore(ctx, s.ID, "f", true); err != nil {
+	if _, err := v.Restore(sysCtx, s.ID, "f", true); err != nil {
 		t.Fatalf("replacing changes nothing net: %v", err)
 	}
 }

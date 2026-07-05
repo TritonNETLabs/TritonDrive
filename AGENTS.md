@@ -32,7 +32,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R14: `vfs`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  L3-R1–R15: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
@@ -44,7 +44,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   grants are checked on every request. Tests needing root and `/dev/fuse`
   run in the `shares` compose service and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R12: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R13: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -105,8 +105,18 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `names_history` keeps the names snapshots saw (rule 15). Shares reach a
   file through any of its names inside them (`Volume.PathIn`). SMB, NFS
   (LINK, rewritten in the fork) and SFTP (OpenSSH's extension) make them.
+- **Owners and ACLs** (ADR-0026): every user has a user id, groups have
+  group ids and members (`systemstore` schema 4). Inodes have an owner, a
+  group and an ACL id (namespace schema 6; distinct ACLs stored once in
+  `acls`, counted by triggers). `vfs/acl` is the model: NFSv4.1/Windows
+  entries, `Granted`, `Inherit`, `Normalize`, and Samba's encoding. Every
+  `vfs` call acts for the context's `vfs.Actor` -- nobody if none, rule
+  19; adapters use `Grant.Context`, the web app `vfs.System`. Samba reads
+  and writes ACLs through nfs4acl_xattr and the attribute
+  `user.tritondrive.acl`, which the FUSE mount answers from the volume.
+  No ACL means everyone the share lets in.
 - Not done yet, in rough priority order:
-  - Ownership/ACLs, byte-range locks across protocols,
+  - Byte-range locks across protocols,
     attributes over NFS (NFSv4.2), snapshots over NFS, WebDAV and SFTP;
     repacking small blocks stored before packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
@@ -213,11 +223,12 @@ Tooling notes:
 13. **File content is never compressed** (ADR-0019). Providers see object
     sizes; compressed sizes would reveal the plaintext's compressibility.
     Frames and blocks keep fixed sizes. Revisit only through a new ADR.
-14. **Inode ids and SMB user ids are never reused** (ADR-0020). NFS clients
-    keep inode ids in file handles, and Samba sessions act as a Unix user
-    id: a reused id would hand one file, or one person's access, to
-    another. Every namespace driver passes `metatest`
-    InodeIDsAreNeverReused.
+14. **Inode ids, user and group ids and ACL ids are never reused**
+    (ADR-0020, ADR-0026). NFS clients keep inode ids in file handles,
+    Samba sessions act as a user id, owners and ACL entries name user and
+    group ids, and readers keep decoded ACLs by id: a reused id would hand
+    one file, or one person's access, to another. Every namespace driver
+    passes `metatest` InodeIDsAreNeverReused and Owners.
 15. **A record a volume snapshot can see is kept before it changes**
     (ADR-0021). Every write path in a namespace driver -- content,
     attributes, renames, entries added to a directory, deletes -- first
@@ -246,6 +257,13 @@ Tooling notes:
     client's path with `Resolve`, rooted at the share's folder, before any
     other call, and never joins a link's target onto a path by itself.
     `Resolve` refuses absolute targets and any climb above the root.
+19. **Every `vfs` call says who asks** (ADR-0026). Adapters pass the
+    grant's actor (`Grant.Context`); the server's own work and the web
+    app's administrators pass `vfs.System`. A context with no actor acts
+    as nobody, so a forgotten one can only refuse, never let in. Only
+    `vfs.System` skips permission checks; a new `Volume` operation checks
+    the rights it needs (`Volume.allow`) and makes inodes with
+    `newInode`, so they are born with their owner and inherited ACL.
 
 ## Where knowledge lives
 

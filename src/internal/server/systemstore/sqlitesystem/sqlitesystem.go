@@ -117,6 +117,26 @@ var migrations = []string{
 		writable INTEGER NOT NULL,
 		PRIMARY KEY (share_id, network)
 	) WITHOUT ROWID;`,
+
+	// 4: owners and ACLs (ADR-0026). Every user has a user id, not only
+	// those with an SMB password; groups have group ids and members; NFS
+	// clients act as a user, or as nobody.
+	`ALTER TABLE users RENAME COLUMN smb_uid TO uid;
+	DROP INDEX users_smb_uid;
+	CREATE UNIQUE INDEX users_uid ON users (uid) WHERE uid IS NOT NULL;
+	CREATE TABLE user_groups (
+		id      INTEGER PRIMARY KEY,
+		name    TEXT    NOT NULL UNIQUE,
+		gid     INTEGER NOT NULL UNIQUE,
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE group_members (
+		group_id INTEGER NOT NULL REFERENCES user_groups(id) ON DELETE CASCADE,
+		user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		PRIMARY KEY (group_id, user_id)
+	) WITHOUT ROWID;
+	CREATE INDEX group_members_by_user ON group_members (user_id, group_id);
+	ALTER TABLE share_nfs ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;`,
 }
 
 // Store is the SQLite system store.
@@ -139,7 +159,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	// Every request checks its session, and share sign-ins look users and
 	// grants up: prepare those once (ADR-0016).
 	// NFS and SMB requests look up their grants and users the same way.
-	if err := db.Prepare(ctx, true, sessionQuery, userByNameQuery, grantsQuery, nfsGrantsQuery, userBySMBUIDQuery); err != nil {
+	if err := db.Prepare(ctx, true, sessionQuery, userByNameQuery, grantsQuery, nfsGrantsQuery, userByUIDQuery, groupsOfQuery); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -182,6 +202,21 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 		if version >= 2 {
 			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject) SELECT name, hash, admin, created, issuer, subject FROM imported.users`
 		}
+		if version >= 4 {
+			// The pool's files are owned by the imported users' ids
+			// (ADR-0026), and this node has no files yet: the imported ids
+			// win. A user here with the same name takes theirs; one holding
+			// an imported id gives it up and is given a new one.
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET uid = NULL WHERE uid IN (SELECT uid FROM imported.users WHERE uid IS NOT NULL)
+				AND name NOT IN (SELECT name FROM imported.users i WHERE i.uid = users.uid)`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE users SET uid = (SELECT i.uid FROM imported.users i WHERE i.name = users.name)
+				WHERE name IN (SELECT name FROM imported.users WHERE uid IS NOT NULL)`); err != nil {
+				return err
+			}
+			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid) SELECT name, hash, admin, created, issuer, subject, uid FROM imported.users`
+		}
 		res, err := tx.ExecContext(ctx, copyUsers)
 		if err != nil {
 			return err
@@ -200,9 +235,34 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			JOIN shares s ON s.name = os.name JOIN users u ON u.name = ou.name`); err != nil {
 			return err
 		}
-		// SMB passwords stay behind: their Unix user ids may clash with
-		// this node's, and making a new one takes a click.
-		if version >= 3 {
+		// SMB passwords stay behind: making a new one takes a click.
+		if version >= 4 {
+			// Groups as users: a group here holding an imported id gives it
+			// up, marked for a new one by a negative id.
+			if _, err := tx.ExecContext(ctx, `UPDATE user_groups SET gid = -gid WHERE gid IN (SELECT gid FROM imported.user_groups)
+				AND name NOT IN (SELECT name FROM imported.user_groups i WHERE i.gid = user_groups.gid)`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE user_groups SET gid = (SELECT i.gid FROM imported.user_groups i WHERE i.name = user_groups.name)
+				WHERE name IN (SELECT name FROM imported.user_groups)`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO user_groups (name, gid, created) SELECT name, gid, created FROM imported.user_groups`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO group_members (group_id, user_id)
+				SELECT g.id, u.id FROM imported.group_members m
+				JOIN imported.user_groups og ON og.id = m.group_id JOIN imported.users ou ON ou.id = m.user_id
+				JOIN user_groups g ON g.name = og.name JOIN users u ON u.name = ou.name`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO share_nfs (share_id, network, writable, user_id)
+				SELECT s.id, n.network, n.writable, u.id FROM imported.share_nfs n
+				JOIN imported.shares os ON os.id = n.share_id JOIN shares s ON s.name = os.name
+				LEFT JOIN imported.users ou ON ou.id = n.user_id LEFT JOIN users u ON u.name = ou.name`); err != nil {
+				return err
+			}
+		} else if version >= 3 {
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO share_nfs (share_id, network, writable)
 				SELECT s.id, n.network, n.writable FROM imported.share_nfs n
 				JOIN imported.shares os ON os.id = n.share_id JOIN shares s ON s.name = os.name`); err != nil {
@@ -291,9 +351,11 @@ const (
 	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
 	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created FROM shares s
 		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
-	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable FROM shares s
-		JOIN share_nfs n ON n.share_id = s.id ORDER BY s.name, n.network`
-	userBySMBUIDQuery = `SELECT ` + userCols + ` FROM users u WHERE u.smb_uid = ?`
+	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable, COALESCE(u.name, '') FROM shares s
+		JOIN share_nfs n ON n.share_id = s.id LEFT JOIN users u ON u.id = n.user_id ORDER BY s.name, n.network`
+	userByUIDQuery = `SELECT ` + userCols + ` FROM users u WHERE u.uid = ?`
+	groupsOfQuery  = `SELECT g.id, g.name, g.gid, g.created FROM user_groups g
+		JOIN group_members m ON m.group_id = g.id JOIN users u ON u.id = m.user_id WHERE u.name = ? ORDER BY g.name`
 )
 
 // ---- Settings ---------------------------------------------------------------------
@@ -319,14 +381,14 @@ func (t *txn) SetSetting(key string, value []byte) error {
 
 // ---- Users ------------------------------------------------------------------------
 
-const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.smb_uid, 0)`
+const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0)`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
 	var u systemstore.User
 	var created int64
-	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.SMBUID}, extra...)...)
+	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID}, extra...)...)
 	u.Created = fromNS(created)
 	return u, err
 }
@@ -384,8 +446,12 @@ func (t *txn) CreateUser(u systemstore.User) (int64, error) {
 	if hash == nil {
 		hash = []byte{}
 	}
-	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject) VALUES (?, ?, ?, ?, ?, ?)`,
-		u.Name, hash, u.Admin, ns(u.Created), issuer, subject)
+	var uid any
+	if u.UID != 0 {
+		uid = u.UID
+	}
+	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject, uid) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		u.Name, hash, u.Admin, ns(u.Created), issuer, subject, uid)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: user %s", systemstore.ErrExists, u.Name)
 	}
@@ -403,24 +469,154 @@ func (t *txn) SetUserHash(id int64, hash []byte) error {
 	return mustAffect(res, err, "user %d", id)
 }
 
-func (t *txn) SetUserSMB(id int64, sealed []byte, uid int64) error {
-	var hash, u any
+func (t *txn) SetUserSMB(id int64, sealed []byte) error {
+	var hash any
 	if len(sealed) > 0 {
 		hash = sealed
 	}
+	res, err := t.exec(`UPDATE users SET smb = ? WHERE id = ?`, hash, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) SetUserUID(id, uid int64) error {
+	var u any
 	if uid != 0 {
 		u = uid
 	}
-	res, err := t.exec(`UPDATE users SET smb = ?, smb_uid = ? WHERE id = ?`, hash, u, id)
+	res, err := t.exec(`UPDATE users SET uid = ? WHERE id = ?`, u, id)
 	if isUnique(err) {
-		return fmt.Errorf("%w: SMB user id %d", systemstore.ErrExists, uid)
+		return fmt.Errorf("%w: user id %d", systemstore.ErrExists, uid)
 	}
 	return mustAffect(res, err, "user %d", id)
 }
 
-func (t *txn) UserBySMBUID(uid int64) (systemstore.User, error) {
-	u, err := scanUser(t.row(userBySMBUIDQuery, uid))
-	return u, notFound(err, "SMB user id %d", uid)
+func (t *txn) UserByUID(uid int64) (systemstore.User, error) {
+	u, err := scanUser(t.row(userByUIDQuery, uid))
+	return u, notFound(err, "user id %d", uid)
+}
+
+// ---- Groups -----------------------------------------------------------------------
+
+func (t *txn) Groups() ([]systemstore.Group, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT g.id, g.name, g.gid, g.created, COALESCE(u.name, '') FROM user_groups g
+		LEFT JOIN group_members m ON m.group_id = g.id LEFT JOIN users u ON u.id = m.user_id ORDER BY g.name, u.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Group
+	for rows.Next() {
+		var g systemstore.Group
+		var created int64
+		var member string
+		if err := rows.Scan(&g.ID, &g.Name, &g.GID, &created, &member); err != nil {
+			return nil, err
+		}
+		if n := len(out); n == 0 || out[n-1].ID != g.ID {
+			g.Created, g.Members = fromNS(created), []string{}
+			out = append(out, g)
+		}
+		if member != "" {
+			last := &out[len(out)-1]
+			last.Members = append(last.Members, member)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) group(where string, arg any) (systemstore.Group, error) {
+	var g systemstore.Group
+	var created int64
+	if err := t.row(`SELECT id, name, gid, created FROM user_groups WHERE `+where, arg).Scan(&g.ID, &g.Name, &g.GID, &created); err != nil {
+		return g, err
+	}
+	g.Created, g.Members = fromNS(created), []string{}
+	rows, err := t.rows(`SELECT u.name FROM group_members m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY u.name`, g.ID)
+	if err != nil {
+		return g, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return g, err
+		}
+		g.Members = append(g.Members, name)
+	}
+	return g, rows.Err()
+}
+
+func (t *txn) Group(name string) (systemstore.Group, error) {
+	g, err := t.group(`name = ?`, name)
+	return g, notFound(err, "group %s", name)
+}
+
+func (t *txn) GroupByGID(gid int64) (systemstore.Group, error) {
+	g, err := t.group(`gid = ?`, gid)
+	return g, notFound(err, "group id %d", gid)
+}
+
+func (t *txn) setMembers(groupID int64, members []string) error {
+	if _, err := t.exec(`DELETE FROM group_members WHERE group_id = ?`, groupID); err != nil {
+		return err
+	}
+	for _, m := range members {
+		res, err := t.exec(`INSERT OR IGNORE INTO group_members (group_id, user_id) SELECT ?, id FROM users WHERE name = ?`, groupID, m)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			var one int
+			if err := t.row(`SELECT 1 FROM users WHERE name = ?`, m).Scan(&one); err != nil {
+				return notFound(err, "user %s", m)
+			}
+		}
+	}
+	return nil
+}
+
+func (t *txn) CreateGroup(g systemstore.Group) (int64, error) {
+	res, err := t.exec(`INSERT INTO user_groups (name, gid, created) VALUES (?, ?, ?)`, g.Name, g.GID, ns(g.Created))
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: group %s or group id %d", systemstore.ErrExists, g.Name, g.GID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	return id, t.setMembers(id, g.Members)
+}
+
+func (t *txn) SetGroupMembers(name string, members []string) error {
+	var id int64
+	if err := t.row(`SELECT id FROM user_groups WHERE name = ?`, name).Scan(&id); err != nil {
+		return notFound(err, "group %s", name)
+	}
+	return t.setMembers(id, members)
+}
+
+func (t *txn) DeleteGroup(name string) error {
+	res, err := t.exec(`DELETE FROM user_groups WHERE name = ?`, name)
+	return mustAffect(res, err, "group %s", name)
+}
+
+func (t *txn) GroupsOf(user string) ([]systemstore.Group, error) {
+	rows, err := t.rows(groupsOfQuery, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Group
+	for rows.Next() {
+		var g systemstore.Group
+		var created int64
+		if err := rows.Scan(&g.ID, &g.Name, &g.GID, &created); err != nil {
+			return nil, err
+		}
+		g.Created = fromNS(created)
+		out = append(out, g)
+	}
+	return out, rows.Err()
 }
 
 func (t *txn) SetUserAdmin(id int64, admin bool) error {
@@ -639,13 +835,14 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 		if err := acc.Err(); err != nil {
 			return nil, err
 		}
-		nfs, err := t.tx.QueryContext(t.ctx, `SELECT network, writable FROM share_nfs WHERE share_id = ? ORDER BY network`, out[i].ID)
+		nfs, err := t.tx.QueryContext(t.ctx, `SELECT n.network, n.writable, COALESCE(u.name, '') FROM share_nfs n LEFT JOIN users u ON u.id = n.user_id
+			WHERE n.share_id = ? ORDER BY n.network`, out[i].ID)
 		if err != nil {
 			return nil, err
 		}
 		for nfs.Next() {
 			var n systemstore.NFSAccess
-			if err := nfs.Scan(&n.Network, &n.Writable); err != nil {
+			if err := nfs.Scan(&n.Network, &n.Writable, &n.User); err != nil {
 				nfs.Close()
 				return nil, err
 			}
@@ -664,7 +861,15 @@ func (t *txn) setNFS(shareID int64, nfs []systemstore.NFSAccess) error {
 		return err
 	}
 	for _, n := range nfs {
-		if _, err := t.exec(`INSERT INTO share_nfs (share_id, network, writable) VALUES (?, ?, ?)`, shareID, n.Network, n.Writable); err != nil {
+		var user any
+		if n.User != "" {
+			var id int64
+			if err := t.row(`SELECT id FROM users WHERE name = ?`, n.User).Scan(&id); err != nil {
+				return notFound(err, "user %s", n.User)
+			}
+			user = id
+		}
+		if _, err := t.exec(`INSERT INTO share_nfs (share_id, network, writable, user_id) VALUES (?, ?, ?, ?)`, shareID, n.Network, n.Writable, user); err != nil {
 			if isUnique(err) {
 				return fmt.Errorf("%w: network %s is listed twice", systemstore.ErrExists, n.Network)
 			}
@@ -756,7 +961,7 @@ func (t *txn) NFSGrants() ([]systemstore.NFSGrant, error) {
 	var out []systemstore.NFSGrant
 	for rows.Next() {
 		var g systemstore.NFSGrant
-		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Network, &g.Writable); err != nil {
+		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Network, &g.Writable, &g.User); err != nil {
 			return nil, err
 		}
 		out = append(out, g)

@@ -150,6 +150,24 @@ type Inode struct {
 	Target string
 	// Xattrs are the inode's extended attributes by name; nil if none.
 	Xattrs map[string][]byte
+	// Owner and Group are the user and group ids the inode belongs to; 0
+	// for none (ADR-0026).
+	Owner, Group int64
+	// ACLID names the inode's ACL, whose encoding ACL returns; 0 for none.
+	// An ACL's id never names another, so its encoding can be kept.
+	ACLID int64
+}
+
+// New is an inode to create.
+type New struct {
+	Kind Kind
+	Mode uint32
+	// Target is a symbolic link's target.
+	Target string
+	// Owner, Group and ACL (encoded; nil for none) are the inode's from
+	// the start, so nobody sees it without them.
+	Owner, Group int64
+	ACL          []byte
 }
 
 // BlocksOf decodes a file's content into the blocks it references. The store
@@ -287,6 +305,17 @@ type Store interface {
 	// Symlink adds a symbolic link to target under the directory parent,
 	// as Create adds an inode; its size is the target's length.
 	Symlink(ctx context.Context, volume, parent int64, name, target string) (Inode, error)
+	// CreateNew adds an inode as Create and Symlink do, with an owner, a
+	// group and an ACL.
+	CreateNew(ctx context.Context, volume, parent int64, name string, n New) (Inode, error)
+	// SetOwner changes an inode's owner and group, and its change time.
+	SetOwner(ctx context.Context, id, owner, group int64) error
+	// SetACL replaces an inode's ACL (encoded; nil removes it), and touches
+	// its change time; it returns the inode as it is now.
+	SetACL(ctx context.Context, id int64, acl []byte) (Inode, error)
+	// ACL returns the encoding of the ACL with an id; ErrNotExist if no
+	// inode, live or kept for a snapshot, has it.
+	ACL(ctx context.Context, id int64) ([]byte, error)
 	// Link gives inode id another name, under the directory parent of the
 	// same volume (a hard link), touching the parent's times and the
 	// inode's change time. ErrExist if the name is taken, ErrLinkDir for a

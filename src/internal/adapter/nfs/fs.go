@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"time"
 
 	billy "github.com/go-git/go-billy/v5"
@@ -13,6 +14,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 )
 
 // shareFS is one share as the NFS code sees it during one request: paths
@@ -51,8 +53,19 @@ func (s *shareFS) stat(rel string) (vfs.Entry, error) {
 	return e, nil
 }
 
+// info describes an entry. One with an owner or a group shows it
+// (ADR-0026); one without shows the client's own user and group, as
+// everything did before owners, so tools that check they own a folder
+// (git, ssh) keep working on it.
 func (s *shareFS) info(e vfs.Entry, name string) os.FileInfo {
-	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: uint32(max(e.Links, 1)), UID: s.cred.UID, GID: s.cred.GID, Fileid: uint64(e.ID)}}
+	uid, gid := s.cred.UID, s.cred.GID
+	if e.Owner > 0 {
+		uid = uint32(e.Owner)
+	}
+	if e.Group > 0 {
+		gid = uint32(e.Group)
+	}
+	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: uint32(max(e.Links, 1)), UID: uid, GID: gid, Fileid: uint64(e.ID)}}
 }
 
 func (s *shareFS) writable() error {
@@ -219,12 +232,71 @@ func (s *shareFS) Chmod(name string, mode os.FileMode) error {
 	return fsErr(s.g.Volume.Chmod(s.ctx, s.g.Path(name), mode))
 }
 
-// Lchown implements billy.Change. Files have no owners: an NFS client's
-// chown -- cp -p sends one -- succeeds and changes nothing.
-func (s *shareFS) Lchown(string, int, int) error { return s.writable() }
+// Lchown implements billy.Change. The clients act as one user, whatever
+// ids they send (ADR-0026): making that user the owner, or a group of
+// theirs the group, is a change, with the volume's rules; any other id --
+// cp -p and rsync send the client's own -- succeeds and changes nothing,
+// as before owners.
+func (s *shareFS) Lchown(name string, uid, gid int) error {
+	if err := s.writable(); err != nil {
+		return err
+	}
+	p := s.g.Path(name)
+	e, err := s.g.Volume.Stat(s.ctx, p)
+	if err != nil {
+		return fsErr(err)
+	}
+	a, owner, group := s.g.Actor, e.Owner, e.Group
+	if a.User != 0 && int64(uid) == a.User {
+		owner = a.User
+	}
+	if slices.Contains(a.Groups, int64(gid)) {
+		group = int64(gid)
+	}
+	return fsErr(s.g.Volume.Chown(s.ctx, p, owner, group))
+}
 
 // Chown implements billy.Change, as Lchown.
-func (s *shareFS) Chown(string, int, int) error { return s.writable() }
+func (s *shareFS) Chown(name string, uid, gid int) error { return s.Lchown(name, uid, gid) }
+
+// Access implements nfsv3.Accesser: what the clients' user may do with an
+// entry, as ACCESS asks, from its ACL (ADR-0026). Looking names up is never
+// refused, as passing through folders is not.
+func (s *shareFS) Access(name string, mask uint32) uint32 {
+	p := s.g.Path(name)
+	e, err := s.g.Volume.Stat(s.ctx, p)
+	if err != nil {
+		return 0
+	}
+	m, err := s.g.Volume.Access(s.ctx, p)
+	if err != nil {
+		return 0
+	}
+	has := func(r acl.Mask) bool { return m&r == r }
+	allowed := uint32(nfsv3.AccessLookup)
+	if has(acl.ReadData) {
+		allowed |= nfsv3.AccessRead
+	}
+	if e.IsDir {
+		allowed |= nfsv3.AccessExecute // meaningless for a folder; clients ask
+		if has(acl.AddFile) || has(acl.AddSubdirectory) {
+			allowed |= nfsv3.AccessModify | nfsv3.AccessExtend
+		}
+		if has(acl.DeleteChild) {
+			allowed |= nfsv3.AccessDelete
+		}
+	} else {
+		if has(acl.WriteData) {
+			allowed |= nfsv3.AccessModify | nfsv3.AccessExtend
+		} else if has(acl.AppendData) {
+			allowed |= nfsv3.AccessExtend
+		}
+		if has(acl.Execute) {
+			allowed |= nfsv3.AccessExecute
+		}
+	}
+	return mask & allowed
+}
 
 // Chtimes implements billy.Change; only the modification time is kept.
 func (s *shareFS) Chtimes(name string, _ time.Time, mtime time.Time) error {

@@ -19,6 +19,7 @@ import {
   FolderPlus,
   FolderSymlink,
   Link2Off,
+  Lock,
   type LucideIcon,
   Pencil,
   RotateCcw,
@@ -28,6 +29,7 @@ import {
 import { api, type Entry } from "../api";
 import { Alert, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
+import { PermissionsDialog } from "./Permissions";
 import { filesHref as href, RestoreDialog, snapshotLabel } from "./Snapshots";
 
 const kinds: [RegExp, LucideIcon][] = [
@@ -67,6 +69,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState<Entry | null>(null);
   const [restoring, setRestoring] = useState<{ path: string; dir: boolean } | null>(null);
+  const [permissions, setPermissions] = useState<Entry | null>(null);
   const [over, setOver] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false });
   const picker = useRef<HTMLInputElement>(null);
@@ -253,6 +256,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                     <SortHead k="modified" className="hide-sm">
                       Modified
                     </SortHead>
+                    <th className="hide-sm">Owner</th>
                     <th />
                   </tr>
                 </thead>
@@ -289,6 +293,10 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                         <td className="muted nowrap hide-sm" title={formatTime(e.modified)}>
                           {formatAgo(e.modified)}
                         </td>
+                        <td className="muted nowrap hide-sm" title={e.group ? `Group ${e.group}` : undefined}>
+                          {e.owner ?? "—"}
+                          {e.acl && <Lock size={12} aria-label="Has permissions of its own" style={{ marginLeft: 6, verticalAlign: "-1px" }} />}
+                        </td>
                         <td className="actions-cell">
                           <Menu
                             label={`Actions for ${e.name}`}
@@ -297,10 +305,12 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                                 ? [
                                     !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
                                     !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
+                                    { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
                                   ]
                                 : [
                                     !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
                                     { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+                                    { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
                                     { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
                                   ]
                             }
@@ -383,6 +393,18 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                 ? `This name will be deleted. The file has ${deleting.names - 1} other ${deleting.names === 2 ? "name" : "names"}, and stays under ${deleting.names === 2 ? "it" : "them"}.`
                 : "The file will be deleted."}
         </Confirm>
+      )}
+      {permissions && (
+        <PermissionsDialog
+          volume={volume}
+          path={joinPath(path, permissions.name)}
+          dir={permissions.dir}
+          snapshot={snapshot}
+          onClose={() => {
+            setPermissions(null);
+            list.reload();
+          }}
+        />
       )}
       {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}
     </>

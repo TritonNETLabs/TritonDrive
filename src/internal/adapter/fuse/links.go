@@ -47,10 +47,10 @@ func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.Entry
 		return nil, n.request("symlink", err)
 	}
 	child := path.Join(p, name)
-	if err := errno(g.Volume.Symlink(ctx, target, child)); err != 0 {
+	if err := errno(g.Volume.Symlink(g.Context(ctx), target, child)); err != 0 {
 		return nil, n.request("symlink", err)
 	}
-	e, serr := g.Volume.Stat(ctx, child)
+	e, serr := g.Volume.Stat(g.Context(ctx), child)
 	if serr != nil {
 		return nil, n.request("symlink", errno(serr))
 	}
@@ -63,15 +63,15 @@ func (n *node) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
 	if err != 0 {
 		return nil, err
 	}
-	return readlink(ctx, g.Volume, p)
+	return readlink(g.Context(ctx), g.Volume, p)
 }
 
 func (n *snapNode) Readlink(ctx context.Context) ([]byte, syscall.Errno) {
-	_, view, p, err := n.resolve(ctx, meta)
+	g, view, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return nil, err
 	}
-	return readlink(ctx, view, p)
+	return readlink(g.Context(ctx), view, p)
 }
 
 func readlink(ctx context.Context, v *vfs.Volume, p string) ([]byte, syscall.Errno) {
@@ -95,18 +95,24 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 	if err != 0 {
 		return 0, err
 	}
-	return getxattr(ctx, g.Volume, p, attr, dest)
+	if isACLAttr(attr) {
+		return getACL(ctx, g.Volume, p, dest)
+	}
+	return getxattr(g.Context(ctx), g.Volume, p, attr, dest)
 }
 
 func (n *snapNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
 	if !stored(attr) {
 		return 0, syscall.ENODATA
 	}
-	_, view, p, err := n.resolve(ctx, meta)
+	g, view, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return 0, err
 	}
-	return getxattr(ctx, view, p, attr, dest)
+	if isACLAttr(attr) {
+		return getACL(ctx, view, p, dest)
+	}
+	return getxattr(g.Context(ctx), view, p, attr, dest)
 }
 
 // getxattr copies an attribute's value into dest; if dest is too small --
@@ -128,15 +134,15 @@ func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errn
 	if err != 0 {
 		return 0, err
 	}
-	return listxattr(ctx, g.Volume, p, dest)
+	return listxattr(g.Context(ctx), g.Volume, p, dest)
 }
 
 func (n *snapNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
-	_, view, p, err := n.resolve(ctx, meta)
+	g, view, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return 0, err
 	}
-	return listxattr(ctx, view, p, dest)
+	return listxattr(g.Context(ctx), view, p, dest)
 }
 
 // listxattr writes the attributes' names into dest, each ending in a NUL.
@@ -147,7 +153,9 @@ func listxattr(ctx context.Context, v *vfs.Volume, p string, dest []byte) (uint3
 	}
 	var b []byte
 	for _, name := range names {
-		b = append(append(b, name...), 0)
+		if !isACLAttr(name) {
+			b = append(append(b, name...), 0)
+		}
 	}
 	if len(dest) < len(b) {
 		return uint32(len(b)), syscall.ERANGE
@@ -173,7 +181,13 @@ func (n *node) Setxattr(ctx context.Context, attr string, data []byte, flags uin
 	if err != 0 {
 		return n.request("setxattr", err)
 	}
-	return n.request("setxattr", errno(g.Volume.SetXattr(ctx, p, attr, data, how)))
+	if isACLAttr(attr) {
+		if data == nil {
+			data = []byte{}
+		}
+		return n.request("setacl", setACL(ctx, g, p, data))
+	}
+	return n.request("setxattr", errno(g.Volume.SetXattr(g.Context(ctx), p, attr, data, how)))
 }
 
 func (n *node) Removexattr(ctx context.Context, attr string) syscall.Errno {
@@ -184,7 +198,10 @@ func (n *node) Removexattr(ctx context.Context, attr string) syscall.Errno {
 	if err != 0 {
 		return n.request("removexattr", err)
 	}
-	return n.request("removexattr", errno(g.Volume.RemoveXattr(ctx, p, attr)))
+	if isACLAttr(attr) {
+		return n.request("setacl", setACL(ctx, g, p, nil))
+	}
+	return n.request("removexattr", errno(g.Volume.RemoveXattr(g.Context(ctx), p, attr)))
 }
 
 func (n *snapNode) Setxattr(context.Context, string, []byte, uint32) syscall.Errno {
@@ -217,10 +234,10 @@ func (n *node) Link(ctx context.Context, target gofs.InodeEmbedder, name string,
 		return nil, n.request("link", err)
 	}
 	child := path.Join(dir, name)
-	if err := errno(g.Volume.Link(ctx, from, child)); err != 0 {
+	if err := errno(g.Volume.Link(g.Context(ctx), from, child)); err != 0 {
 		return nil, n.request("link", err)
 	}
-	e, serr := g.Volume.Stat(ctx, child)
+	e, serr := g.Volume.Stat(g.Context(ctx), child)
 	if serr != nil {
 		return nil, n.request("link", errno(serr))
 	}

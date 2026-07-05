@@ -36,7 +36,13 @@ func TestRenderConf(t *testing.T) {
 		"\n[docs]\n\tpath = /run/td/shares/docs\n\tvalid users = td-bob\n\tread only = yes\n\twrite list = td-bob\n",
 		"\n[readonly]\n\tpath = /run/td/shares/readonly\n\tvalid users = td-alice\n\tread only = yes\n\tbrowseable",
 		// Mac support (ADR-0024) and Previous Versions (ADR-0021), per share.
-		"\tvfs objects = catia fruit streams_xattr shadow_copy2\n\tshadow:mountpoint = /run/td/shares/docs\n\tshadow:snapdir = .tritondrive-snapshots\n\tshadow:sort = desc\n",
+		"\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2\n",
+		"\tshadow:mountpoint = /run/td/shares/docs\n\tshadow:snapdir = .tritondrive-snapshots\n\tshadow:sort = desc\n",
+		// ACLs (ADR-0026): the volume's, through the attribute the mount answers.
+		"nt acl support = yes",
+		"\tnfs4acl_xattr:encoding = xdr\n\tnfs4acl_xattr:version = 41\n\tnfs4acl_xattr:xattr_name = user.tritondrive.acl\n",
+		"nfs4acl_xattr:validate_mode = no",
+		"nfs4:chown = yes",
 		// Attributes and links (ADR-0024).
 		"store dos attributes = yes",
 		"ea support = yes",
@@ -93,13 +99,17 @@ func TestRenderAccounts(t *testing.T) {
 	if got := string(mergePasswd([]byte(got), nil)); got != "root:x:0:0:root:/root:/bin/bash\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" {
 		t.Errorf("without users = %q", got)
 	}
-	group := "root:x:0:\nusers:x:100:"
-	g := string(mergeGroup([]byte(group)))
-	if g != "root:x:0:\nusers:x:100:\ntritondrive:x:100000:\n" {
+	group := "root:x:0:\nusers:x:100:\ntdg-gone:x:200009:td-x\nclash:x:200001:"
+	staff := []adapter.SMBGroup{{Name: "staff", GID: 200001, Members: []string{"bob", "alice"}}, {Name: "empty", GID: 200002}}
+	g := string(mergeGroup([]byte(group), staff))
+	if g != "root:x:0:\nusers:x:100:\ntritondrive:x:100000:\ntdg-staff:x:200001:td-alice,td-bob\ntdg-empty:x:200002:\n" {
 		t.Errorf("group = %q", g)
 	}
-	if string(mergeGroup([]byte(g))) != g {
-		t.Error("the group was added twice")
+	if string(mergeGroup([]byte(g), staff)) != g {
+		t.Error("merging twice changed the file")
+	}
+	if g := string(mergeGroup([]byte(g), nil)); g != "root:x:0:\nusers:x:100:\ntritondrive:x:100000:\n" {
+		t.Errorf("without groups = %q", g)
 	}
 	// A TritonDrive user called root is never the system's root.
 	if UnixName("root") != "td-root" {

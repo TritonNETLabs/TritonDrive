@@ -17,6 +17,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 )
 
 // node is a share's folder or anything below it.
@@ -80,7 +81,7 @@ func (n *node) resolve(ctx context.Context, w need) (adapter.Grant, string, sysc
 	}
 	// Any of the inode's names inside the share will do: one moved out of
 	// it, or a hard link elsewhere, does not count (ADR-0025).
-	p, perr := g.Volume.PathIn(ctx, n.id, g.Root)
+	p, perr := g.Volume.PathIn(g.Context(ctx), n.id, g.Root)
 	if perr != nil {
 		return g, "", syscall.ESTALE // gone, or no longer in the share
 	}
@@ -117,7 +118,7 @@ func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut
 	if err != 0 {
 		return err
 	}
-	e, serr := g.Volume.Stat(ctx, p)
+	e, serr := g.Volume.Stat(g.Context(ctx), p)
 	if serr != nil {
 		return errno(serr)
 	}
@@ -125,12 +126,16 @@ func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut
 	return 0
 }
 
-// Setattr changes the size and the modification time. Modes are kept but
-// not shown, and owners are ignored: Samba sets them as a matter of course.
+// Setattr changes the size, the modification time, and the owner and
+// group, as the volume's rules allow (ADR-0026). Modes are kept but not
+// shown.
 func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return err
+	}
+	if err := chown(ctx, g, p, in); err != 0 {
+		return n.request("chown", err)
 	}
 	if size, ok := in.GetSize(); ok {
 		if h, ok := f.(*handle); ok && h.write {
@@ -143,12 +148,12 @@ func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrI
 			if err := errno(terr); err != 0 {
 				return err
 			}
-		} else if err := errno(g.Volume.Truncate(ctx, p, int64(size))); err != 0 {
+		} else if err := errno(g.Volume.Truncate(g.Context(ctx), p, int64(size))); err != 0 {
 			return err
 		}
 	}
 	if mode, ok := in.GetMode(); ok {
-		if err := errno(g.Volume.Chmod(ctx, p, os.FileMode(mode).Perm())); err != 0 {
+		if err := errno(g.Volume.Chmod(g.Context(ctx), p, os.FileMode(mode).Perm())); err != 0 {
 			return err
 		}
 	}
@@ -159,7 +164,7 @@ func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrI
 				return err
 			}
 		}
-		if err := errno(g.Volume.Chtimes(ctx, p, mtime)); err != 0 {
+		if err := errno(g.Volume.Chtimes(g.Context(ctx), p, mtime)); err != 0 {
 			return err
 		}
 	}
@@ -174,7 +179,7 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 	if name == adapter.SnapshotDir && p == path.Clean("/"+g.Root) {
 		return n.snapshotsDir(ctx, out), 0 // hidden: Readdir does not list it
 	}
-	e, serr := g.Volume.Stat(ctx, path.Join(p, name))
+	e, serr := g.Volume.Stat(g.Context(ctx), path.Join(p, name))
 	if serr != nil {
 		return nil, errno(serr)
 	}
@@ -191,7 +196,7 @@ func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
 	if err != 0 {
 		return nil, n.request("list", err)
 	}
-	list, lerr := g.Volume.List(ctx, p)
+	list, lerr := g.Volume.List(g.Context(ctx), p)
 	if lerr != nil {
 		return nil, n.request("list", errno(lerr))
 	}
@@ -209,10 +214,10 @@ func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.En
 		return nil, n.request("mkdir", err)
 	}
 	child := path.Join(p, name)
-	if err := errno(g.Volume.Mkdir(ctx, child, os.FileMode(mode).Perm()|0o700)); err != 0 {
+	if err := errno(g.Volume.Mkdir(g.Context(ctx), child, os.FileMode(mode).Perm()|0o700)); err != 0 {
 		return nil, n.request("mkdir", err)
 	}
-	e, serr := g.Volume.Stat(ctx, child)
+	e, serr := g.Volume.Stat(g.Context(ctx), child)
 	if serr != nil {
 		return nil, n.request("mkdir", errno(serr))
 	}
@@ -239,11 +244,11 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 	if fl&(os.O_WRONLY|os.O_RDWR) == 0 {
 		fl |= os.O_RDWR
 	}
-	f, oerr := g.Volume.OpenFile(ctx, child, fl, os.FileMode(mode).Perm()|0o600)
+	f, oerr := g.Volume.OpenFile(g.Context(ctx), child, fl, os.FileMode(mode).Perm()|0o600)
 	if oerr != nil {
 		return nil, nil, 0, n.request("create", errno(oerr))
 	}
-	e, serr := g.Volume.Stat(ctx, child)
+	e, serr := g.Volume.Stat(g.Context(ctx), child)
 	if serr != nil {
 		f.Abort()
 		return nil, nil, 0, n.request("create", errno(serr))
@@ -258,7 +263,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 	if err != 0 {
 		return nil, 0, n.request("open", err)
 	}
-	f, oerr := g.Volume.OpenFile(ctx, p, fl, 0)
+	f, oerr := g.Volume.OpenFile(g.Context(ctx), p, fl, 0)
 	if oerr != nil {
 		return nil, 0, n.request("open", errno(oerr))
 	}
@@ -271,7 +276,7 @@ func (n *node) remove(ctx context.Context, op, name string) syscall.Errno {
 	if err != 0 {
 		return n.request(op, err)
 	}
-	return n.request(op, errno(g.Volume.Remove(ctx, path.Join(p, name))))
+	return n.request(op, errno(g.Volume.Remove(g.Context(ctx), path.Join(p, name))))
 }
 
 func (n *node) Unlink(ctx context.Context, name string) syscall.Errno {
@@ -303,11 +308,11 @@ func (n *node) Rename(ctx context.Context, name string, newParent gofs.InodeEmbe
 	}
 	target := path.Join(dir, newName)
 	if flags&renameNoReplace != 0 {
-		if _, err := g.Volume.Stat(ctx, target); err == nil {
+		if _, err := g.Volume.Stat(g.Context(ctx), target); err == nil {
 			return n.request("rename", syscall.EEXIST)
 		}
 	}
-	return n.request("rename", errno(g.Volume.Rename(ctx, path.Join(from, name), target)))
+	return n.request("rename", errno(g.Volume.Rename(g.Context(ctx), path.Join(from, name), target)))
 }
 
 func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
@@ -320,7 +325,7 @@ func (n *node) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 
 // statfs reports the space of a share's volume.
 func statfs(ctx context.Context, g adapter.Grant, out *fuse.StatfsOut) syscall.Errno {
-	info, ierr := g.Volume.Info(ctx)
+	info, ierr := g.Volume.Info(g.Context(ctx))
 	if ierr != nil {
 		return errno(ierr)
 	}
@@ -336,14 +341,43 @@ func statfs(ctx context.Context, g adapter.Grant, out *fuse.StatfsOut) syscall.E
 	return 0
 }
 
-// Access answers access(2): seeing needs a grant, writing a writable one.
+// Access answers access(2): seeing needs a grant, writing a writable one;
+// and the ACL must give the caller what they ask (ADR-0026) -- reading,
+// writing (a folder's: adding files), executing a file. Passing through a
+// folder is never refused.
 func (n *node) Access(ctx context.Context, mask uint32) syscall.Errno {
 	w := meta
 	if mask&2 != 0 { // W_OK
 		w = write
 	}
-	_, _, err := n.resolve(ctx, w)
-	return err
+	g, p, err := n.resolve(ctx, w)
+	if err != 0 || mask&7 == 0 {
+		return err
+	}
+	e, serr := g.Volume.Stat(g.Context(ctx), p)
+	if serr != nil {
+		return errno(serr)
+	}
+	has, aerr := g.Volume.Access(g.Context(ctx), p)
+	if aerr != nil {
+		return errno(aerr)
+	}
+	var need acl.Mask
+	if mask&4 != 0 {
+		need |= acl.ReadData
+	}
+	if mask&2 != 0 && e.IsDir {
+		need |= acl.AddFile
+	} else if mask&2 != 0 {
+		need |= acl.WriteData
+	}
+	if mask&1 != 0 && !e.IsDir {
+		need |= acl.Execute
+	}
+	if has&need != need {
+		return syscall.EACCES
+	}
+	return 0
 }
 
 // ---- Open files --------------------------------------------------------------------

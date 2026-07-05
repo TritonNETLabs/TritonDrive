@@ -12,6 +12,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 var shareName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -23,11 +24,15 @@ type Access struct {
 }
 
 // NFSAccess lets NFS clients in a network use a share. NFS has no user
-// sign-in: the server trusts the client's address.
+// sign-in: the server trusts the client's address, and the clients act as
+// one user, whatever user ids they send (ADR-0026).
 type NFSAccess struct {
 	// Network is an address or a CIDR prefix, such as 192.168.1.0/24.
 	Network  string `json:"network"`
 	Writable bool   `json:"writable"`
+	// User is who the clients act as -- the owner of what they make, and
+	// whom permissions are checked for; "" for nobody.
+	User string `json:"user,omitempty"`
 }
 
 // Share exposes a folder of a volume to users over WebDAV, SFTP and SMB,
@@ -207,6 +212,40 @@ func (s *Server) grants(ctx context.Context, user string) (out []systemstore.Gra
 	return out, err
 }
 
+// actorOf returns who a user acts as on shares: their user id and their
+// groups' ids (ADR-0026). A user without an id -- none, for "" -- is
+// nobody.
+func actorOf(tx systemstore.Tx, user string) (vfs.Actor, error) {
+	if user == "" {
+		return vfs.Actor{}, nil
+	}
+	u, err := tx.UserByName(user)
+	if errors.Is(err, systemstore.ErrNotFound) {
+		return vfs.Actor{}, nil
+	}
+	if err != nil {
+		return vfs.Actor{}, err
+	}
+	gs, err := tx.GroupsOf(user)
+	if err != nil {
+		return vfs.Actor{}, err
+	}
+	a := vfs.Actor{User: u.UID}
+	for _, g := range gs {
+		a.Groups = append(a.Groups, g.GID)
+	}
+	return a, nil
+}
+
+// Actor returns who a user acts as on shares.
+func (s *Server) Actor(ctx context.Context, user string) (a vfs.Actor, err error) {
+	err = s.view(ctx, func(tx systemstore.Tx) error {
+		a, err = actorOf(tx, user)
+		return err
+	})
+	return a, err
+}
+
 // Grants implements adapter.Directory: the shares a user may access, with
 // their volumes opened. Shares whose volume is gone are left out.
 func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, error) {
@@ -214,7 +253,15 @@ func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, erro
 	if err != nil {
 		return nil, nil // no pool: nothing to share
 	}
-	list, err := s.grants(ctx, user)
+	var list []systemstore.Grant
+	var actor vfs.Actor
+	err = s.view(ctx, func(tx systemstore.Tx) (err error) {
+		if list, err = tx.GrantsFor(user); err != nil || len(list) == 0 {
+			return err
+		}
+		actor, err = actorOf(tx, user)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -224,7 +271,7 @@ func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, erro
 		if err != nil {
 			continue
 		}
-		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable})
+		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Actor: actor})
 	}
 	return out, nil
 }

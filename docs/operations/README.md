@@ -189,7 +189,10 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 
 - **Access by network.** There are no passwords: *Edit share → NFS clients*
   lists the networks (or single addresses) that may mount the share,
-  read-only or read-write. The most specific match decides.
+  read-only or read-write, and the user the network's clients act as
+  (*As nobody* by default). The most specific match decides. Permissions
+  are checked for that user, whatever user ids the clients send, and what
+  they make is that user's.
 - **Security.** Anyone on a listed network can use the share, and nothing is
   encrypted: list only your own network or VPN.
 - **Mounting.** Clients mount with the port given for both NFS and MOUNT:
@@ -203,8 +206,9 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 
 **What they don't do.**
 
-- **Owners and ACLs.** Files have no owners or ACLs: the share's grants
-  decide.
+- **ACLs over NFS.** NFS clients see owners and modes, not ACLs (NFSv3 has
+  none); ACCESS answers from the ACLs, so `ls -l` and `test -w` tell the
+  truth. See *Owners and permissions*.
 - **Locks.** Locks hold within one protocol: Samba's don't stop a WebDAV
   writer, and NFS clients mount with locks off.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
@@ -251,6 +255,49 @@ snapshots, restores and pool imports keep them too (ADR-0024, ADR-0025).
   or folder, names and values together. They count towards no quota.
 - After restoring a file over itself in the web app, SMB clients may get an
   error opening it for about a second.
+
+## Owners and permissions
+
+Every file and folder can have an owner, a group and permissions -- an ACL,
+as Windows' Security tab shows it (ADR-0026). Until someone sets them,
+everyone with access to the share may do anything, as before.
+
+- **Where to set them.** Over SMB, in Windows: right-click → *Properties →
+  Security*, for anyone allowed to change permissions. In the web app:
+  *Files*, the entry's menu → *Permissions*, where administrators also
+  change owners and groups, and can replace the permissions of everything
+  inside a folder.
+- **Groups.** *Shares → Groups*: permissions can name a group instead of
+  each member. Over SMB, a change of members applies at the member's next
+  connection.
+- **Share access stays the outer limit.** A read-only share stays read-only
+  whatever the permissions say; permissions can only narrow what a share
+  gives.
+- **Inheritance.** New files and folders take what their folder passes on,
+  when they are made. Changing a folder's permissions changes what is made
+  from then on; choose *Replace the permissions of everything inside* (or
+  Windows' *Replace all child object permission entries*) to change what
+  is already there.
+- **Owners.** Whoever makes a file owns it. The owner can always change its
+  permissions. Someone allowed to *take ownership* can make a file theirs,
+  nobody else's; administrators set any owner in the web app.
+- **The web app** acts as the server: an administrator is never locked
+  out, and can always put permissions right.
+- **NFS and SFTP** show owners by id, and a mode worked out from the
+  permissions; `chmod` on a file with permissions changes nothing (`cp -p`
+  and `rsync -a` keep working). NFS clients act as the user their network
+  names. WebDAV is held to permissions but cannot change them.
+- **Deleted users and groups** stay in permissions as unknown ids, which
+  grant nobody: ids are never given out again.
+- **Pool import** brings users' and groups' ids with them, so the files
+  stay theirs. A user or group made on the new node before the import with
+  an id the pool uses is given a new one.
+- **Windows' name lookups.** Windows shows names in the Security tab and
+  finds users and groups by name through Samba's name service. It could
+  not be checked in Docker Desktop, where Samba's RPC services fail to
+  start (the same failure leaves `smbclient -L` without a share list); if
+  it fails on your host too, Windows shows SIDs, and the web app sets
+  permissions by name.
 
 ## Volume snapshots
 

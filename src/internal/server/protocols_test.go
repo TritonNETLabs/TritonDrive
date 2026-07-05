@@ -134,10 +134,10 @@ func TestSMBPasswords(t *testing.T) {
 		t.Fatal("a new SMB password did not signal a change")
 	}
 	users, err := x.s.SMBUsers(ctx)
-	if err != nil || len(users) != 1 || users[0].Name != "bob" || users[0].UID != SMBUIDBase+1 || hex.EncodeToString(users[0].NT) != hex.EncodeToString(ntHash(pw)) {
+	if err != nil || len(users) != 1 || users[0].Name != "bob" || users[0].UID != UIDBase+2 || hex.EncodeToString(users[0].NT) != hex.EncodeToString(ntHash(pw)) {
 		t.Fatalf("SMBUsers = %+v, %v", users, err)
 	}
-	if name, err := x.s.SMBUser(ctx, SMBUIDBase+1); err != nil || name != "bob" {
+	if name, err := x.s.SMBUser(ctx, UIDBase+2); err != nil || name != "bob" {
 		t.Fatalf("SMBUser = %q, %v", name, err)
 	}
 	if all, _ := x.s.Users(ctx); len(all) != 3 || all[2].Name != "bob" || !all[2].SMBPassword || all[1].SMBPassword {
@@ -158,7 +158,7 @@ func TestSMBPasswords(t *testing.T) {
 	pw2, _ := x.s.SetSMBPassword(ctx, "bob")
 	x.reopen()
 	users, _ = x.s.SMBUsers(ctx)
-	if len(users) != 1 || users[0].UID != SMBUIDBase+1 || hex.EncodeToString(users[0].NT) != hex.EncodeToString(ntHash(pw2)) {
+	if len(users) != 1 || users[0].UID != UIDBase+2 || hex.EncodeToString(users[0].NT) != hex.EncodeToString(ntHash(pw2)) {
 		t.Fatalf("after a new password and a restart = %+v", users)
 	}
 	// Ids are never given out twice, even after the user is deleted.
@@ -169,10 +169,10 @@ func TestSMBPasswords(t *testing.T) {
 	x.s.CreateUser(ctx, "cat", "cat password", false)
 	x.s.SetSMBPassword(ctx, "cat")
 	users, _ = x.s.SMBUsers(ctx)
-	if len(users) != 2 || users[1].Name != "cat" || users[1].UID != SMBUIDBase+3 {
+	if len(users) != 2 || users[1].Name != "cat" || users[1].UID != UIDBase+4 {
 		t.Fatalf("after deleting amy = %+v", users)
 	}
-	if _, err := x.s.SMBUser(ctx, SMBUIDBase+2); !errors.Is(err, adapter.ErrDenied) {
+	if _, err := x.s.SMBUser(ctx, UIDBase+3); !errors.Is(err, adapter.ErrDenied) {
 		t.Fatalf("a deleted user's id: %v", err)
 	}
 	// Clearing the password ends access.
@@ -183,7 +183,7 @@ func TestSMBPasswords(t *testing.T) {
 	if !changed(ch) {
 		t.Fatal("clearing an SMB password did not signal a change")
 	}
-	if _, err := x.s.SMBUser(ctx, SMBUIDBase+1); !errors.Is(err, adapter.ErrDenied) {
+	if _, err := x.s.SMBUser(ctx, UIDBase+1); !errors.Is(err, adapter.ErrDenied) {
 		t.Fatalf("a cleared password's id: %v", err)
 	}
 	if _, err := x.s.SetSMBPassword(ctx, "ghost"); !errors.Is(err, ErrNotFound) {

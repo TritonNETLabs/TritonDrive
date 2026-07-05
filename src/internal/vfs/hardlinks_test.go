@@ -157,7 +157,7 @@ func TestHardLinksInSnapshots(t *testing.T) {
 	}
 
 	// Restoring d in place brings back d/b as a name of the copy of d/a.
-	if _, err := v.Restore(ctx, s.ID, "d", true); err != nil {
+	if _, err := v.Restore(sysCtx, s.ID, "d", true); err != nil {
 		t.Fatal(err)
 	}
 	ra, _ := v.Stat(ctx, "d/a")

@@ -215,6 +215,43 @@ var migrations = []string{
 	DROP TABLE history;
 	ALTER TABLE history_new RENAME TO history;
 	CREATE INDEX history_by_volume ON history (volume, died);`,
+
+	// 6: owners and ACLs (ADR-0026). Each distinct ACL is stored once, and
+	// counted: triggers keep the count for every inode and history record
+	// that names it, and remove it with the last. AUTOINCREMENT keeps a
+	// removed ACL's id from naming another, so readers may keep an ACL by
+	// its id.
+	`ALTER TABLE inodes  ADD COLUMN owner INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE inodes  ADD COLUMN grp   INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE inodes  ADD COLUMN acl   INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE history ADD COLUMN owner INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE history ADD COLUMN grp   INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE history ADD COLUMN acl   INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE acls (
+		id   INTEGER PRIMARY KEY AUTOINCREMENT,
+		hash BLOB    NOT NULL UNIQUE,
+		body BLOB    NOT NULL,
+		refs INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE TRIGGER acls_inode_insert AFTER INSERT ON inodes WHEN NEW.acl <> 0 BEGIN
+		UPDATE acls SET refs = refs + 1 WHERE id = NEW.acl;
+	END;
+	CREATE TRIGGER acls_inode_update AFTER UPDATE OF acl ON inodes WHEN OLD.acl <> NEW.acl BEGIN
+		UPDATE acls SET refs = refs + 1 WHERE id = NEW.acl;
+		UPDATE acls SET refs = refs - 1 WHERE id = OLD.acl;
+		DELETE FROM acls WHERE id = OLD.acl AND refs <= 0;
+	END;
+	CREATE TRIGGER acls_inode_delete AFTER DELETE ON inodes WHEN OLD.acl <> 0 BEGIN
+		UPDATE acls SET refs = refs - 1 WHERE id = OLD.acl;
+		DELETE FROM acls WHERE id = OLD.acl AND refs <= 0;
+	END;
+	CREATE TRIGGER acls_history_insert AFTER INSERT ON history WHEN NEW.acl <> 0 BEGIN
+		UPDATE acls SET refs = refs + 1 WHERE id = NEW.acl;
+	END;
+	CREATE TRIGGER acls_history_delete AFTER DELETE ON history WHEN OLD.acl <> 0 BEGIN
+		UPDATE acls SET refs = refs - 1 WHERE id = OLD.acl;
+		DELETE FROM acls WHERE id = OLD.acl AND refs <= 0;
+	END;`,
 }
 
 // Store is the SQLite namespace store.

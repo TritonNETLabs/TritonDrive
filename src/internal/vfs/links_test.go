@@ -364,7 +364,7 @@ func TestExtendedAttributes(t *testing.T) {
 	}
 
 	// Restoring brings back the attributes and the link.
-	if _, err := v.Restore(ctx, s.ID, "d", true); err != nil {
+	if _, err := v.Restore(sysCtx, s.ID, "d", true); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := v.GetXattr(ctx, "d/f", "user.a"); err != nil || len(got) != 0 {

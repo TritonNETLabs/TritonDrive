@@ -16,7 +16,11 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 )
 
-var ctx = context.Background()
+var (
+	ctx = context.Background()
+	// sysCtx acts as the server itself, which restores.
+	sysCtx = WithActor(context.Background(), System)
+)
 
 // Test geometry: 64-byte frames (48 bytes of plaintext), four frames a block,
 // so 192 plaintext bytes per block and a few hundred bytes span many blocks.

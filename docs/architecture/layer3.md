@@ -22,13 +22,14 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R12 | **Symbolic links** (ADR-0024): made and read over NFS and SFTP, stored as given and kept by snapshots, restores and pool imports. Followed where clients do not follow them themselves -- SMB, SFTP, WebDAV, the web application -- but never out of the share: not an absolute target, not one that climbs above the share's folder, and at most 40 in a row. | Symbolic links |
 | L3-R13 | **Extended attributes** (ADR-0024): `user.*` attributes on files and folders, up to 64 KiB an entry, changed only with a writable grant and kept by snapshots, restores and pool imports; over SMB they hold Windows' file attributes and streams and Macs' metadata. | Extended attributes, alternate data streams |
 | L3-R14 | **Hard links** (ADR-0025): a file or symbolic link can have several names, in one share, made over SMB, NFS and SFTP. Its content, attributes and id are one file's whichever name reached it; it counts once towards the quota and goes with its last name. Link counts show over SMB and NFS. Snapshots, restores and pool imports keep the names together. Directories have one name. | Hard links |
+| L3-R15 | **Owners and ACLs** (ADR-0026): every file and folder may have an owner, a group and an ACL -- ordered allow and deny entries for users, groups, the owner, the file's group or everyone, with Windows' and NFSv4's rights and inheritance -- checked for the user each request acts for, over every protocol, inside the share's grant. No ACL lets in everyone the share lets in. New entries inherit their folder's ACL. Users and groups have numeric ids, never reused. Snapshots, restores, hard links and pool imports keep owners and ACLs. | File ownership, ACLs, permission inheritance |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
 
-Out of scope for now: POSIX ACLs, ownership, byte-range locks across
-protocols, extended attributes over NFS, SFTP and WebDAV, and
-snapshots over NFS, WebDAV and SFTP.
+Out of scope for now: POSIX ACLs and NFSv4 (ACLs over NFS), audit entries,
+per-user quotas, byte-range locks across protocols, extended attributes over
+NFS, SFTP and WebDAV, and snapshots over NFS, WebDAV and SFTP.
 
 ## Design
 
@@ -43,7 +44,8 @@ format every driver writes:
 | Table | Holds |
 | --- | --- |
 | `volumes` | name, profile, quota, used bytes, root inode, current generation, snapshot schedule |
-| `inodes` | volume, kind (directory, file or symbolic link), mode, size, times, for files the encoded Layer 2 `FileMeta`, a symbolic link's target, the extended attributes (one encoded column), how many names it has, and the generation the record was written in |
+| `inodes` | volume, kind (directory, file or symbolic link), mode, size, times, for files the encoded Layer 2 `FileMeta`, a symbolic link's target, the extended attributes (one encoded column), how many names it has, its owner, group and ACL (ADR-0026), and the generation the record was written in |
+| `acls` | each distinct encoded ACL once, with a count of the inode and history records naming it, kept by triggers; ids never reused |
 | `names` | directory, name (the key), the inode it names, and the generation the name was made in: a directory has one, a volume's root none, a file any number (ADR-0025) |
 | `snapshots` | volume, the generation it froze, label, automatic or not, time, lock |
 | `history` | earlier inode records snapshots still see, with the generations they lived in |
@@ -139,7 +141,8 @@ instead (ADR-0024).
   creating anything there is refused. Plain rename refuses to replace;
   `posix-rename` replaces; append-mode handles write at the end; symbolic
   links are made, read, and followed except by `lstat`, removal and
-  rename; hard links are unsupported. Shutdown drains sessions until its
+  rename; hard links are made with OpenSSH's extension, in one share
+  (ADR-0025); owners show by id (ADR-0026). Shutdown drains sessions until its
   deadline.
 
 The server remembers a correct share password for five minutes (WebDAV
@@ -173,8 +176,32 @@ forgets it when the password changes.
 NFS clients make, read and follow symbolic links themselves. Samba follows
 them, inside a share only, and keeps DOS attributes, streams and Mac
 metadata in `user.*` extended attributes, which the mount serves
-(ADR-0024). Both make hard links, and show link counts (ADR-0025). Neither
-protocol has owners; locks hold within a protocol only.
+(ADR-0024). Both make hard links, and show link counts (ADR-0025), and
+both show owners and are held to ACLs (ADR-0026); locks hold within a
+protocol only.
+
+### Owners and ACLs (ADR-0026)
+
+Every `vfs` operation is done for a `vfs.Actor` the context carries -- a
+user id and group ids -- or for nobody if it carries none; `vfs.System`
+skips the checks. Adapters act as the grant's actor (`Grant.Context`): the
+signed-in user, or for NFS the user the client's network names. Checks
+read the inode's ACL (package `vfs/acl`, cached by id) and need: listing,
+ListDirectory; opening, ReadData, WriteData or AppendData; making, AddFile
+or AddSubdirectory on the folder; deleting, Delete on the entry or
+DeleteChild on its folder (all of a tree for RemoveAll); renaming, both;
+hard links, AddFile and WriteAttributes; times and DOS flags,
+WriteAttributes; streams, the data rights; other attributes, the named
+attribute rights; ACLs, ReadACL and WriteACL (the owner always has them);
+owners, WriteOwner to take a file. Stat and lookups are not checked, as
+Windows does not check passing through folders. A new entry is owned by
+its maker, in its folder's group, with the ACL inherited from its folder
+(`acl.Inherit`), in the same transaction (`meta.CreateNew`).
+
+The FUSE mount shows owners and groups and answers Samba's ACL attribute
+(`acl.SambaAttr`, nfs4acl_xattr's xdr encoding) from the volume's ACLs;
+Samba checks the ACLs too. NFS shows owners, answers ACCESS from the ACL,
+and checks a client before it uses a file another client opened.
 
 ### Hard links (ADR-0025)
 
@@ -270,6 +297,10 @@ a byte each), none on links.
 | Samba: links followed inside the share only; DOS attributes, a Windows stream, Finder info and a resource fork kept, the fork's `._` file hidden from SMB | `smb.TestSMBLinks`, `TestSMBAttributes` |
 | NFS: FSINFO says symbolic links and no hard ones; SYMLINK, READLINK, link attributes; read-only shares | `nfs.TestSymlinks` |
 | SFTP: symlink, readlink and lstat; stat, open, listing and creation through links; none out of the share; rename and removal of the link itself; read-only users | `sftp.TestSymlinks` |
+| The ACL model: entries in order, deny before allow, the owner's implicit rights, inheritance to files and folders (one level, inherit only, CREATOR OWNER), owner entries kept for their user, Samba's rewrite without inherited marks, the encodings and Samba's (from Samba 4.17's own bytes) | `acl.TestGranted`, `TestInherit`, `TestNormalize`, `TestDropsOnlyInherited`, `TestEncoding`, `TestSamba` |
+| Owners and ACLs in every driver: made with the inode, read everywhere, stored once and counted, removed with their last use (live, history, a dropped volume), kept by snapshots and restores, changed concurrently with snapshots; an upgrade from schema 5 | `metatest` Owners, OwnersInSnapshots, ConcurrentOwners; `sqlitemeta.TestOwnersFromSchemaFive` |
+| vfs: the rights every operation needs, no ACL letting everyone in, deny entries, the owner's implicit rights, inheritance (MkdirAll's folders, files, links), delete and delete-child, rename and link rights, chown's rules, replacing a tree's ACLs, snapshots read with their ACLs, restores only by the server | `vfs.TestNoACL`, `TestACLChecks`, `TestDenyAndOwner`, `TestInheritance`, `TestDeleteRights`, `TestRenameAndLinkRights`, `TestChown`, `TestSetACLTree`, `TestACLsInSnapshots` |
+| FUSE, Samba, NFS, SFTP, WebDAV: owners shown, ACLs held to for each user, Samba's ACL attribute read and written, smbcacls setting ACLs Samba and the volume both enforce, inheritance marks kept, taking ownership, NFS ACCESS and chown | `fuse.TestOwnersAndACLs`, `smb.TestSMBACLs`, `nfs.TestOwnersAndACLs`, `sftp.TestOwnersAndACLs`, `webdav.TestACLs` |
 | Hard links in every driver: names added, counted, removed one at a time and by directory, the last taking the file; renames of one name; snapshots seeing the names they saw, restores keeping them together; linking while writing and snapshotting; the link count matching the names after every case that checks references; upgrades from schema 4 with snapshot history, and from an empty namespace | `metatest` HardLinks, RenamingLinks, HardLinksInSnapshots, ConcurrentLinks (and `checkLinks`); `sqlitemeta.TestNamesFromSchemaFour`, `TestIDsGoOnAfterUpgradingAnEmptyNamespace`, `TestDeletedSnapshotsLeaveNoNames` |
 | vfs: Link, one file through both names, quota once, PathsOf and PathIn (a folder whose name starts with another's is not in it), renames of one name, removal by name and by folder; snapshots and restore | `vfs.TestHardLinks`, `TestHardLinksInSnapshots` |
 | FUSE: `ln`, link counts and one inode number, writes through either name, readers and other shares refused, snapshots read-only; a file named in two shares; a file moved out of the share unreadable through a descriptor opened before | `fuse.TestHardLinks`, `TestMovedOutWhileOpen` |

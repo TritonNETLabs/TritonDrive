@@ -61,11 +61,18 @@ type dir struct {
 	users    map[string]adapter.SMBUser
 	grants   map[string][]adapter.Grant
 	shares   map[string]map[string]bool
+	groups   []adapter.SMBGroup
 	vol      *vfs.Volume
 	changeCh chan struct{}
 }
 
 func (d *dir) Authenticate(context.Context, string, string) error { return adapter.ErrDenied }
+
+func (d *dir) SMBGroups(ctx context.Context) ([]adapter.SMBGroup, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.groups, nil
+}
 
 func (d *dir) Grants(ctx context.Context, user string) ([]adapter.Grant, error) {
 	d.mu.Lock()
@@ -141,7 +148,7 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, tweak ...func(*env)) *env {
 	needSamba(t)
 	f, _ := vfstest.New(t)
 	vol := vfstest.Volume(t, f, "v")
@@ -160,6 +167,9 @@ func newEnv(t *testing.T) *env {
 		grants:   map[string][]adapter.Grant{"alice": {media}, "bob": {ro}},
 		shares:   map[string]map[string]bool{"media": {"alice": true, "bob": false}},
 		changeCh: make(chan struct{}),
+	}
+	for _, fn := range tweak {
+		fn(e)
 	}
 	// Samba's users must reach the mount: t.TempDir's parent is closed to
 	// them.

@@ -1065,6 +1065,9 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		if err != nil {
 			s.log.Warn("restoring shares from the imported pool failed", "err", err)
 		}
+		if err := s.ensureIDs(ctx); err != nil {
+			s.log.Warn("giving ids to users and groups after the import failed", "err", err)
+		}
 		s.changes.notify()
 	}
 	return rep, nil

@@ -73,7 +73,7 @@ func (s *snapRoot) snapshots(ctx context.Context, w need) (adapter.Grant, map[st
 	if g.ID != s.shareID {
 		return g, nil, syscall.ESTALE
 	}
-	snaps, serr := snapshotsByName(ctx, g.Volume)
+	snaps, serr := snapshotsByName(g.Context(ctx), g.Volume)
 	if serr != nil {
 		return g, nil, errno(serr)
 	}
@@ -102,11 +102,11 @@ func (s *snapRoot) Lookup(ctx context.Context, name string, out *fuse.EntryOut) 
 	if !ok {
 		return nil, syscall.ENOENT
 	}
-	view, verr := g.Volume.Snapshot(ctx, sn.ID)
+	view, verr := g.Volume.Snapshot(g.Context(ctx), sn.ID)
 	if verr != nil {
 		return nil, errno(verr)
 	}
-	e, serr := view.Stat(ctx, g.Root) // the share's folder may be newer than the snapshot
+	e, serr := view.Stat(g.Context(ctx), g.Root) // the share's folder may be newer than the snapshot
 	if serr != nil {
 		return nil, errno(serr)
 	}
@@ -128,11 +128,11 @@ func (s *snapRoot) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) 
 	}
 	list := make([]fuse.DirEntry, 0, len(snaps))
 	for name, sn := range snaps {
-		view, verr := g.Volume.Snapshot(ctx, sn.ID)
+		view, verr := g.Volume.Snapshot(g.Context(ctx), sn.ID)
 		if verr != nil {
 			continue // deleted meanwhile
 		}
-		if e, serr := view.Stat(ctx, g.Root); serr != nil || !e.IsDir {
+		if e, serr := view.Stat(g.Context(ctx), g.Root); serr != nil || !e.IsDir {
 			continue
 		}
 		list = append(list, fuse.DirEntry{Name: name, Mode: syscall.S_IFDIR, Ino: listIno(sn.ID, 0)})
@@ -189,11 +189,11 @@ func (n *snapNode) resolve(ctx context.Context, w need) (adapter.Grant, *vfs.Vol
 	if g.ID != n.shareID {
 		return g, nil, "", syscall.ESTALE
 	}
-	view, verr := g.Volume.Snapshot(ctx, n.snap)
+	view, verr := g.Volume.Snapshot(g.Context(ctx), n.snap)
 	if verr != nil {
 		return g, nil, "", syscall.ESTALE // the snapshot was deleted
 	}
-	p, perr := view.PathIn(ctx, n.id, g.Root)
+	p, perr := view.PathIn(g.Context(ctx), n.id, g.Root)
 	if perr != nil {
 		return g, nil, "", syscall.ESTALE // the share's folder was elsewhere then
 	}
@@ -215,11 +215,11 @@ func (n *snapNode) child(ctx context.Context, parent *gofs.Inode, e vfs.Entry, o
 }
 
 func (n *snapNode) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
-	_, view, p, err := n.resolve(ctx, meta)
+	g, view, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return err
 	}
-	e, serr := view.Stat(ctx, p)
+	e, serr := view.Stat(g.Context(ctx), p)
 	if serr != nil {
 		return errno(serr)
 	}
@@ -228,11 +228,11 @@ func (n *snapNode) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.Att
 }
 
 func (n *snapNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
-	_, view, p, err := n.resolve(ctx, meta)
+	g, view, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return nil, err
 	}
-	e, serr := view.Stat(ctx, path.Join(p, name))
+	e, serr := view.Stat(g.Context(ctx), path.Join(p, name))
 	if serr != nil {
 		return nil, errno(serr)
 	}
@@ -246,11 +246,11 @@ func (n *snapNode) Opendir(ctx context.Context) syscall.Errno {
 }
 
 func (n *snapNode) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
-	_, view, p, err := n.resolve(ctx, read)
+	g, view, p, err := n.resolve(ctx, read)
 	if err != 0 {
 		return nil, n.request("list", err)
 	}
-	list, lerr := view.List(ctx, p)
+	list, lerr := view.List(g.Context(ctx), p)
 	if lerr != nil {
 		return nil, n.request("list", errno(lerr))
 	}
@@ -270,11 +270,11 @@ func (n *snapNode) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uin
 	if writes(openFlags(flags)) {
 		return nil, 0, n.request("open", syscall.EROFS)
 	}
-	_, view, p, err := n.resolve(ctx, read)
+	g, view, p, err := n.resolve(ctx, read)
 	if err != 0 {
 		return nil, 0, n.request("open", err)
 	}
-	f, oerr := view.Open(ctx, p)
+	f, oerr := view.Open(g.Context(ctx), p)
 	if oerr != nil {
 		return nil, 0, n.request("open", errno(oerr))
 	}

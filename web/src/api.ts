@@ -11,6 +11,61 @@ export interface User {
   share_password: boolean;
   /** Has an SMB password: SMB shares need one of their own. */
   smb_password?: boolean;
+  /** Numeric id: the owner of their files over NFS and SFTP, and in permissions. */
+  uid?: number;
+}
+
+/** A set of users that permissions can name (ADR-0026). */
+export interface Group {
+  name: string;
+  gid: number;
+  members: string[];
+  created: string;
+}
+
+/** A user or group in permissions; name is absent for one deleted since. */
+export interface IdRef {
+  id: number;
+  name?: string;
+}
+
+/** Who an ACL entry is for. "owner" with inherit_only is CREATOR OWNER. */
+export type ACEKind = "user" | "group" | "owner" | "owning_group" | "everyone";
+
+export interface ACE {
+  type: "allow" | "deny";
+  kind: ACEKind;
+  id?: number;
+  name?: string;
+  /** A Windows / NFSv4 access mask. */
+  rights: number;
+  files?: boolean;
+  folders?: boolean;
+  one_level?: boolean;
+  inherit_only?: boolean;
+  inherited?: boolean;
+}
+
+export interface ACL {
+  /** Inheritance from the folder above is off. */
+  protected: boolean;
+  entries: ACE[];
+}
+
+export interface Permissions {
+  owner: IdRef | null;
+  group: IdRef | null;
+  /** null: no ACL; everyone the share lets in may do anything. */
+  acl: ACL | null;
+}
+
+export interface PermissionsUpdate {
+  owner?: string;
+  group?: string;
+  acl?: ACL;
+  remove_acl?: boolean;
+  /** For a folder: pass the ACL down to everything inside, replacing theirs. */
+  replace_below?: boolean;
 }
 
 /** How people sign in to the web application. */
@@ -197,6 +252,11 @@ export interface Entry {
   link_broken?: boolean;
   /** How many names a file with hard links has (ADR-0025); absent for one. */
   names?: number;
+  /** The owner's and group's names (#id for deleted ones); absent for none (ADR-0026). */
+  owner?: string;
+  group?: string;
+  /** Has permissions of its own. */
+  acl?: boolean;
 }
 
 export interface Access {
@@ -208,6 +268,8 @@ export interface Access {
 export interface NFSAccess {
   network: string;
   writable: boolean;
+  /** The user the clients act as for permissions and new files; absent for nobody. */
+  user?: string;
 }
 
 export interface Share {
@@ -374,6 +436,15 @@ export const api = {
   updateUser: (name: string, update: { password?: string; admin?: boolean }) =>
     request<void>("PATCH", `/api/users/${enc(name)}`, update),
   deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
+
+  groups: () => request<Group[]>("GET", "/api/groups"),
+  createGroup: (name: string, members: string[]) => request<Group>("POST", "/api/groups", { name, members }),
+  setGroupMembers: (name: string, members: string[]) => request<Group>("PUT", `/api/groups/${enc(name)}`, { members }),
+  deleteGroup: (name: string) => request<void>("DELETE", `/api/groups/${enc(name)}`),
+  permissions: (volume: string, path: string, snapshot?: number) =>
+    request<Permissions>("GET", `/api/files/${enc(volume)}/permissions?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
+  setPermissions: (volume: string, path: string, update: PermissionsUpdate) =>
+    request<void>("PUT", `/api/files/${enc(volume)}/permissions?path=${enc(path)}`, update),
 
   shares: () => request<Share[]>("GET", "/api/shares"),
   createShare: (s: ShareRequest & { name: string }) => request<Share>("POST", "/api/shares", s),

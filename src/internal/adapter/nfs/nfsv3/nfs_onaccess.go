@@ -32,7 +32,11 @@ func onAccess(ctx context.Context, w *response, userHandle Handler) error {
 	}
 
 	if !billy.CapabilityCheck(fs, billy.WriteCapability) {
-		mask = mask & (1 | 2 | 0x20)
+		mask = mask & (AccessRead | AccessLookup | AccessExecute)
+	}
+	// TritonDrive: a filesystem may say what the caller may do (ACLs).
+	if a, ok := fs.(Accesser); ok {
+		mask = a.Access(fs.Join(path...), mask)
 	}
 
 	if err := xdr.Write(writer, mask); err != nil {
@@ -42,4 +46,20 @@ func onAccess(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 	return nil
+}
+
+// ACCESS rights (RFC 1813, section 3.3.4).
+const (
+	AccessRead    = 0x1
+	AccessLookup  = 0x2
+	AccessModify  = 0x4
+	AccessExtend  = 0x8
+	AccessDelete  = 0x10
+	AccessExecute = 0x20
+)
+
+// Accesser is a filesystem that says which ACCESS rights a caller has on
+// path, given those asked for (TritonDrive: ACLs).
+type Accesser interface {
+	Access(path string, mask uint32) uint32
 }
