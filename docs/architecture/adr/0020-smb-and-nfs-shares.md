@@ -3,8 +3,10 @@
 **Status:** Accepted — 2026-11-27. Amends ADR-0011: NFS is served by the
 daemon itself, not through the FUSE mount; SMB comes through Samba over a
 FUSE mount, as ADR-0011 planned. Amended by ADR-0024: symbolic links
-and extended attributes are kept; by ADR-0025: hard links are kept; and
-by ADR-0026: files have owners and ACLs, and NFS clients act as a user.
+and extended attributes are kept; by ADR-0025: hard links are kept; by
+ADR-0026: files have owners and ACLs, and NFS clients act as a user; and
+by ADR-0027: `adapter/smb` runs Samba's RPC servers too (share lists,
+names and SIDs), each in a samba-dcerpcd of its own.
 
 ## Context
 

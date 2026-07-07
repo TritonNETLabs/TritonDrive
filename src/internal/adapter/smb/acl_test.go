@@ -68,8 +68,8 @@ func TestSMBACLs(t *testing.T) {
 	e.vol.WriteFile(vfs.WithActor(ctx, vfs.System), "media/hello.txt", []byte("hello"), 0o644)
 	alice, bob := e.sid(100001), e.sid(100002)
 	staff := fmt.Sprintf("S-1-22-2-%d", staffGID)
-	// Numeric throughout: Samba's name lookups may or may not answer
-	// (samba-dcerpcd fails to start in some containers).
+	// Numeric throughout, to compare SIDs; names are
+	// TestSMBShareListAndNames's.
 	if out, err := e.cacls("alice", "--numeric", "hello.txt"); err != nil || !strings.Contains(out, "ACL:S-1-1-0:0/0x0/0x001f01ff") {
 		t.Fatalf("a file without an ACL: %v\n%s", err, out)
 	}

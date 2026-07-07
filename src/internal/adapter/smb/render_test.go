@@ -27,6 +27,9 @@ func TestRenderConf(t *testing.T) {
 		"smb ports = 4450",
 		"passdb backend = smbpasswd:/run/td/smb/smbpasswd",
 		"username map = /run/td/smb/users.map",
+		// tritond runs the RPC servers (ADR-0027).
+		"ncalrpc dir = /run/td/smb/ncalrpc\n",
+		"rpc start on demand helpers = no",
 		"server min protocol = SMB3_00",
 		"server smb encrypt = required",
 		"ntlm auth = ntlmv2-only",

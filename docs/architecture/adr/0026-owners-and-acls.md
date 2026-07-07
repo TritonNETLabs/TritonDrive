@@ -3,7 +3,8 @@
 **Status:** Accepted — 2026-11-28. Amends ADR-0020, whose shares had no
 owners and whose FUSE mount showed everything as root's; ADR-0024, whose
 Samba kept no ACLs (`nt acl support = no`); and ADR-0021, whose history now
-keeps owners and ACLs too.
+keeps owners and ACLs too. Amended by ADR-0027: Samba's name service
+starts, so Windows' name lookups work.
 
 ## Context
 

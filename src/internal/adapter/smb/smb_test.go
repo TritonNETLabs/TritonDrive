@@ -27,7 +27,7 @@ import (
 var ctx = context.Background()
 
 // These tests run Samba over a real FUSE mount: they need root, /dev/fuse,
-// smbd and smbclient, which the "shares" test service has
+// smbd, smbclient and rpcclient, which the "shares" test service has
 // (build/docker/compose.test.yaml).
 func needSamba(t *testing.T) {
 	t.Helper()
@@ -37,7 +37,7 @@ func needSamba(t *testing.T) {
 	if _, err := os.Stat("/dev/fuse"); err != nil {
 		t.Skip("needs /dev/fuse")
 	}
-	for _, p := range []string{"smbd", "smbclient", "smbstatus"} {
+	for _, p := range []string{"smbd", "smbclient", "smbstatus", "rpcclient"} {
 		if _, err := exec.LookPath(p); err != nil {
 			t.Skip("needs " + p)
 		}

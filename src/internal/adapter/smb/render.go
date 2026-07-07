@@ -51,6 +51,12 @@ func (p paths) passdb() string      { return filepath.Join(p.dir, "smbpasswd") }
 func (p paths) usermap() string     { return filepath.Join(p.dir, "users.map") }
 func (p paths) sub(n string) string { return filepath.Join(p.dir, n) }
 
+// pipe is where Samba's RPC servers take the named pipe n.
+func (p paths) pipe(n string) string { return filepath.Join(p.dir, "ncalrpc", "np", n) }
+
+// pidDir is the pid directory of the samba-dcerpcd running RPC server prog.
+func (p paths) pidDir(prog string) string { return filepath.Join(p.dir, "pid", prog) }
+
 // renderConf writes smb.conf. A share is offered to the users who may use
 // it and have an SMB password; one nobody can use is left out, since an
 // empty "valid users" means everyone. It returns the shares left out, with
@@ -90,6 +96,9 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 	cache directory = %s
 	pid directory = %s
 	ncalrpc dir = %s
+	# tritond runs Samba's RPC servers, each in a samba-dcerpcd of its own
+	# (ADR-0027): smbd must not start them.
+	rpc start on demand helpers = no
 	usershare path =
 	log level = 1
 

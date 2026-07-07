@@ -2,7 +2,9 @@
 
 // Package smb serves shares over SMB with Samba (ADR-0020): the shares are
 // mounted with package fuse, and smbd -- run and watched by this package --
-// serves the mount.
+// serves the mount. So do Samba's RPC servers, which list the shares and
+// turn names into SIDs and back (ADR-0027): this package runs each in a
+// samba-dcerpcd of its own.
 //
 // SMB users sign in with an SMB password of their own: Samba must hold an
 // NT hash, which bcrypt hashes cannot give it, so the control plane makes a
@@ -31,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -59,6 +62,10 @@ type Config struct {
 	Port int
 	// Smbd and Smbstatus are Samba's programs; default found on PATH.
 	Smbd, Smbstatus string
+	// Dcerpcd is Samba's samba-dcerpcd, which runs its RPC servers; they
+	// are found beside it. Default /usr/libexec/samba/samba-dcerpcd,
+	// where Debian keeps it.
+	Dcerpcd string
 	// Passwd and Group are the account files; default /etc/passwd and
 	// /etc/group. Tests may not point them elsewhere: Samba reads the
 	// system's.
@@ -76,14 +83,18 @@ type Server struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
+	smbd *daemon
+	rpc  []*daemon // Samba's RPC servers, one samba-dcerpcd each
+
 	mu     sync.Mutex
-	smbd   *exec.Cmd
 	conf   string
 	hashes map[string]samba // what Samba has, by user
 }
 
-// Start mounts the shares, writes Samba's configuration and starts smbd. It
-// returns once smbd is running.
+// Start mounts the shares, writes Samba's configuration and starts Samba's
+// RPC servers and smbd. It returns once smbd is running and the RPC
+// servers serve, or have been logged as not starting; those are tried
+// again in the background.
 func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Directory == nil {
 		return nil, errors.New("smb: no Directory")
@@ -109,8 +120,11 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Smbstatus == "" {
 		cfg.Smbstatus = "smbstatus"
 	}
+	if cfg.Dcerpcd == "" {
+		cfg.Dcerpcd = "/usr/libexec/samba/samba-dcerpcd"
+	}
 	var err error
-	for _, prog := range []*string{&cfg.Smbd, &cfg.Smbstatus} {
+	for _, prog := range []*string{&cfg.Smbd, &cfg.Smbstatus, &cfg.Dcerpcd} {
 		if *prog, err = exec.LookPath(*prog); err != nil {
 			return nil, fmt.Errorf("smb: Samba is not installed: %w", err)
 		}
@@ -120,7 +134,18 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, paths: paths{dir: filepath.Join(cfg.RunDir, "smb")}, start: time.Now(), hashes: map[string]samba{}, done: make(chan struct{})}
 	mountDir := filepath.Join(cfg.RunDir, "shares")
-	for _, d := range []string{mountDir, s.paths.dir, s.paths.sub("private"), s.paths.sub("lock"), s.paths.sub("state"), s.paths.sub("cache"), s.paths.sub("pid"), s.paths.sub("ncalrpc")} {
+	dirs := []string{mountDir, s.paths.dir, s.paths.sub("private"), s.paths.sub("lock"), s.paths.sub("state"), s.paths.sub("cache"), s.paths.sub("pid"), s.paths.sub("ncalrpc")}
+	s.smbd = &daemon{name: "smbd", start: s.startSmbd, log: cfg.Logger}
+	for _, r := range rpcServers {
+		exe, err := exec.LookPath(filepath.Join(filepath.Dir(cfg.Dcerpcd), r.exe))
+		if err != nil {
+			return nil, fmt.Errorf("smb: Samba is not installed: %w", err)
+		}
+		pipes := r.pipes
+		s.rpc = append(s.rpc, &daemon{name: r.exe, start: func() (*process, error) { return s.startRPC(exe, pipes) }, log: cfg.Logger})
+		dirs = append(dirs, s.paths.pidDir(r.exe))
+	}
+	for _, d := range dirs {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return nil, fmt.Errorf("smb: %w", err)
 		}
@@ -131,6 +156,11 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		if err := os.Chmod(d, 0o755); err != nil {
 			return nil, fmt.Errorf("smb: %w", err)
 		}
+	}
+	// samba-dcerpcd refuses an ncalrpc directory other than 0755, and with
+	// it every RPC server; the directory above keeps it root's.
+	if err := os.Chmod(s.paths.sub("ncalrpc"), 0o755); err != nil {
+		return nil, fmt.Errorf("smb: %w", err)
 	}
 	unmountStale(mountDir)
 	if s.mount, err = fuse.New(mountDir, fuse.Config{Users: cfg.Directory, Observe: cfg.Observe, Logger: cfg.Logger}); err != nil {
@@ -155,7 +185,10 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 func (s *Server) Close() error {
 	s.cancel()
 	<-s.done
-	s.stopSmbd()
+	s.smbd.stop()
+	for _, d := range s.rpc {
+		d.stop()
+	}
 	return s.mount.Close()
 }
 
@@ -184,8 +217,10 @@ func (s *Server) watch() {
 			s.cfg.Logger.Warn("SMB: updating Samba's configuration failed", "err", err)
 			continue
 		}
+		// smbd only: samba-dcerpcd stops on SIGHUP, and the share list it
+		// gives keeps up without one (TestSMBShareListAndNames).
 		if reload {
-			s.signal(syscall.SIGHUP)
+			s.smbd.signal(syscall.SIGHUP)
 		}
 	}
 }
@@ -327,72 +362,217 @@ func (s *Server) endSessions(ctx context.Context, uids []int64) {
 	}
 }
 
-// ---- Running smbd -------------------------------------------------------------------------
+// ---- Running Samba ------------------------------------------------------------------------
 
-// run starts smbd and keeps it running: it is restarted, with growing
-// pauses, if it stops.
+// rpcServers are the RPC servers Samba runs for SMB clients, with the named
+// pipes that show they serve (ADR-0027): srvsvc lists the shares (Explorer,
+// smbclient -L), lsarpc and samr turn names into SIDs and back (Windows'
+// Security tab), and rpcd_classic's workers stop unless winreg answers.
+//
+// Each runs in a samba-dcerpcd of its own. One samba-dcerpcd with several
+// starts them all at once and opens each one's sockets as soon as it has
+// listed them; the others ending interrupts that (SIGCHLD, without
+// SA_RESTART) wherever bind() can wait -- in Docker Desktop, which holds
+// every bind() for about 10 ms, nearly always -- and a server whose bind()
+// is interrupted is dropped.
+var rpcServers = []struct {
+	exe   string
+	pipes []string
+}{
+	{"rpcd_winreg", []string{"winreg"}},
+	{"rpcd_classic", []string{"srvsvc", "wkssvc"}},
+	{"rpcd_lsad", []string{"lsarpc", "samr"}},
+}
+
+// rpcReady is how long an RPC server may take to start.
+const rpcReady = 30 * time.Second
+
+// run starts Samba's RPC servers, then smbd, and keeps them running. smbd
+// must start; an RPC server that does not is logged and tried again.
 func (s *Server) run() error {
-	if err := s.startSmbd(); err != nil {
+	errs := make([]error, len(s.rpc))
+	var wg sync.WaitGroup
+	for i, d := range s.rpc {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = d.launch()
+		}()
+	}
+	wg.Wait()
+	if err := s.smbd.launch(); err != nil {
+		for _, d := range s.rpc {
+			d.stop()
+		}
 		return err
 	}
-	go func() {
-		pause := time.Second
-		for {
-			s.mu.Lock()
-			cmd := s.smbd
-			s.mu.Unlock()
-			err := cmd.Wait()
-			for {
-				if s.ctx.Err() != nil {
-					return
-				}
-				s.cfg.Logger.Error("SMB: smbd stopped; restarting it", "err", err, "in", pause)
-				select {
-				case <-s.ctx.Done():
-					return
-				case <-time.After(pause):
-				}
-				pause = min(2*pause, 30*time.Second)
-				if err = s.startSmbd(); err == nil {
-					break
-				}
+	go s.smbd.keep(s.ctx, nil)
+	for i, d := range s.rpc {
+		go d.keep(s.ctx, errs[i])
+	}
+	return nil
+}
+
+func (s *Server) startSmbd() (*process, error) {
+	cmd := exec.Command(s.cfg.Smbd, "--foreground", "--no-process-group", "--debug-stdout", "--configfile="+s.paths.conf())
+	cmd.Stdout = &logWriter{log: s.cfg.Logger, name: "smbd"}
+	cmd.Stderr = cmd.Stdout
+	p, err := startProcess(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("smb: starting smbd: %w", err)
+	}
+	return p, nil
+}
+
+// startRPC starts samba-dcerpcd with one RPC server, and returns once the
+// server's named pipes take connections.
+func (s *Server) startRPC(exe string, pipes []string) (*process, error) {
+	name := filepath.Base(exe)
+	ready, w, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("smb: %w", err)
+	}
+	defer ready.Close()
+	// A pid directory of its own: samba-dcerpcd runs once per directory.
+	cmd := exec.Command(s.cfg.Dcerpcd, "--foreground", "--no-process-group", "--debug-stdout", "--configfile="+s.paths.conf(),
+		"--option=pid directory="+s.paths.pidDir(name), "--ready-signal-fd=3", exe)
+	cmd.ExtraFiles = []*os.File{w} // descriptor 3
+	cmd.Stdout = &logWriter{log: s.cfg.Logger, name: name}
+	cmd.Stderr = cmd.Stdout
+	p, err := startProcess(cmd)
+	w.Close()
+	if err != nil {
+		return nil, fmt.Errorf("smb: starting samba-dcerpcd for %s: %w", name, err)
+	}
+	// It writes a byte once it serves; the pipe ends if it stops first.
+	ready.SetReadDeadline(time.Now().Add(rpcReady))
+	if _, err = ready.Read(make([]byte, 1)); err == nil {
+		err = s.serving(pipes)
+	}
+	if err != nil {
+		p.stop()
+		return nil, fmt.Errorf("smb: samba-dcerpcd for %s did not start: %w", name, err)
+	}
+	return p, nil
+}
+
+// serving checks that each named pipe takes connections.
+func (s *Server) serving(pipes []string) error {
+	for _, name := range pipes {
+		c, err := net.DialTimeout("unix", s.paths.pipe(name), 5*time.Second)
+		if err != nil {
+			return err
+		}
+		c.Close()
+	}
+	return nil
+}
+
+// A daemon is one of Samba's programs, kept running until the server
+// closes: started again, after growing pauses, whenever it stops or fails
+// to start.
+type daemon struct {
+	name  string
+	start func() (*process, error) // returns once the program serves
+	log   *slog.Logger
+
+	mu      sync.Mutex
+	proc    *process
+	stopped bool
+}
+
+// launch starts the daemon.
+func (d *daemon) launch() error {
+	p, err := d.start()
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	stopped := d.stopped
+	if !stopped {
+		d.proc = p
+	}
+	d.mu.Unlock()
+	if stopped { // Close came while it started
+		p.stop()
+		return errors.New("smb: " + d.name + " stopped")
+	}
+	return nil
+}
+
+// keep starts the daemon again whenever it stops, until ctx ends. err is
+// why it is not running now, or nil if it is.
+func (d *daemon) keep(ctx context.Context, err error) {
+	pause := time.Second
+	for {
+		if err == nil {
+			d.mu.Lock()
+			p := d.proc
+			d.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return
+			case <-p.done:
+				err = p.err
 			}
 		}
-	}()
-	return nil
+		if ctx.Err() != nil {
+			return
+		}
+		d.log.Error("SMB: "+d.name+" is not running; starting it again", "err", err, "in", pause)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pause):
+		}
+		pause = min(2*pause, 30*time.Second)
+		err = d.launch()
+	}
 }
 
-func (s *Server) startSmbd() error {
-	cmd := exec.Command(s.cfg.Smbd, "--foreground", "--no-process-group", "--debug-stdout", "--configfile="+s.paths.conf())
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // so stopping it stops its children
-	cmd.Stdout = &logWriter{log: s.cfg.Logger}
-	cmd.Stderr = cmd.Stdout
+func (d *daemon) signal(sig syscall.Signal) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.proc != nil {
+		d.proc.cmd.Process.Signal(sig)
+	}
+}
+
+// stop stops the daemon and its children, for good.
+func (d *daemon) stop() {
+	d.mu.Lock()
+	d.stopped = true
+	p := d.proc
+	d.mu.Unlock()
+	if p != nil {
+		p.stop()
+	}
+}
+
+// A process is a program running in a process group of its own, so that
+// stopping it stops its children.
+type process struct {
+	cmd  *exec.Cmd
+	done chan struct{} // closed once it has exited
+	err  error         // how, once done is closed
+}
+
+func startProcess(cmd *exec.Cmd) (*process, error) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("smb: starting smbd: %w", err)
+		return nil, err
 	}
-	s.mu.Lock()
-	s.smbd = cmd
-	s.mu.Unlock()
-	return nil
+	p := &process{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		p.err = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
 }
 
-func (s *Server) signal(sig syscall.Signal) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.smbd != nil && s.smbd.Process != nil {
-		s.smbd.Process.Signal(sig)
-	}
-}
-
-// stopSmbd stops smbd and its children.
-func (s *Server) stopSmbd() {
-	s.mu.Lock()
-	cmd := s.smbd
-	s.mu.Unlock()
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	pgid := cmd.Process.Pid
+// stop stops the process and its children: asked to, then made to.
+func (p *process) stop() {
+	pgid := p.cmd.Process.Pid
 	syscall.Kill(-pgid, syscall.SIGTERM)
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
@@ -404,11 +584,13 @@ func (s *Server) stopSmbd() {
 	syscall.Kill(-pgid, syscall.SIGKILL)
 }
 
-// logWriter sends Samba's output, a line at a time, to the logger.
+// logWriter sends a Samba program's output, a line at a time, to the
+// logger.
 type logWriter struct {
-	log *slog.Logger
-	mu  sync.Mutex
-	buf []byte
+	log  *slog.Logger
+	name string // the program's
+	mu   sync.Mutex
+	buf  []byte
 }
 
 func (w *logWriter) Write(p []byte) (int, error) {
@@ -421,7 +603,7 @@ func (w *logWriter) Write(p []byte) (int, error) {
 			break
 		}
 		if line := bytes.TrimSpace(w.buf[:i]); len(line) > 0 {
-			w.log.Debug("smbd: " + string(line))
+			w.log.Debug(w.name + ": " + string(line))
 		}
 		w.buf = w.buf[i+1:]
 	}

@@ -41,8 +41,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `adapter/smb`, in its own image (`runtime-smb`: root, `/dev/fuse`,
   `CAP_SYS_ADMIN`); each user has a random SMB password (sealed NT hash) and
   a Unix account `td-<name>` whose id the mount maps back to the user, so
-  grants are checked on every request. Tests needing root and `/dev/fuse`
-  run in the `shares` compose service and skip elsewhere.
+  grants are checked on every request. `adapter/smb` also runs Samba's RPC
+  servers (share lists; names and SIDs), one samba-dcerpcd each
+  (ADR-0027): Docker Desktop holds every `bind()` ~10 ms in a seccomp
+  filter, and one samba-dcerpcd's own SIGCHLDs then interrupt its binds.
+  Tests needing root and `/dev/fuse` run in the `shares` compose service
+  and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
   L4-R1–R13: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik

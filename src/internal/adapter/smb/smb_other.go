@@ -18,6 +18,7 @@ type Config struct {
 	RunDir          string
 	Port            int
 	Smbd, Smbstatus string
+	Dcerpcd         string
 	Passwd, Group   string
 }
 

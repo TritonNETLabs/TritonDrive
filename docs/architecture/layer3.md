@@ -171,7 +171,9 @@ forgets it when the password changes.
   are followed. Writes are committed when the client flushes, when the file
   is closed, or when writes pause for two seconds. smb.conf, the password
   file, the user map and the accounts are rewritten at every change, and
-  smbd reloads.
+  smbd reloads. `adapter/smb` also runs Samba's RPC servers -- share
+  lists (srvsvc), names and SIDs (lsarpc, samr) -- each in a samba-dcerpcd
+  of its own, restarted like smbd if it stops (ADR-0027).
 
 NFS clients make, read and follow symbolic links themselves. Samba follows
 them, inside a share only, and keeps DOS attributes, streams and Mac
@@ -281,6 +283,7 @@ a byte each), none on links.
 | FUSE: access checked on every request, open files included; renames elsewhere followed; full volumes; writes of files held open stored; children never inherit the device | `fuse.TestAccessIsCheckedOnEveryRequest`, `TestRenamedElsewhere`, `TestFullVolume`, `TestFilesHeldOpenAreStored`, `TestChildrenDoNotInheritTheDevice` |
 | SMB: smb.conf, the password file, the user map and the accounts, from users and shares | `smb.TestRenderConf`, `TestRenderAccounts` |
 | SMB through Samba: read-write and read-only users, wrong passwords, root, SMB2 refused, sessions encrypted, revocation, a password change ends live sessions | `smb.TestSMBReadWrite`, `TestSMBRefusals`, `TestSMBPasswordChange` |
+| Samba's RPC servers (ADR-0027): each user's share list, a share added later; users' and groups' names to SIDs and back, the SIDs ACLs carry; a killed server started again | `smb.TestSMBShareListAndNames` |
 | Snapshots in every driver: views of earlier generations (changed, moved, deleted and unchanged entries, directory times), history kept once per generation, references equal records, deletion in any order releases exactly what only it kept, locks, restores (copy, in place, whole volume, root as a folder; clashes, quota, other volumes refused), dropping a volume with snapshots, snapshots taken while writers create, move, delete and recreate files | `metatest` VolumeSnapshotViews, VolumeSnapshotDeletion, VolumeSnapshotLocks, VolumeSnapshotRestore, DropVolumeWithSnapshots, SnapshotsWhileWriting |
 | Snapshots of a namespace upgraded from before them: default schedule, earlier entries kept | `sqlitemeta.TestSnapshotsOfAnUpgradedNamespace` |
 | Snapshot views through real encryption: old contents and tree, paths, every change refused; space only snapshots hold; purge keeps their blocks until the snapshot goes; buffered writes not included | `vfs.TestSnapshotViews`, `TestSnapshotKeepsBlocksUntilDeleted`, `TestSnapshotHoldsCommittedData` |

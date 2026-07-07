@@ -292,12 +292,13 @@ everyone with access to the share may do anything, as before.
 - **Pool import** brings users' and groups' ids with them, so the files
   stay theirs. A user or group made on the new node before the import with
   an id the pool uses is given a new one.
-- **Windows' name lookups.** Windows shows names in the Security tab and
-  finds users and groups by name through Samba's name service. It could
-  not be checked in Docker Desktop, where Samba's RPC services fail to
-  start (the same failure leaves `smbclient -L` without a share list); if
-  it fails on your host too, Windows shows SIDs, and the web app sets
-  permissions by name.
+- **Names over SMB.** Windows shows names in the Security tab and finds
+  users and groups by name through Samba's name service, which tritond
+  runs (ADR-0027). Samba names a user `TRITONDRIVE\td-<name>` and a group
+  `Unix Group\tdg-<name>`, and finds them by those names. Should the name
+  service not be running, Windows shows SIDs until it is (tritond logs
+  `rpcd_lsad is not running` and keeps trying), and the web app still
+  sets permissions by name.
 
 ## Volume snapshots
 
