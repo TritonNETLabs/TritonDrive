@@ -107,7 +107,7 @@ func (n *node) request(op string, err syscall.Errno) syscall.Errno {
 func (n *node) child(ctx context.Context, e vfs.Entry, out *fuse.EntryOut) *gofs.Inode {
 	attr(n.shareID, e, &out.Attr)
 	c := &node{c: n.c, share: n.share, shareID: n.shareID, id: e.ID}
-	return n.NewInode(ctx, c, gofs.StableAttr{Mode: fileType(e), Ino: out.Attr.Ino})
+	return n.c.inodes.add(e.ID, n.NewInode(ctx, c, gofs.StableAttr{Mode: fileType(e), Ino: out.Attr.Ino}))
 }
 
 func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut) syscall.Errno {
@@ -254,7 +254,7 @@ func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint3
 		return nil, nil, 0, n.request("create", errno(serr))
 	}
 	n.request("create", 0)
-	return n.child(ctx, e, out), n.c.track(&handle{n: n, f: f, write: true}), 0, 0
+	return n.child(ctx, e, out), n.c.track(&handle{n: n, f: f, vol: g.Volume, write: true}), 0, 0
 }
 
 func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32, syscall.Errno) {
@@ -268,7 +268,7 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 		return nil, 0, n.request("open", errno(oerr))
 	}
 	n.request("open", 0)
-	return n.c.track(&handle{n: n, f: f, write: writes(fl)}), 0, 0
+	return n.c.track(&handle{n: n, f: f, vol: g.Volume, write: writes(fl)}), 0, 0
 }
 
 func (n *node) remove(ctx context.Context, op, name string) syscall.Errno {
@@ -389,11 +389,15 @@ func (n *node) Access(ctx context.Context, mask uint32) syscall.Errno {
 type handle struct {
 	n     *node
 	f     *vfs.File
+	vol   *vfs.Volume
 	write bool
 
 	mu        sync.Mutex
 	dirty     bool // writes not yet committed
 	lastWrite time.Time
+
+	lockMu sync.Mutex
+	owners map[uint64]bool // the kernel's lock owners locking through it
 }
 
 // track registers a handle open for writing, for commitPaused.
@@ -479,8 +483,9 @@ func (h *handle) Flush(ctx context.Context) syscall.Errno {
 
 func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno { return h.Flush(ctx) }
 
-// Release closes the handle, committing what is left; the kernel does not
-// pass on its errors, so Flush has already reported them.
+// Release closes the handle, committing what is left, and releases the
+// locks taken through it; the kernel does not pass on its errors, so Flush
+// has already reported them.
 func (h *handle) Release(ctx context.Context) syscall.Errno {
 	h.n.c.mu.Lock()
 	delete(h.n.c.open, h)
@@ -490,6 +495,7 @@ func (h *handle) Release(ctx context.Context) syscall.Errno {
 	if err := h.f.CloseContext(context.WithoutCancel(ctx)); err != nil {
 		h.n.c.Logger.Warn("fuse: committing a closed file failed", "share", h.n.share, "err", err)
 	}
+	h.unlockAll()
 	return 0
 }
 

@@ -284,6 +284,21 @@ func (s *Server) ShareGrant(ctx context.Context, share string) (adapter.Grant, e
 	return adapter.Grant{ID: found.ID, Share: found.Name, Volume: v, Root: found.Path, Actor: vfs.System}, nil
 }
 
+// UncachedShares implements adapter.SMBDirectory.
+func (s *Server) UncachedShares(ctx context.Context) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := s.view(ctx, func(tx systemstore.Tx) error {
+		all, err := tx.Shares()
+		for _, sh := range all {
+			if sh.SMBNoCaching {
+				out[sh.Name] = true
+			}
+		}
+		return err
+	})
+	return out, err
+}
+
 // ShareUsers implements adapter.SMBDirectory.
 func (s *Server) ShareUsers(ctx context.Context) (map[string]map[string]bool, error) {
 	out := map[string]map[string]bool{}

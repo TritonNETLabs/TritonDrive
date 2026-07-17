@@ -290,10 +290,48 @@ func (s *Server) openFS(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
 	}
+	f.Watch(s.files.tell)
 	s.fsMu.Lock()
 	s.fs = f
 	s.fsMu.Unlock()
 	return nil
+}
+
+// fileWatchers are told of the volumes' changes, whichever filesystem the
+// pool opens.
+type fileWatchers struct {
+	mu   sync.RWMutex
+	next int
+	fns  map[int]func(vfs.Change)
+}
+
+func (w *fileWatchers) tell(c vfs.Change) {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	for _, fn := range w.fns {
+		fn(c)
+	}
+}
+
+// WatchFiles calls fn with every change to the volumes, as vfs.FS.Watch
+// does, from whichever filesystem the pool opens: the SMB mount drops what
+// the kernel cached of other protocols' changes (ADR-0028). fn must return
+// quickly. The returned function stops the calls.
+func (s *Server) WatchFiles(fn func(vfs.Change)) (stop func()) {
+	w := &s.files
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.fns == nil {
+		w.fns = map[int]func(vfs.Change){}
+	}
+	id := w.next
+	w.next++
+	w.fns[id] = fn
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		delete(w.fns, id)
+	}
 }
 
 func (s *Server) freeSpace(ctx context.Context, profile string) (int64, error) {

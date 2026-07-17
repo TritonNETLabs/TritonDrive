@@ -6,7 +6,10 @@ FUSE mount, as ADR-0011 planned. Amended by ADR-0024: symbolic links
 and extended attributes are kept; by ADR-0025: hard links are kept; by
 ADR-0026: files have owners and ACLs, and NFS clients act as a user; and
 by ADR-0027: `adapter/smb` runs Samba's RPC servers too (share lists,
-names and SIDs), each in a samba-dcerpcd of its own.
+names and SIDs), each in a samba-dcerpcd of its own; and by ADR-0028:
+locks bind every protocol (Samba hands its byte-range locks to the mount,
+`posix locking = yes`), other protocols' changes reach the kernel's caches
+at once, and Samba's run and lock directories are 0755.
 
 ## Context
 

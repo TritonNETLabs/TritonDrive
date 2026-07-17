@@ -209,8 +209,9 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 - **ACLs over NFS.** NFS clients see owners and modes, not ACLs (NFSv3 has
   none); ACCESS answers from the ACLs, so `ls -l` and `test -w` tell the
   truth. See *Owners and permissions*.
-- **Locks.** Locks hold within one protocol: Samba's don't stop a WebDAV
-  writer, and NFS clients mount with locks off.
+- **NFS locks.** NFS clients mount with locks off, so their own locks stay
+  on each client. They are held to everyone else's (see *Files open over
+  several protocols*).
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
   new ones.
 - **Switching back to the default image.** The default image runs as user
@@ -255,6 +256,35 @@ snapshots, restores and pool imports keep them too (ADR-0024, ADR-0025).
   or folder, names and values together. They count towards no quota.
 - After restoring a file over itself in the web app, SMB clients may get an
   error opening it for about a second.
+
+## Files open over several protocols
+
+A file locked over one protocol is locked for all of them (ADR-0028). When
+Word or Excel opens a file over SMB, or an Office app over WebDAV, someone
+saving it over another protocol is refused rather than overwriting it.
+
+- **What a lock refuses.** A range locked exclusively over SMB can't be read
+  or written over WebDAV, SFTP, NFS or the web app; a shared lock or a
+  WebDAV lock stops writes only. A locked file can't be renamed or deleted
+  over another protocol, nor a folder it's in.
+- **What people see.** WebDAV clients get *423 Locked*; SFTP and NFS
+  clients *permission denied*; the web app says the file is *in use*; SMB
+  clients a lock conflict or *access denied*.
+- **Within one protocol** that protocol decides, as it always has: Samba
+  among SMB clients, the WebDAV server among WebDAV clients. NFS clients
+  mount with locks off, so their locks stay on each client.
+- **Locks are kept in memory.** Restarting tritond drops them; Office
+  reopens its files as usual.
+- **Changes show at once over SMB.** A file changed, made, renamed or
+  deleted over another protocol shows its new state straight away. Deletions
+  also refresh Explorer; for new and renamed files press F5.
+- **SMB client caching.** Windows and macOS keep a file's content cached
+  while they have it open, and may show the old content of a file changed
+  over another protocol until they open it again. For a share people edit
+  over SMB and other protocols at the same time, tick *Edited over SMB and
+  other protocols at once* in the share's settings: SMB clients then cache
+  nothing from it, so they always see the latest content. SMB is slower on
+  that share.
 
 ## Owners and permissions
 

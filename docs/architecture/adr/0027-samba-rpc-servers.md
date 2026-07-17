@@ -2,7 +2,9 @@
 
 **Status:** Accepted — 2026-11-28. Amends ADR-0020: tritond runs Samba's
 RPC servers as well as smbd; and ADR-0026, whose name lookups could not be
-checked.
+checked. Amended by ADR-0028: the directory above the ncalrpc directory,
+and the lock directory, are 0755 too -- smbd processes of different users
+must see each other there; the files in them stay root's.
 
 ## Context
 

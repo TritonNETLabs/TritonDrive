@@ -33,6 +33,10 @@ type Actor struct {
 	// System skips permission checks. User, if set, still owns what a
 	// System actor makes.
 	System bool
+	// Protocol is the protocol the actor comes through: other protocols'
+	// locks bind it, its own do not (ADR-0028). An actor without one is
+	// held to every lock.
+	Protocol string
 }
 
 // System is the actor of the server's own work.
@@ -222,6 +226,9 @@ func (v *Volume) SetACL(ctx context.Context, p string, a *acl.ACL) error {
 	if err == nil {
 		_, err = v.fs.meta.SetACL(ctx, n.ID, acl.Encode(acl.Normalize(a, n.Owner, n.Group)))
 	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Inode: n.ID})
+	}
 	return pathErr("setacl", c, err)
 }
 
@@ -269,6 +276,7 @@ func (v *Volume) SetACLTree(ctx context.Context, p string, a *acl.ACL) error {
 			if err != nil {
 				return pathErr("setacl", kp, err)
 			}
+			v.fs.tell(ctx, Change{Inode: k.ID})
 			if k.Kind == meta.Dir {
 				queue = append(queue, dir{nk, kp})
 			}
@@ -309,7 +317,11 @@ func (v *Volume) Chown(ctx context.Context, p string, owner, group int64) error 
 			return pathErr("chown", c, fs.ErrPermission)
 		}
 	}
-	return pathErr("chown", c, v.fs.meta.SetOwner(ctx, n.ID, owner, group))
+	if err := v.fs.meta.SetOwner(ctx, n.ID, owner, group); err != nil {
+		return pathErr("chown", c, err)
+	}
+	v.fs.tell(ctx, Change{Inode: n.ID})
+	return nil
 }
 
 // Access returns the rights ctx's actor has on the entry at p: every right

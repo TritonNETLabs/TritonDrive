@@ -119,8 +119,18 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   and writes ACLs through nfs4acl_xattr and the attribute
   `user.tritondrive.acl`, which the FUSE mount answers from the volume.
   No ACL means everyone the share lets in.
+- **Locks and changes across protocols** (ADR-0028): one lock table in
+  `vfs` (`locks.go`), in memory, by inode id; a lock binds every other
+  protocol, never its own (rule 20). The FUSE mount takes Samba's POSIX
+  locks (`posix locking = yes`) and answers `F_GETLK`; WebDAV mirrors its
+  locks on files into it, with one x/net/webdav lock table per volume.
+  `vfs.FS.Watch` tells of every change; the mount drops what the kernel
+  cached of other protocols' changes. Samba keeps SMB2 leases; a share's
+  `SMBNoCaching` turns them off (systemstore schema 5). Samba's run and
+  lock directories are 0755, or smbd processes of different users drop
+  each other's opens and locks as stale.
 - Not done yet, in rough priority order:
-  - Byte-range locks across protocols,
+  - NFS clients' own locks (NLM and a port mapper),
     attributes over NFS (NFSv4.2), snapshots over NFS, WebDAV and SFTP;
     repacking small blocks stored before packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
@@ -268,6 +278,14 @@ Tooling notes:
     `vfs.System` skips permission checks; a new `Volume` operation checks
     the rights it needs (`Volume.allow`) and makes inodes with
     `newInode`, so they are born with their owner and inherited ACL.
+20. **A lock binds every protocol but its own** (ADR-0028). An adapter
+    stamps its grants with its protocol (`adapter.Through`) and does its
+    reads, writes, renames and deletes through `vfs`, which checks them
+    against other protocols' locks; a protocol's own server decides among
+    its own clients. A new `Volume` operation that changes or removes a
+    file checks the locks (`filelocks.check`, `mayRemove`) and tells of
+    the change (`tell`); the mount never acts on the changes it made
+    itself.
 
 ## Where knowledge lives
 

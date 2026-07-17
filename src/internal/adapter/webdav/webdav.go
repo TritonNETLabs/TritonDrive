@@ -10,6 +10,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	xwebdav "golang.org/x/net/webdav"
 
@@ -28,28 +29,15 @@ type Handler struct {
 	// it moved.
 	Observe adapter.Observer
 
-	mu    sync.Mutex
-	locks map[string]xwebdav.LockSystem
+	mu     sync.Mutex
+	locks  map[string]*volumeLocks // by volume
+	owners atomic.Uint64           // numbers WebDAV locks as lock owners
 }
 
 // writeMethods change something; they are refused on read-only shares.
 var writeMethods = map[string]bool{
 	"PUT": true, "DELETE": true, "MKCOL": true, "COPY": true, "MOVE": true,
 	"PROPPATCH": true, "LOCK": true, "UNLOCK": true, "POST": true, "PATCH": true,
-}
-
-func (h *Handler) lockSystem(share string) xwebdav.LockSystem {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.locks == nil {
-		h.locks = map[string]xwebdav.LockSystem{}
-	}
-	ls, ok := h.locks[share]
-	if !ok {
-		ls = xwebdav.NewMemLS()
-		h.locks[share] = ls
-	}
-	return ls
 }
 
 // ServeHTTP implements http.Handler.
@@ -71,7 +59,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot load shares", http.StatusInternalServerError)
 		return
 	}
-	g, ok := adapter.Find(grants, share)
+	g, ok := adapter.Find(adapter.Through(grants, "webdav"), share)
 	if !ok {
 		http.Error(w, "no such share; connect to "+h.Prefix+"/<share>/", http.StatusNotFound)
 		return
@@ -100,12 +88,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
-	// The share's operations act as the user (ADR-0026).
-	r = r.WithContext(g.Context(r.Context()))
+	// The share's operations act as the user (ADR-0026); another
+	// protocol's lock in their way answers 423 Locked (ADR-0028).
+	conflict := new(atomic.Bool)
+	r = r.WithContext(context.WithValue(g.Context(r.Context()), conflictKey{}, conflict))
+	w = &lockedStatus{ResponseWriter: w, conflict: conflict}
+	prefix := h.Prefix + "/" + share
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if err := (FileSystem{Grant: g}).readable(r.Context(), strings.TrimPrefix(r.URL.Path, prefix)); err != nil {
+			http.Error(w, "the file is locked by another client", http.StatusLocked)
+			return
+		}
+	}
+	locks := &lockSystem{h: h, l: h.volumeLocks(g.Volume.Name()), g: g, ctx: r.Context()}
 	dav := &xwebdav.Handler{
-		Prefix:     h.Prefix + "/" + share,
+		Prefix:     prefix,
 		FileSystem: FileSystem{Grant: g},
-		LockSystem: h.lockSystem(share),
+		LockSystem: locks,
 		Logger: func(r *http.Request, err error) {
 			if err != nil && h.Log != nil {
 				h.Log(r, err)
@@ -113,6 +112,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 	dav.ServeHTTP(w, r)
+	locks.settle(r, prefix)
 }
 
 // counting records a response's status and counts its body.
@@ -227,9 +227,9 @@ func (s FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os
 	}
 	f, err := s.Grant.Volume.OpenFile(ctx, p, flag, perm)
 	if err != nil {
-		return nil, err
+		return nil, noteConflict(ctx, err)
 	}
-	return file{f}, nil
+	return file{File: f, ctx: ctx}, nil
 }
 
 // RemoveAll implements webdav.FileSystem.
@@ -244,7 +244,7 @@ func (s FileSystem) RemoveAll(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	return s.Grant.Volume.RemoveAll(ctx, p)
+	return noteConflict(ctx, s.Grant.Volume.RemoveAll(ctx, p))
 }
 
 // Rename implements webdav.FileSystem.
@@ -266,7 +266,7 @@ func (s FileSystem) Rename(ctx context.Context, oldName, newName string) error {
 	if err != nil {
 		return err
 	}
-	return s.Grant.Volume.Rename(ctx, from, to)
+	return noteConflict(ctx, s.Grant.Volume.Rename(ctx, from, to))
 }
 
 // Stat implements webdav.FileSystem: a link is described as what it leads
@@ -287,7 +287,10 @@ func (s FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) 
 }
 
 // file is an open file.
-type file struct{ *vfs.File }
+type file struct {
+	*vfs.File
+	ctx context.Context // the request's, which notes lock conflicts
+}
 
 func (f file) Readdir(int) ([]fs.FileInfo, error) {
 	return nil, &fs.PathError{Op: "readdir", Path: f.Name(), Err: vfs.ErrNotDir}

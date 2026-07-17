@@ -161,6 +161,7 @@ type Server struct {
 	store  switchStore
 	fsMu   sync.RWMutex
 	fs     *vfs.FS // nil until a pool exists
+	files  fileWatchers
 	maint  *maintenance
 
 	authMu    sync.Mutex

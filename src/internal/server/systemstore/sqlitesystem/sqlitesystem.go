@@ -137,6 +137,9 @@ var migrations = []string{
 	) WITHOUT ROWID;
 	CREATE INDEX group_members_by_user ON group_members (user_id, group_id);
 	ALTER TABLE share_nfs ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;`,
+
+	// 5: shares whose SMB clients may not cache files (ADR-0028).
+	`ALTER TABLE shares ADD COLUMN smb_no_caching INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is the SQLite system store.
@@ -223,7 +226,12 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 		}
 		n, _ := res.RowsAffected()
 		users = int(n)
-		res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO shares (name, volume, path, created) SELECT name, volume, path, created FROM imported.shares`)
+		copyShares := `INSERT OR IGNORE INTO shares (name, volume, path, created) SELECT name, volume, path, created FROM imported.shares`
+		if version >= 5 {
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching)
+				SELECT name, volume, path, created, smb_no_caching FROM imported.shares`
+		}
+		res, err = tx.ExecContext(ctx, copyShares)
 		if err != nil {
 			return err
 		}
@@ -798,7 +806,7 @@ func (t *txn) DeletePool() error {
 // ---- Shares -----------------------------------------------------------------------
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created FROM shares ORDER BY name`)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching FROM shares ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -806,7 +814,7 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 	for rows.Next() {
 		var sh systemstore.Share
 		var created int64
-		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -894,7 +902,8 @@ func (t *txn) setAccess(shareID int64, access []systemstore.Access) error {
 }
 
 func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created) VALUES (?, ?, ?, ?)`, sh.Name, sh.Volume, sh.Path, ns(sh.Created))
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching) VALUES (?, ?, ?, ?, ?)`,
+		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -913,7 +922,7 @@ func (t *txn) UpdateShare(sh systemstore.Share) error {
 	if err := t.row(`SELECT id FROM shares WHERE name = ?`, sh.Name).Scan(&id); err != nil {
 		return notFound(err, "share %s", sh.Name)
 	}
-	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ? WHERE id = ?`, sh.Volume, sh.Path, id); err != nil {
+	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ?, smb_no_caching = ? WHERE id = ?`, sh.Volume, sh.Path, sh.SMBNoCaching, id); err != nil {
 		return err
 	}
 	if err := t.setAccess(id, sh.Access); err != nil {

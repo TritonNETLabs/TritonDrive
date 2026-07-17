@@ -270,6 +270,9 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 		if errors.Is(err, fs.ErrExist) && i < 100 {
 			continue
 		}
+		if err == nil {
+			v.fs.tell(ctx, Change{Dir: parent.ID, Name: copyName})
+		}
 		return path.Join(dir, copyName), pathErr("restore", c, err)
 	}
 }
@@ -277,13 +280,18 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 // replace puts the snapshot's entry src back at c, in one transaction.
 func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c string) error {
 	ch := meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{From: *snap.at}}
+	var told []Change
 	if c == "/" {
+		if err := v.mayRemove(ctx, meta.Inode{ID: v.rec.Root, Kind: meta.Dir}, c); err != nil {
+			return err
+		}
 		live, err := v.fs.meta.Children(ctx, v.rec.Root)
 		if err != nil {
 			return err
 		}
 		for _, n := range live {
 			ch.Unlink = append(ch.Unlink, nameOf(n))
+			told = append(told, unlinked(n))
 		}
 		then, err := snap.children(ctx, src.ID)
 		if err != nil {
@@ -291,9 +299,14 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 		}
 		for _, n := range then {
 			ch.Restore.Sources = append(ch.Restore.Sources, nameOf(n))
+			told = append(told, Change{Dir: v.rec.Root, Name: n.Name})
 		}
 		ch.Restore.Into = v.rec.Root
-		return v.fs.meta.Apply(ctx, ch)
+		if err := v.fs.meta.Apply(ctx, ch); err != nil {
+			return err
+		}
+		v.fs.tell(ctx, told...)
+		return nil
 	}
 	dir := path.Dir(c)
 	if err := v.MkdirAll(ctx, dir, 0o755); err != nil {
@@ -307,11 +320,19 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 	cur, err := v.fs.meta.Lookup(ctx, parent.ID, path.Base(c))
 	switch {
 	case err == nil:
+		if err := v.mayRemove(ctx, cur, c); err != nil {
+			return err
+		}
 		ch.Unlink = []meta.Name{nameOf(cur)}
+		told = append(told, unlinked(cur))
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	return v.fs.meta.Apply(ctx, ch)
+	if err := v.fs.meta.Apply(ctx, ch); err != nil {
+		return err
+	}
+	v.fs.tell(ctx, append(told, Change{Dir: parent.ID, Name: path.Base(c)})...)
+	return nil
 }
 
 // restoredName names a restored copy after the snapshot's time, keeping a

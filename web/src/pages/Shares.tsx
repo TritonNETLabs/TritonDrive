@@ -43,7 +43,7 @@ export function nfsParts(nfs: string) {
 
 /** protocols names the ways a share can be reached. */
 function protocols(s: Share, sftpPort: number) {
-  return ["WebDAV", (s.sftp || sftpPort) && "SFTP", s.smb && "SMB", s.nfs && "NFS"].filter(Boolean).join(" · ");
+  return ["WebDAV", (s.sftp || sftpPort) && "SFTP", s.smb && (s.smb_no_caching ? "SMB (no client caching)" : "SMB"), s.nfs && "NFS"].filter(Boolean).join(" · ");
 }
 
 /** Shares manages share users and the shares they can reach. */
@@ -147,6 +147,7 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
           volumes={volumes.data}
           users={users.data}
           nfs={nfsPort > 0}
+          smb={smb}
           onClose={() => setEditing(null)}
           onSaved={(name, created) => {
             setEditing(null);
@@ -246,13 +247,14 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
   );
 }
 
-function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: User[]; nfs?: boolean; onClose: () => void; onSaved: (name: string, created: boolean) => void }) {
+function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: User[]; nfs?: boolean; smb?: boolean; onClose: () => void; onSaved: (name: string, created: boolean) => void }) {
   const s = props.share;
   const [name, setName] = useState(s?.name ?? "");
   const [volume, setVolume] = useState(s?.volume ?? props.volumes[0]?.name ?? "");
   const [path, setPath] = useState(s?.path ?? "/");
   const [access, setAccess] = useState<Access[]>(s?.access ?? []);
   const [clients, setClients] = useState<NFSAccess[]>(s?.nfs_clients ?? []);
+  const [noCaching, setNoCaching] = useState(s?.smb_no_caching ?? false);
   const [network, setNetwork] = useState("");
   const act = useAction();
   const level = (u: string) => access.find((a) => a.user === u);
@@ -265,7 +267,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { volume, path, access, nfs_clients: clients };
+    const body = { volume, path, access, nfs_clients: clients, smb_no_caching: noCaching };
     const n = s ? s.name : name.trim();
     if (await act.run(() => (s ? api.updateShare(s.name, body) : api.createShare({ name: n, ...body })))) props.onSaved(n, !s);
   };
@@ -353,6 +355,14 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
                 </Button>
               </div>
             </fieldset>
+          )}
+          {props.smb && (
+            <Checkbox
+              label="Edited over SMB and other protocols at once"
+              checked={noCaching}
+              onChange={setNoCaching}
+              help="SMB clients cache nothing from this share, so they see changes made over WebDAV, SFTP, NFS or here at once. SMB is slower for it."
+            />
           )}
           <ErrorBanner error={act.error} />
         </div>

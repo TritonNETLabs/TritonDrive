@@ -43,6 +43,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/fuse"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 // Config configures the SMB server.
@@ -70,6 +71,9 @@ type Config struct {
 	// /etc/group. Tests may not point them elsewhere: Samba reads the
 	// system's.
 	Passwd, Group string
+	// Changes, if set, subscribes to the volumes' changes (vfs.FS.Watch),
+	// so other protocols' changes show over SMB at once (ADR-0028).
+	Changes func(func(vfs.Change)) (stop func())
 }
 
 // Server runs Samba over the mounted shares.
@@ -157,13 +161,20 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 			return nil, fmt.Errorf("smb: %w", err)
 		}
 	}
-	// samba-dcerpcd refuses an ncalrpc directory other than 0755, and with
-	// it every RPC server; the directory above keeps it root's.
-	if err := os.Chmod(s.paths.sub("ncalrpc"), 0o755); err != nil {
-		return nil, fmt.Errorf("smb: %w", err)
+	// Samba's own directories must be open to every smbd, whichever user
+	// it acts as: samba-dcerpcd refuses an ncalrpc directory other than
+	// 0755, and with it every RPC server (ADR-0027); and smbd processes
+	// acting as different users must see each other in the lock
+	// directory, or each takes the others' opens and byte-range locks for
+	// stale and drops them (ADR-0028). The files in them stay root's, and
+	// the private directory root's alone.
+	for _, d := range []string{s.paths.dir, s.paths.sub("lock"), s.paths.sub("ncalrpc")} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			return nil, fmt.Errorf("smb: %w", err)
+		}
 	}
 	unmountStale(mountDir)
-	if s.mount, err = fuse.New(mountDir, fuse.Config{Users: cfg.Directory, Observe: cfg.Observe, Logger: cfg.Logger}); err != nil {
+	if s.mount, err = fuse.New(mountDir, fuse.Config{Users: cfg.Directory, Observe: cfg.Observe, Logger: cfg.Logger, Changes: cfg.Changes}); err != nil {
 		return nil, err
 	}
 	if _, err := s.sync(ctx); err != nil {
@@ -236,7 +247,11 @@ func (s *Server) sync(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	conf, skipped := renderConf(s.paths, s.mount.Dir(), s.cfg.Port, users, shares)
+	uncached, err := s.cfg.Directory.UncachedShares(ctx)
+	if err != nil {
+		return false, err
+	}
+	conf, skipped := renderConf(s.paths, s.mount.Dir(), s.cfg.Port, users, shares, uncached)
 	for _, why := range skipped {
 		s.cfg.Logger.Warn("SMB: share not offered", "why", why)
 	}

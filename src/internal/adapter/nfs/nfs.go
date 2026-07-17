@@ -185,7 +185,7 @@ func (h *handler) grant(ctx context.Context, name string, id int64) (adapter.Gra
 	if err != nil {
 		return adapter.Grant{}, err
 	}
-	for _, g := range grants {
+	for _, g := range adapter.Through(grants, "nfs") {
 		if (name != "" && g.Share == name) || (id != 0 && g.ID == id) {
 			return g, nil
 		}

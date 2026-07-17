@@ -62,6 +62,7 @@ type dir struct {
 	grants   map[string][]adapter.Grant
 	shares   map[string]map[string]bool
 	groups   []adapter.SMBGroup
+	uncached map[string]bool
 	vol      *vfs.Volume
 	changeCh chan struct{}
 }
@@ -112,6 +113,12 @@ func (d *dir) ShareUsers(ctx context.Context) (map[string]map[string]bool, error
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.shares, nil
+}
+
+func (d *dir) UncachedShares(ctx context.Context) (map[string]bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.uncached, nil
 }
 
 func (d *dir) Changed() <-chan struct{} {
@@ -178,7 +185,7 @@ func newEnv(t *testing.T, tweak ...func(*env)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(run) })
-	srv, err := Start(ctx, Config{Directory: e.dir, RunDir: run, Port: e.port, Logger: testLogger(t)})
+	srv, err := Start(ctx, Config{Directory: e.dir, RunDir: run, Port: e.port, Logger: testLogger(t), Changes: f.Watch})
 	if err != nil {
 		t.Fatal(err)
 	}

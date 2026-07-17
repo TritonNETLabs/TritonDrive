@@ -48,6 +48,9 @@ func (v *Volume) Link(ctx context.Context, oldPath, newPath string) error {
 	if err == nil {
 		_, err = v.fs.meta.Link(ctx, v.rec.ID, src.ID, dir.ID, name)
 	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID})
+	}
 	return pathErr("link", nc, err)
 }
 

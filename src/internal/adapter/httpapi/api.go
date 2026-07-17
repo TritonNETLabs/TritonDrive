@@ -169,7 +169,8 @@ func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 			if level == levelAdmin {
 				// The file browser acts as the server, which no ACL keeps
 				// out; what an administrator makes is theirs (ADR-0026).
-				ctx = vfs.WithActor(ctx, vfs.Actor{User: u.UID, System: true})
+				// Other protocols' locks bind it (ADR-0028).
+				ctx = vfs.WithActor(ctx, vfs.Actor{User: u.UID, System: true, Protocol: "web"})
 			}
 			r = r.WithContext(ctx)
 		}
@@ -207,6 +208,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "locked"
 	case errors.Is(err, server.ErrReauth):
 		return http.StatusForbidden, "reauth"
+	case errors.Is(err, vfs.ErrLockConflict):
+		return http.StatusLocked, "in_use"
 	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir),
 		errors.Is(err, vfs.ErrSymlink), errors.Is(err, vfs.ErrLoop):
 		return http.StatusBadRequest, "invalid"
@@ -227,7 +230,16 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if st == http.StatusInternalServerError {
 		a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	}
-	fail(w, st, code, err.Error())
+	msg := err.Error()
+	if code == "in_use" {
+		// Another protocol's lock (ADR-0028): say so plainly.
+		msg = "in use: someone has it open and locked over another protocol"
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			msg = pe.Path + " is " + msg
+		}
+	}
+	fail(w, st, code, msg)
 }
 
 // decode reads a JSON body into v, refusing unknown fields.
@@ -1012,6 +1024,17 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) {
 	asked := r.URL.Query().Get("path")
 	p, err := at(r, v, asked, true)
 	var f *vfs.File
+	if err == nil {
+		// A download cannot fail once its status is sent: another
+		// protocol's lock refuses it before (ADR-0028).
+		var e vfs.Entry
+		if e, err = v.Stat(r.Context(), p); err == nil && !e.IsDir && e.Size > 0 {
+			err = v.CheckLocks(r.Context(), e.ID, 0, e.Size-1, false)
+			if err != nil {
+				err = &fs.PathError{Op: "read", Path: p, Err: err}
+			}
+		}
+	}
 	if err == nil {
 		f, err = v.Open(r.Context(), p)
 	}

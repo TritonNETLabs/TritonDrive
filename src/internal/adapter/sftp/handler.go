@@ -114,7 +114,7 @@ func (h *handler) resolve(p string) (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	g, ok := adapter.Find(grants, share)
+	g, ok := adapter.Find(adapter.Through(grants, "sftp"), share)
 	if !ok {
 		return target{}, &fs.PathError{Op: "open", Path: c, Err: fs.ErrNotExist}
 	}
@@ -230,11 +230,27 @@ type appendFile struct {
 	append bool
 }
 
-func (f *appendFile) WriteAt(p []byte, off int64) (int, error) {
+func (f *appendFile) WriteAt(p []byte, off int64) (n int, err error) {
 	if f.append {
-		return f.File.Write(p)
+		n, err = f.File.Write(p)
+	} else {
+		n, err = f.File.WriteAt(p, off)
 	}
-	return f.File.WriteAt(p, off)
+	return n, lockStatus(err)
+}
+
+func (f *appendFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := f.File.ReadAt(p, off)
+	return n, lockStatus(err)
+}
+
+// lockStatus answers I/O another protocol's lock refuses with permission
+// denied (ADR-0028): pkg/sftp makes any other error a plain failure.
+func lockStatus(err error) error {
+	if errors.Is(err, vfs.ErrLockConflict) {
+		return sftp.ErrSSHFxPermissionDenied
+	}
+	return err
 }
 
 // Filecmd implements sftp.FileCmder.

@@ -33,6 +33,10 @@ type File struct {
 	write bool
 	app   bool
 	ctx   context.Context
+	// protocol is the opener's: other protocols' locks bind the handle,
+	// unless checked is false -- a snapshot's file, which nobody locks.
+	protocol string
+	checked  bool
 
 	mu       sync.RWMutex
 	reader   *crypto.File      // the committed version this handle reads; nil if empty
@@ -57,6 +61,7 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 		v: v, ino: n.ID, path: p, mode: fs.FileMode(n.Mode) & fs.ModePerm,
 		read: acc != os.O_WRONLY, write: acc != os.O_RDONLY, app: flag&os.O_APPEND != 0,
 		ctx: context.WithoutCancel(ctx), truncTo: -1, dirty: map[int64][]byte{}, mtime: n.MTime,
+		protocol: ActorOf(ctx).Protocol, checked: v.at == nil,
 	}
 	if err := f.setBase(ctx, n.Content); err != nil {
 		return nil, err
@@ -146,6 +151,11 @@ func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, err
 		return 0, io.EOF
 	}
 	n := min(int64(len(p)), f.size-off)
+	if f.checked {
+		if err := f.v.fs.filelocks.check(f.ino, f.protocol, off, off+n-1, false); err != nil {
+			return 0, f.err("read", err)
+		}
+	}
 	end, valid := off+n, f.validBase()
 	for pos := off; pos < end; {
 		start := pos / f.block * f.block
@@ -259,6 +269,11 @@ func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, er
 		return 0, nil
 	}
 	end := off + int64(len(p))
+	if f.checked {
+		if err := f.v.fs.filelocks.check(f.ino, f.protocol, off, end-1, true); err != nil {
+			return 0, f.err("write", err)
+		}
+	}
 	for start := off / f.block * f.block; start < end; start += f.block {
 		lo, hi := max(off, start), min(end, start+f.block)
 		held := max(0, min(f.block, f.size-start))
@@ -304,6 +319,11 @@ func (f *File) Truncate(size int64) error {
 		return f.err("truncate", fs.ErrPermission)
 	case size < 0:
 		return f.err("truncate", fs.ErrInvalid)
+	}
+	if f.checked && size != f.size {
+		if err := f.v.fs.filelocks.check(f.ino, f.protocol, min(size, f.size), max(size, f.size)-1, true); err != nil {
+			return f.err("truncate", err)
+		}
 	}
 	if size < f.size {
 		for i, buf := range f.dirty {
@@ -499,5 +519,6 @@ func (f *File) commit(ctx context.Context) error {
 	fsys.meta.Discard(context.WithoutCancel(ctx), superseded)
 
 	f.dirty, f.truncTo, f.changed = map[int64][]byte{}, -1, false
+	fsys.tell(f.ctx, Change{Inode: f.ino, Content: true})
 	return f.setBase(ctx, content)
 }

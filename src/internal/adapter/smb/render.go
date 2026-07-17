@@ -59,9 +59,9 @@ func (p paths) pidDir(prog string) string { return filepath.Join(p.dir, "pid", p
 
 // renderConf writes smb.conf. A share is offered to the users who may use
 // it and have an SMB password; one nobody can use is left out, since an
-// empty "valid users" means everyone. It returns the shares left out, with
-// why.
-func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares map[string]map[string]bool) (string, []string) {
+// empty "valid users" means everyone. Clients of the shares in uncached
+// cache nothing. It returns the shares left out, with why.
+func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares map[string]map[string]bool, uncached map[string]bool) (string, []string) {
 	has := map[string]bool{}
 	for _, u := range users {
 		has[u.Name] = true
@@ -111,13 +111,15 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 	pam password change = no
 	obey pam restrictions = no
 
-	# The FUSE mount keeps no Unix permissions or locks: grants and ACLs
-	# decide access, Samba keeps its own locks. ACLs are the volume's
-	# (ADR-0026): nfs4acl_xattr, in each share, reads and writes them through
-	# an extended attribute the mount answers.
+	# The FUSE mount keeps no Unix permissions: grants and ACLs decide
+	# access. ACLs are the volume's (ADR-0026): nfs4acl_xattr, in each
+	# share, reads and writes them through an extended attribute the mount
+	# answers. Byte-range locks reach the mount as POSIX locks, which bind
+	# the other protocols (ADR-0028). Share modes and leases stay Samba's:
+	# kernel oplocks would turn SMB2 leases off.
 	kernel oplocks = no
 	kernel share modes = no
-	posix locking = no
+	posix locking = yes
 	nt acl support = yes
 	map archive = no
 	map hidden = no
@@ -185,6 +187,11 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 			fmt.Fprintf(&b, "\twrite list = %s\n", strings.Join(write, " "))
 		}
 		b.WriteString("\tbrowseable = yes\n\tguest ok = no\n")
+		if uncached[name] {
+			// Edited over other protocols too: clients cache nothing, so
+			// they never show old content (ADR-0028).
+			b.WriteString("\toplocks = no\n\tlevel2 oplocks = no\n")
+		}
 		// Mac support (ADR-0024), fruit before streams_xattr as it must be;
 		// and volume snapshots as Previous Versions (ADR-0021): the mount
 		// shows them in a hidden directory at the top of the share, one

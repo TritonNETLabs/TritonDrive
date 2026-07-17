@@ -1,0 +1,268 @@
+//go:build linux
+
+package fuse
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"syscall"
+
+	gofs "github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v2/fuse"
+
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+)
+
+// Locks and caches across protocols (ADR-0028).
+//
+// Samba hands SMB clients' byte-range locks to the mount as POSIX locks
+// (posix locking = yes). The mount takes them in the volume's lock
+// manager, owned by the kernel's lock owner, so other protocols are held
+// to them; and before its own reads and writes Samba asks the mount
+// (Getlk) whether another protocol's lock is in the way. A handle's locks
+// go when it is released: Samba takes open file description locks, and
+// the kernel tells a FUSE filesystem nothing more when their file closes.
+//
+// Changes other protocols make reach the kernel at once: the mount drops
+// what the kernel cached of the names, attributes and pages they touch
+// (Config.Changes), so Samba never serves an old size, old content or a
+// deleted name. Its own changes the kernel saw happen; two shares of one
+// folder still see each other's within CacheFor.
+
+var (
+	_ gofs.FileGetlker     = (*handle)(nil)
+	_ gofs.FileSetlker     = (*handle)(nil)
+	_ gofs.FileSetlkwer    = (*handle)(nil)
+	_ gofs.FileGetlker     = (*snapHandle)(nil)
+	_ gofs.FileSetlker     = (*snapHandle)(nil)
+	_ gofs.FileSetlkwer    = (*snapHandle)(nil)
+	_ gofs.NodeOnForgetter = (*node)(nil)
+)
+
+// lockRange is a FUSE lock's range as the volume's, both ends included.
+func lockRange(lk *fuse.FileLock) (start, end int64, ok bool) {
+	start, end = int64(min(lk.Start, vfs.MaxOffset)), int64(min(lk.End, vfs.MaxOffset))
+	return start, end, end >= start
+}
+
+func lockKind(lk *fuse.FileLock) vfs.LockKind {
+	if lk.Typ == syscall.F_WRLCK {
+		return vfs.ExclusiveLock
+	}
+	return vfs.SharedLock
+}
+
+func (h *handle) owner(o uint64) vfs.LockOwner {
+	return vfs.LockOwner{Protocol: h.n.c.Protocol, ID: o}
+}
+
+// Getlk reports a lock someone else holds that refuses I/O of the kind
+// asked over the range: a read for F_RDLCK, a write for F_WRLCK.
+func (h *handle) Getlk(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) syscall.Errno {
+	if _, _, err := h.n.resolve(ctx, read); err != 0 {
+		return err
+	}
+	start, end, ok := lockRange(lk)
+	if !ok {
+		return syscall.EINVAL
+	}
+	*out = fuse.FileLock{Start: lk.Start, End: lk.End, Typ: syscall.F_UNLCK}
+	held, found := h.vol.TestLock(h.n.id, vfs.Lock{Owner: h.owner(owner), Kind: lockKind(lk), Start: start, End: end})
+	if found {
+		out.Start, out.End, out.Typ = uint64(held.Start), uint64(held.End), syscall.F_WRLCK
+		if held.Kind == vfs.SharedLock {
+			out.Typ = syscall.F_RDLCK
+		}
+	}
+	return 0
+}
+
+func (h *handle) Setlk(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	return h.setlk(ctx, owner, lk, false)
+}
+
+func (h *handle) Setlkw(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32) syscall.Errno {
+	return h.setlk(ctx, owner, lk, true)
+}
+
+func (h *handle) setlk(ctx context.Context, owner uint64, lk *fuse.FileLock, wait bool) syscall.Errno {
+	start, end, ok := lockRange(lk)
+	if !ok {
+		return syscall.EINVAL
+	}
+	o := h.owner(owner)
+	if lk.Typ == syscall.F_UNLCK {
+		h.vol.Unlock(h.n.id, o, start, end)
+		return 0
+	}
+	if _, _, err := h.n.resolve(ctx, read); err != 0 {
+		return err
+	}
+	h.lockMu.Lock()
+	if h.owners == nil {
+		h.owners = map[uint64]bool{}
+	}
+	h.owners[owner] = true
+	h.lockMu.Unlock()
+	err := h.vol.Lock(ctx, h.n.id, vfs.Lock{Owner: o, Kind: lockKind(lk), Start: start, End: end}, wait)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, vfs.ErrLockConflict):
+		return syscall.EAGAIN
+	case errors.Is(err, vfs.ErrTooManyLocks):
+		return syscall.ENOLCK
+	case errors.Is(err, context.Canceled):
+		return syscall.EINTR
+	}
+	return errno(err)
+}
+
+// unlockAll releases the locks taken through the handle.
+func (h *handle) unlockAll() {
+	h.lockMu.Lock()
+	owners := h.owners
+	h.owners = nil
+	h.lockMu.Unlock()
+	for o := range owners {
+		h.vol.Unlock(h.n.id, h.owner(o), 0, vfs.MaxOffset)
+	}
+}
+
+// A snapshot's files cannot change, so their locks keep nothing from
+// anyone: they are granted, and Samba keeps them among SMB clients.
+
+func (h *snapHandle) Getlk(ctx context.Context, owner uint64, lk *fuse.FileLock, flags uint32, out *fuse.FileLock) syscall.Errno {
+	*out = fuse.FileLock{Start: lk.Start, End: lk.End, Typ: syscall.F_UNLCK}
+	return 0
+}
+
+func (h *snapHandle) Setlk(context.Context, uint64, *fuse.FileLock, uint32) syscall.Errno { return 0 }
+
+func (h *snapHandle) Setlkw(context.Context, uint64, *fuse.FileLock, uint32) syscall.Errno { return 0 }
+
+// ---- The kernel's caches ------------------------------------------------------------
+
+// inodes finds the kernel's inodes of a volume's entry: one per share that
+// shows it.
+type inodes struct {
+	mu sync.Mutex
+	m  map[int64][]*gofs.Inode
+}
+
+func (r *inodes) add(id int64, in *gofs.Inode) *gofs.Inode {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[int64][]*gofs.Inode{}
+	}
+	if !slices.Contains(r.m[id], in) {
+		r.m[id] = append(r.m[id], in)
+	}
+	return in
+}
+
+func (r *inodes) remove(id int64, in *gofs.Inode) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l := slices.DeleteFunc(r.m[id], func(x *gofs.Inode) bool { return x == in })
+	if len(l) == 0 {
+		delete(r.m, id)
+	} else {
+		r.m[id] = l
+	}
+}
+
+func (r *inodes) get(id int64) []*gofs.Inode {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.m[id])
+}
+
+// OnForget forgets the node once the kernel has.
+func (n *node) OnForget() { n.c.inodes.remove(n.id, n.EmbeddedInode()) }
+
+// changeQueue bounds the changes waiting to reach the kernel. When it is
+// full the rest are dropped: the kernel's caches lapse within CacheFor.
+const changeQueue = 4096
+
+// watch drops from the kernel's caches what other protocols' changes
+// touch, one change after another on a goroutine of its own: telling the
+// kernel waits for requests on the same files to finish. It returns a
+// function that stops it.
+func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
+	q := make(chan vfs.Change, changeQueue)
+	unsub := changes(func(ch vfs.Change) {
+		if ch.Protocol == c.Protocol {
+			return // the kernel saw it happen
+		}
+		select {
+		case q <- ch:
+		default:
+			c.Logger.Debug("fuse: too many changes at once; the kernel's caches lapse instead", "inode", ch.Inode)
+		}
+	})
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case ch := <-q:
+				c.drop(ch)
+			case <-quit:
+				return
+			}
+		}
+	}()
+	return func() {
+		unsub()
+		close(quit)
+		<-done
+	}
+}
+
+// drop tells the kernel to forget what it cached of a change.
+func (c *config) drop(ch vfs.Change) {
+	if ch.Inode != 0 && !ch.Gone {
+		off := int64(-1) // attributes only
+		if ch.Content {
+			off = 0 // and every page
+		}
+		for _, in := range c.inodes.get(ch.Inode) {
+			in.NotifyContent(off, 0)
+		}
+	}
+	if ch.Dir == 0 {
+		return
+	}
+	var gone []*gofs.Inode
+	if ch.Gone {
+		gone = c.inodes.get(ch.Inode)
+	}
+	for _, dir := range c.inodes.get(ch.Dir) {
+		// A deleted entry is deleted in the kernel too, which tells
+		// inotify -- and Samba's change notifications -- of it. That fails
+		// for a directory the kernel knows children of; dropping the name
+		// then has to do.
+		if kid := sameShare(dir, gone); kid != nil && dir.NotifyDelete(ch.Name, kid) == 0 {
+			continue
+		}
+		dir.NotifyEntry(ch.Name)
+	}
+}
+
+// sameShare returns the inode among kids in dir's share.
+func sameShare(dir *gofs.Inode, kids []*gofs.Inode) *gofs.Inode {
+	d, ok := dir.Operations().(*node)
+	if !ok {
+		return nil
+	}
+	for _, k := range kids {
+		if kn, ok := k.Operations().(*node); ok && kn.shareID == d.shareID {
+			return k
+		}
+	}
+	return nil
+}

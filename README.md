@@ -39,7 +39,8 @@ how to use.
   or WebDAV, mount it over NFS from the machines on your network, or use any
   SFTP client. Symbolic and hard links and file attributes are kept, so Macs leave no
   `._` files behind, and files have owners and Windows-style permissions,
-  set from Windows' Security tab or the web app. Manage everything from a clean web app, and sign in
+  set from Windows' Security tab or the web app. A file locked over one protocol is locked
+  for all of them, so nobody overwrites what someone else has open. Manage everything from a clean web app, and sign in
   with authentik or any OpenID Connect provider if you run one.
 - **Use storage you already pay for, or get free.** Mix Google Drive, any
   S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
@@ -154,8 +155,8 @@ and Previous Versions on Windows), small files packed together so a folder
 of them uploads and downloads in a few large objects, large files fetched
 ahead while they are read, SMB, NFS, WebDAV and SFTP shares, symbolic
 and hard links and file attributes (Windows' hidden flags and streams, Mac
-metadata without `._` files), owners, groups and permissions (ACLs), the
-web app, and importing a pool on new hardware, all
+metadata without `._` files), owners, groups and permissions (ACLs), locks
+that hold across protocols, the web app, and importing a pool on new hardware, all
 covered by automated tests. It's young software: keep an independent backup of anything you
 can't afford to lose; snapshots live in the same pool, so they aren't one.
 

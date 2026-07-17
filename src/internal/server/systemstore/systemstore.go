@@ -106,6 +106,9 @@ type Share struct {
 	Created            time.Time
 	Access             []Access    // by user name
 	NFS                []NFSAccess // by network
+	// SMBNoCaching keeps SMB clients from caching the share's files, for
+	// files edited over other protocols too (ADR-0028).
+	SMBNoCaching bool
 }
 
 // Access is one user's access to a share.

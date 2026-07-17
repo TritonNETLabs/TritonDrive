@@ -23,12 +23,13 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R13 | **Extended attributes** (ADR-0024): `user.*` attributes on files and folders, up to 64 KiB an entry, changed only with a writable grant and kept by snapshots, restores and pool imports; over SMB they hold Windows' file attributes and streams and Macs' metadata. | Extended attributes, alternate data streams |
 | L3-R14 | **Hard links** (ADR-0025): a file or symbolic link can have several names, in one share, made over SMB, NFS and SFTP. Its content, attributes and id are one file's whichever name reached it; it counts once towards the quota and goes with its last name. Link counts show over SMB and NFS. Snapshots, restores and pool imports keep the names together. Directories have one name. | Hard links |
 | L3-R15 | **Owners and ACLs** (ADR-0026): every file and folder may have an owner, a group and an ACL -- ordered allow and deny entries for users, groups, the owner, the file's group or everyone, with Windows' and NFSv4's rights and inheritance -- checked for the user each request acts for, over every protocol, inside the share's grant. No ACL lets in everyone the share lets in. New entries inherit their folder's ACL. Users and groups have numeric ids, never reused. Snapshots, restores, hard links and pool imports keep owners and ACLs. | File ownership, ACLs, permission inheritance |
+| L3-R16 | **Locks and changes across protocols** (ADR-0028): a lock taken over one protocol binds the others -- an exclusive byte-range lock refuses their reads and writes over its range, a shared lock or a WebDAV lock their writes, any lock their renames and deletes of its file or a folder it is in -- while each protocol's own server decides among its own clients. SMB byte-range locks (through the FUSE mount) and WebDAV locks take part; NFS and SFTP clients and the web app are held to them. Another protocol's change shows over SMB at once; a share edited over several protocols can turn SMB client caching off. | Byte-range locks, oplocks and leases across protocols |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
 
 Out of scope for now: POSIX ACLs and NFSv4 (ACLs over NFS), audit entries,
-per-user quotas, byte-range locks across protocols, extended attributes over
+per-user quotas, NFS clients' own locks (NLM), extended attributes over
 NFS, SFTP and WebDAV, and snapshots over NFS, WebDAV and SFTP.
 
 ## Design
@@ -135,7 +136,8 @@ instead (ADR-0024).
 - **WebDAV** (`golang.org/x/net/webdav`) at `/dav/<share>/` with HTTP Basic
   authentication. Writes to read-only shares are refused before the library
   sees them and again in the filesystem; the share's root folder cannot be
-  deleted or moved; one lock table per share.
+  deleted or moved; one lock table per volume, whose locks on files bind
+  the other protocols too (ADR-0028).
 - **SFTP** (`pkg/sftp` over `x/crypto/ssh`, password sign-in, Ed25519 host
   key created on first start). The top directory lists the user's shares;
   creating anything there is refused. Plain rename refuses to replace;
@@ -179,8 +181,9 @@ NFS clients make, read and follow symbolic links themselves. Samba follows
 them, inside a share only, and keeps DOS attributes, streams and Mac
 metadata in `user.*` extended attributes, which the mount serves
 (ADR-0024). Both make hard links, and show link counts (ADR-0025), and
-both show owners and are held to ACLs (ADR-0026); locks hold within a
-protocol only.
+both show owners and are held to ACLs (ADR-0026); locks bind every
+protocol, and other protocols' changes reach the mount's kernel caches at
+once (ADR-0028).
 
 ### Owners and ACLs (ADR-0026)
 
@@ -240,6 +243,34 @@ Extended attributes live in the inode's record, so the history keeps them;
 `SetXattr` and `RemoveXattr` read, change and write them in one transaction.
 Only `user.*` names are stored, at most 64 KiB an entry (names, values and
 a byte each), none on links.
+
+### Locks and changes across protocols (ADR-0028)
+
+`vfs` keeps every protocol's locks in one table per filesystem, in memory,
+by file id (`locks.go`): byte ranges, shared or exclusive, and WebDAV's
+write locks over a whole file, each owned by a protocol and a client in it,
+with an optional expiry. An owner's own locks give way to its new ones and
+split when part is unlocked, as POSIX locks do; `Lock` with wait waits for
+those in the way. Reads, writes, truncation and truncating opens check the
+range they touch against other protocols' locks -- an atomic load when
+there are none anywhere -- and removes, recursive removes, renames and
+in-place restores check the entry, or for a folder every locked file below
+it. The actor's `Protocol` says whose locks bind it; adapters stamp their
+grants with theirs (`adapter.Through`), and none means every lock binds.
+Snapshots' files are never locked. Refusals are `vfs.ErrLockConflict`.
+
+The FUSE mount (`adapter/fuse/locks.go`) takes Samba's POSIX locks into the
+table, owned by the kernel's lock owner, and answers `F_GETLK` as I/O would;
+a handle's locks go when it is released. WebDAV (`adapter/webdav/locks.go`)
+keeps x/net/webdav's lock table per volume, by volume path, and takes each
+lock on a file in `vfs` too, moving it when another file comes to its path.
+
+`vfs` tells of every change after it is made (`FS.Watch`, `Change`); the
+server passes them on across pool opens (`WatchFiles`), and the mount tells
+the kernel to drop what it cached of other protocols' changes -- attributes,
+pages, names -- on a goroutine of its own. Samba keeps SMB2 leases
+(`kernel oplocks` would turn them off); a share's `SMBNoCaching` gives its
+clients none.
 
 ## Scenario-to-test matrix
 
@@ -309,3 +340,9 @@ a byte each), none on links.
 | FUSE: `ln`, link counts and one inode number, writes through either name, readers and other shares refused, snapshots read-only; a file named in two shares; a file moved out of the share unreadable through a descriptor opened before | `fuse.TestHardLinks`, `TestMovedOutWhileOpen` |
 | Samba, NFS, SFTP, WebDAV: smbclient's hardlink; LINK, link counts and NFS3ERR_XDEV across shares; OpenSSH's hard link extension, in one share; each name a file | `smb.TestSMBHardLinks`, `nfs.TestHardLinks`, `sftp.TestHardLinks`, `webdav.TestHardLinks` |
 | WebDAV: links followed for GET, PROPFIND and PUT; those leading nowhere left out; DELETE and MOVE act on the link | `webdav.TestSymlinks` |
+| The lock manager: shared and exclusive conflicts, an owner's locks giving way and splitting, WebDAV's lock against all, waiting (woken, and ended by its context), expiry, what a test reports, snapshots unlocked, concurrent lockers under the race detector | `vfs.TestLockConflicts`, `TestLockWait`, `TestLockExpiry`, `TestTestLock`, `TestSnapshotsIgnoreLocks`, `TestLocksConcurrently` |
+| Locks binding other protocols in `vfs`: reads and writes in and beside a range, truncation and truncating opens, removes and renames, folders holding a locked file, a hard link's other name, the lock's own protocol free; changes told with their protocol, refused ones not | `vfs.TestLocksBindOtherProtocols`, `TestLocksInFolders`, `TestChanges` |
+| The mount: POSIX and open file description locks binding other protocols, `F_GETLK` as Samba asks, locks going with their file, mount clients' locks conflicting as POSIX ones, a WebDAV lock refusing the mount's writes, locks and deletes; other protocols' changes, names and deletions shown at once with hour-long caches, the mount's own left alone | `fuse.TestLocksThroughTheMount`, `TestOtherProtocolsChangesShowAtOnce` |
+| Samba: an SMB client's byte-range lock refusing another protocol's reads, another user's overlapping lock and deny-write open refused, a WebDAV lock refusing SMB locks and writes but not reads; leases, and none on a share with caching off | `smb.TestLocksAcrossProtocols`, `TestClientCaching`, `TestRenderConf` |
+| WebDAV: its locks binding other protocols, another protocol's lock refusing WebDAV locks, writes, deletes, moves and downloads with 423, locks shared by the shares of a volume, a lock on nothing, a lock following a file moved onto its path, folder locks WebDAV's own | `webdav.TestWebDAVLocksBindOtherProtocols`, `TestWebDAVLocksAcrossShares`, `TestWebDAVLockFollowsItsPath` |
+| NFS and SFTP held to other protocols' locks: reads, writes, renames and deletes refused with NFS3ERR_ACCES and permission denied | `nfs.TestOtherProtocolsLocks`, `sftp.TestOtherProtocolsLocks` |

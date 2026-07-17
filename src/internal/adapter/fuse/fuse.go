@@ -23,7 +23,9 @@
 // links and user.* extended attributes are stored (ADR-0024):
 // Samba keeps DOS attributes, Windows streams and Mac metadata in the
 // attributes, and follows links itself, never out of a share (wide links
-// = no). There are no owners or locks; Samba keeps its own locks.
+// = no). Samba's byte-range locks reach the volume's lock manager, which
+// holds other protocols to them, and other protocols' changes drop what
+// the kernel cached of them at once (locks.go, ADR-0028).
 package fuse
 
 import (
@@ -76,15 +78,20 @@ type Config struct {
 	// stored, while it stays open; default two seconds. Samba and SMB
 	// clients keep files open long after their last write.
 	CommitAfter time.Duration
+	// Changes, if set, subscribes to the volumes' changes (vfs.FS.Watch):
+	// those other protocols make drop what the kernel cached of them.
+	// Without it, the kernel sees them after CacheFor.
+	Changes func(func(vfs.Change)) (stop func())
 }
 
 // Mount is a mounted filesystem.
 type Mount struct {
-	srv  *fuse.Server
-	dir  string
-	c    *config
-	stop chan struct{}
-	done chan struct{}
+	srv     *fuse.Server
+	dir     string
+	c       *config
+	stop    chan struct{}
+	done    chan struct{}
+	unwatch func()
 }
 
 // New mounts the shares at dir, which must exist. Other users' processes
@@ -117,6 +124,8 @@ func New(dir string, cfg Config) (*Mount, error) {
 			FsName:      "tritondrive",
 			Name:        "tritondrive",
 			MaxWrite:    1 << 20,
+			// Samba's byte-range locks, as POSIX locks (ADR-0028).
+			EnableLocks: true,
 		},
 		EntryTimeout: &cfg.CacheFor,
 		AttrTimeout:  &cfg.CacheFor,
@@ -128,7 +137,10 @@ func New(dir string, cfg Config) (*Mount, error) {
 		return nil, fmt.Errorf("fuse: mount %s: %w", dir, err)
 	}
 	closeOnExec()
-	m := &Mount{srv: srv, dir: dir, c: c, stop: make(chan struct{}), done: make(chan struct{})}
+	m := &Mount{srv: srv, dir: dir, c: c, stop: make(chan struct{}), done: make(chan struct{}), unwatch: func() {}}
+	if cfg.Changes != nil {
+		m.unwatch = c.watch(cfg.Changes)
+	}
 	go m.commitPaused()
 	return m, nil
 }
@@ -186,6 +198,7 @@ func (m *Mount) Close() error {
 	default:
 		close(m.stop)
 		<-m.done
+		m.unwatch()
 	}
 	if err := m.srv.Unmount(); err != nil {
 		if derr := syscall.Unmount(m.dir, syscall.MNT_DETACH); derr != nil {
@@ -203,6 +216,8 @@ type config struct {
 
 	mu   sync.Mutex
 	open map[*handle]struct{} // files open for writing
+
+	inodes inodes // the kernel's inodes, by volume entry
 }
 
 // caller returns the user making the request; "" if there is none.
@@ -234,7 +249,7 @@ func (c *config) grants(ctx context.Context) []adapter.Grant {
 		c.Logger.Warn("fuse: looking up grants failed", "user", user, "err", err)
 		return nil
 	}
-	return gs
+	return adapter.Through(gs, c.Protocol)
 }
 
 // grant returns the caller's grant for a share, by name. With meta, a root
@@ -246,7 +261,7 @@ func (c *config) grant(ctx context.Context, share string, meta bool) (adapter.Gr
 		if err != nil {
 			return adapter.Grant{}, syscall.EACCES
 		}
-		g.Writable = false
+		g.Writable, g.Actor.Protocol = false, c.Protocol
 		return g, 0
 	}
 	for _, g := range c.grants(ctx) {
@@ -361,7 +376,7 @@ func (r *root) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 	}
 	attr(g.ID, e, &out.Attr)
 	n := &node{c: r.c, share: g.Share, shareID: g.ID, id: e.ID}
-	return r.NewInode(ctx, n, gofs.StableAttr{Mode: syscall.S_IFDIR, Ino: out.Attr.Ino}), 0
+	return r.c.inodes.add(e.ID, r.NewInode(ctx, n, gofs.StableAttr{Mode: syscall.S_IFDIR, Ino: out.Attr.Ino})), 0
 }
 
 func (r *root) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {

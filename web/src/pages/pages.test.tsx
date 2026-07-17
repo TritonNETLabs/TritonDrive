@@ -517,7 +517,7 @@ describe("Shares", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       name: "films", volume: "media", path: "/films",
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
-      nfs_clients: [],
+      nfs_clients: [], smb_no_caching: false,
     });
     expect(screen.queryByText("NFS clients")).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
@@ -544,7 +544,8 @@ describe("Shares", () => {
     expect(screen.queryByLabelText(/Share name/)).not.toBeInTheDocument();
     await user.selectOptions(screen.getByLabelText("Access for alice"), "none");
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [] }));
+    expect(screen.queryByText(/Edited over SMB/)).not.toBeInTheDocument(); // no SMB here
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [], smb_no_caching: false }));
     await pick(user, "Actions for films", "Delete share");
     await user.click(screen.getByRole("button", { name: "Delete share" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
@@ -610,11 +611,13 @@ describe("Shares", () => {
     await user.selectOptions(within(dialog).getByLabelText("NFS access for 192.168.1.0/24"), "rw");
     await user.type(within(dialog).getByLabelText("Network"), "10.0.0.7");
     await user.click(within(dialog).getByRole("button", { name: "Add" }));
+    await user.click(within(dialog).getByRole("checkbox", { name: /Edited over SMB and other protocols at once/ }));
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "PUT")?.body).toEqual({
         volume: "media", path: "/films", access: [],
         nfs_clients: [{ network: "192.168.1.0/24", writable: true }, { network: "10.0.0.7", writable: false }],
+        smb_no_caching: true,
       }),
     );
   });

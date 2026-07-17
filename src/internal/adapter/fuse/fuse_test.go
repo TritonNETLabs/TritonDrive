@@ -92,7 +92,7 @@ type env struct {
 	dir   string
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T, tweak ...func(*Config)) *env {
 	needFUSE(t)
 	f, _ := vfstest.New(t)
 	vol := vfstest.Volume(t, f, "v")
@@ -111,7 +111,11 @@ func newEnv(t *testing.T) *env {
 	e.users = &users{byUID: map[int64]string{alice: "alice", bob: "bob"}, grants: map[string][]adapter.Grant{}}
 	e.users.set("alice", e.grant(true))
 	e.users.set("bob", e.grant(false))
-	m, err := New(e.dir, Config{Users: e.users, Observe: e.obs, CacheFor: 10 * time.Millisecond, CommitAfter: 100 * time.Millisecond})
+	cfg := Config{Users: e.users, Observe: e.obs, CacheFor: 10 * time.Millisecond, CommitAfter: 100 * time.Millisecond, Changes: f.Watch}
+	for _, fn := range tweak {
+		fn(&cfg)
+	}
+	m, err := New(e.dir, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

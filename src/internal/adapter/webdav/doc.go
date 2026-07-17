@@ -6,5 +6,7 @@
 // checked against the control plane on every request. The library supplies
 // the protocol; this package supplies webdav.FileSystem over a share's
 // folder, refuses writes to read-only shares before they reach it, and keeps
-// one lock table per share so clients' WebDAV locks see each other.
+// one lock table per volume, so clients' WebDAV locks see each other through
+// any share; its locks on files bind the other protocols too, and theirs
+// WebDAV clients (locks.go, ADR-0028).
 package webdav

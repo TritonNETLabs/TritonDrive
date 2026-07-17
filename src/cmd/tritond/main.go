@@ -464,7 +464,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	defer srv.Close()
 
 	if o.smb {
-		smbSrv, err := smb.Start(ctx, smb.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, RunDir: o.smbRunDir, Port: o.smbPort})
+		smbSrv, err := smb.Start(ctx, smb.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, RunDir: o.smbRunDir, Port: o.smbPort, Changes: srv.WatchFiles})
 		if err != nil {
 			return fmt.Errorf("SMB: %w", err)
 		}

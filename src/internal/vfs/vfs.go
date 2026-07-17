@@ -19,7 +19,9 @@
 // therefore costs a memory copy, not a 4 MiB re-encryption.
 //
 // Concurrent handles on one file commit whole blocks; the last commit of a
-// block wins, as with any network filesystem without byte-range locks.
+// block wins. Clients that must not overwrite each other lock: every
+// protocol's locks live here, and bind the other protocols (locks.go,
+// ADR-0028).
 //
 // # Block lifetime (ADR-0009)
 //
@@ -80,6 +82,10 @@ var (
 	// ErrAttrNotSupported means an extended attribute outside the user.
 	// namespace: only those are stored.
 	ErrAttrNotSupported = errors.New("extended attribute namespace not supported")
+	// ErrLockConflict means another protocol's client holds a lock that
+	// refuses the read, write, rename, delete or lock (ADR-0028). It
+	// matches fs.ErrPermission.
+	ErrLockConflict = fmt.Errorf("locked by another client: %w", fs.ErrPermission)
 )
 
 // Options configures a filesystem.
@@ -144,6 +150,9 @@ type FS struct {
 	engine *crypto.Engine
 	locks  keylock.Map[int64] // per-inode commit locks
 	acls   aclCache
+
+	filelocks lockTable // clients' locks, by inode (ADR-0028)
+	feed      feed      // who hears of changes
 }
 
 // blocksOf decodes a file's stored content into its blocks.
@@ -176,6 +185,7 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 		opts.TimeZone = time.Local
 	}
 	f := &FS{opts: opts, blocks: opts.Blocks}
+	f.filelocks.now = opts.Now
 	tuning := opts.Crypto
 	tuning.Store, tuning.Keys, tuning.BeforePut = opts.Blocks, opts.Keys, f.pin
 	if tuning.Now == nil {

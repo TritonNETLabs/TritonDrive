@@ -52,6 +52,17 @@ type Grant struct {
 // operations.
 func (g Grant) Context(ctx context.Context) context.Context { return vfs.WithActor(ctx, g.Actor) }
 
+// Through returns a copy of grants as used through a protocol: its locks
+// bind other protocols, and theirs it (ADR-0028).
+func Through(gs []Grant, protocol string) []Grant {
+	out := make([]Grant, len(gs))
+	for i, g := range gs {
+		g.Actor.Protocol = protocol
+		out[i] = g
+	}
+	return out
+}
+
 // Path maps a path inside the share to a path in the volume. However many
 // ".." elements p holds, the result stays inside Root.
 func (g Grant) Path(p string) string { return path.Join("/", g.Root, path.Clean("/"+p)) }
@@ -113,6 +124,9 @@ type SMBDirectory interface {
 	// each and whether they may write, so Samba can turn everyone else
 	// away before asking.
 	ShareUsers(ctx context.Context) (map[string]map[string]bool, error)
+	// UncachedShares lists the shares, by name, whose files SMB clients
+	// may not cache: files edited over other protocols too (ADR-0028).
+	UncachedShares(ctx context.Context) (map[string]bool, error)
 	// Changed returns a channel that is closed at the next change to
 	// users, groups, shares or SMB passwords.
 	Changed() <-chan struct{}

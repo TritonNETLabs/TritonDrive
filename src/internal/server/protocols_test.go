@@ -5,11 +5,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 func TestNTHash(t *testing.T) {
@@ -33,6 +35,42 @@ func changed(ch <-chan struct{}) bool {
 	case <-time.After(time.Second):
 		return false
 	}
+}
+
+// TestFileChanges: the volumes' changes reach WatchFiles, from the
+// filesystem the pool opens after the watch began (ADR-0028).
+func TestFileChanges(t *testing.T) {
+	x := newFixture(t)
+	x.admin()
+	var mu sync.Mutex
+	var got []vfs.Change
+	stop := x.s.WatchFiles(func(c vfs.Change) {
+		mu.Lock()
+		got = append(got, c)
+		mu.Unlock()
+	})
+	x.pool(1)
+	x.s.CreateVolume(ctx, "v", "single", 0)
+	f, err := x.s.FS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := f.Volume(ctx, "v")
+	if err := v.Mkdir(vfs.WithActor(ctx, vfs.Actor{System: true, Protocol: "web"}), "/d", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(got) != 1 || got[0].Name != "d" || got[0].Protocol != "web" {
+		t.Errorf("changes = %+v", got)
+	}
+	mu.Unlock()
+	stop()
+	v.Mkdir(ctx, "/e", 0o755)
+	mu.Lock()
+	if len(got) != 1 {
+		t.Errorf("a change after stop: %+v", got)
+	}
+	mu.Unlock()
 }
 
 func TestNFSShares(t *testing.T) {

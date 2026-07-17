@@ -447,7 +447,7 @@ func shares(t *testing.T, s systemstore.Store) {
 			NFS:    []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true}, {Network: "10.0.0.7/32", User: "amy"}}}); err != nil {
 			return err
 		}
-		_, err := tx.CreateShare(systemstore.Share{Name: "docs", Volume: "office", Path: "/", Created: t0})
+		_, err := tx.CreateShare(systemstore.Share{Name: "docs", Volume: "office", Path: "/", Created: t0, SMBNoCaching: true})
 		return err
 	})
 	if err := s.Update(ctx, func(tx systemstore.Tx) error {
@@ -494,6 +494,9 @@ func shares(t *testing.T, s systemstore.Store) {
 		if all[0].NFS == nil || len(all[0].NFS) != 0 {
 			t.Errorf("a share without NFS access = %+v", all[0].NFS)
 		}
+		if !all[0].SMBNoCaching || all[1].SMBNoCaching {
+			t.Errorf("SMB caching off: %v, %v", all[0].SMBNoCaching, all[1].SMBNoCaching)
+		}
 		ng, _ := tx.NFSGrants()
 		if len(ng) != 2 || ng[0] != (systemstore.NFSGrant{ID: all[1].ID, Share: "photos", Volume: "media", Path: "/photos", Network: "10.0.0.7/32", User: "amy"}) || !ng[1].Writable || ng[1].User != "" {
 			t.Errorf("NFSGrants = %+v", ng)
@@ -502,11 +505,11 @@ func shares(t *testing.T, s systemstore.Store) {
 	})
 	update(t, s, func(tx systemstore.Tx) error {
 		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}})
+			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}, SMBNoCaching: true})
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		all, _ := tx.Shares()
-		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" {
+		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" || !p.SMBNoCaching {
 			t.Errorf("after update: %+v", p)
 		}
 		if g, _ := tx.GrantsFor("amy"); len(g) != 0 {

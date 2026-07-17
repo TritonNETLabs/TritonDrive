@@ -278,6 +278,8 @@ export interface Share {
   path: string;
   access: Access[];
   nfs_clients?: NFSAccess[];
+  /** SMB clients cache nothing: files are edited over other protocols too. */
+  smb_no_caching?: boolean;
   created: string;
   webdav: string;
   sftp?: string;
@@ -292,6 +294,7 @@ export interface ShareRequest {
   path: string;
   access: Access[];
   nfs_clients?: NFSAccess[];
+  smb_no_caching?: boolean;
 }
 
 export interface GoogleSettings {

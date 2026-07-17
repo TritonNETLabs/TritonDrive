@@ -307,6 +307,9 @@ func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
 	if err == nil {
 		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
 	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})
+	}
 	return pathErr("mkdir", c, err)
 }
 
@@ -335,6 +338,9 @@ func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error
 				return pathErr("mkdir", c, err)
 			}
 			next, err = v.fs.meta.CreateNew(ctx, v.rec.ID, n.ID, name, nw)
+			if err == nil {
+				v.fs.tell(ctx, Change{Dir: n.ID, Name: name})
+			}
 			if errors.Is(err, fs.ErrExist) { // created concurrently
 				next, err = v.fs.meta.Lookup(ctx, n.ID, name)
 			}
@@ -367,7 +373,13 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 		err = v.mayDeleteName(ctx, n)
 	}
 	if err == nil {
+		err = v.mayRemove(ctx, n, c)
+	}
+	if err == nil {
 		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: []meta.Name{nameOf(n)}, RequireEmpty: true})
+	}
+	if err == nil {
+		v.fs.tell(ctx, unlinked(n))
 	}
 	return pathErr("remove", c, err)
 }
@@ -437,16 +449,19 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	if err == nil && n.Kind == meta.Dir {
 		err = v.mayDeleteTree(ctx, n)
 	}
+	if err == nil {
+		err = v.mayRemove(ctx, n, c)
+	}
 	if err != nil {
 		return pathErr("removeall", c, err)
 	}
-	names := []meta.Name{nameOf(n)}
+	names, gone := []meta.Name{nameOf(n)}, []meta.Inode{n}
 	if c == "/" {
 		kids, err := v.fs.meta.Children(ctx, n.ID)
 		if err != nil {
 			return pathErr("removeall", c, err)
 		}
-		names = names[:0]
+		names, gone = names[:0], kids
 		for _, k := range kids {
 			names = append(names, nameOf(k))
 		}
@@ -454,7 +469,13 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 			return nil
 		}
 	}
-	return pathErr("removeall", c, v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: names}))
+	if err := v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: names}); err != nil {
+		return pathErr("removeall", c, err)
+	}
+	for _, k := range gone {
+		v.fs.tell(ctx, unlinked(k))
+	}
+	return nil
 }
 
 // Rename moves oldPath to newPath atomically. An existing file at newPath is
@@ -510,7 +531,19 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	if err := v.allow(ctx, dir, adding(src.Kind)); err != nil {
 		return pathErr("rename", nc, err)
 	}
-	return pathErr("rename", nc, v.fs.meta.Apply(ctx, ch))
+	if err := v.mayRemove(ctx, src, oc); err != nil {
+		return pathErr("rename", oc, err)
+	}
+	if ch.Unlink != nil {
+		if err := v.mayRemove(ctx, dst, nc); err != nil {
+			return pathErr("rename", nc, err)
+		}
+	}
+	if err := v.fs.meta.Apply(ctx, ch); err != nil {
+		return pathErr("rename", nc, err)
+	}
+	v.fs.tell(ctx, Change{Dir: src.Parent, Name: src.Name, Inode: src.ID}, Change{Dir: dir.ID, Name: name})
+	return nil
 }
 
 // Chmod changes the permission bits of p. A symbolic link keeps its
@@ -530,7 +563,9 @@ func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 	// An entry with an ACL keeps its mode: the ACL decides (ADR-0026), and
 	// cp -p, rsync -a and SFTP clients set modes as a matter of course.
 	if err == nil && n.Kind != meta.Symlink && n.ACLID == 0 {
-		err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime)
+		if err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime); err == nil {
+			v.fs.tell(ctx, Change{Inode: n.ID})
+		}
 	}
 	return pathErr("chmod", c, err)
 }
@@ -550,6 +585,9 @@ func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 	}
 	if err == nil {
 		err = v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime)
+	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Inode: n.ID})
 	}
 	return pathErr("chtimes", c, err)
 }
@@ -606,6 +644,9 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 		}
 		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
 		made = err == nil
+		if made {
+			v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})
+		}
 		if errors.Is(err, fs.ErrExist) && flag&os.O_EXCL == 0 { // created concurrently
 			n, err = v.fs.meta.Lookup(ctx, dir.ID, name)
 		}
@@ -623,6 +664,12 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 	// rights, checked when the file is opened, as POSIX and Windows do.
 	if !made {
 		if err := v.allow(ctx, n, openRights(flag)); err != nil {
+			return nil, pathErr("open", c, err)
+		}
+	}
+	// Truncating on open writes over all of the file.
+	if !made && flag&os.O_TRUNC != 0 && flag&(os.O_WRONLY|os.O_RDWR) != 0 && v.at == nil {
+		if err := v.fs.filelocks.check(n.ID, ActorOf(ctx).Protocol, 0, n.Size-1, true); err != nil {
 			return nil, pathErr("open", c, err)
 		}
 	}

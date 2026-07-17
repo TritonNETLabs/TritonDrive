@@ -34,10 +34,12 @@ CMD ["make", "check"]
 # shares: the Go toolchain plus Samba, for the FUSE and SMB tests. They
 # mount a filesystem and run smbd, so they run as root with /dev/fuse and
 # CAP_SYS_ADMIN (compose.test.yaml, service "shares"). Sources are mounted.
-# attr brings getfattr and setfattr, for the extended attribute tests.
+# attr brings getfattr and setfattr, for the extended attribute tests;
+# python3-impacket an SMB client that takes byte-range locks, for the lock
+# tests (ADR-0028).
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS shares
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient attr \
+ && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient attr python3-impacket \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV GOFLAGS=-buildvcs=false

@@ -22,7 +22,7 @@ func TestRenderConf(t *testing.T) {
 		"homes":    {"alice": true}, // a name Samba reserves
 		"media":    {"alice": true}, // clashes with Media, which sorts first: SMB names ignore case
 		"readonly": {"alice": false},
-	})
+	}, map[string]bool{"docs": true})
 	for _, want := range []string{
 		"smb ports = 4450",
 		"passdb backend = smbpasswd:/run/td/smb/smbpasswd",
@@ -53,6 +53,11 @@ func TestRenderConf(t *testing.T) {
 		"fruit:resource = file",
 		"follow symlinks = yes",
 		"wide links = no",
+		// Locks bind every protocol; leases stay on, but for shares
+		// edited over other protocols too (ADR-0028).
+		"posix locking = yes",
+		"kernel oplocks = no",
+		"\tguest ok = no\n\toplocks = no\n\tlevel2 oplocks = no\n\tvfs objects",
 	} {
 		if !strings.Contains(conf, want) {
 			t.Errorf("smb.conf lacks %q", want)
@@ -63,6 +68,9 @@ func TestRenderConf(t *testing.T) {
 			t.Errorf("smb.conf has %q", absent)
 		}
 	}
+	if n := strings.Count(conf, "oplocks = no\n"); n != 3 { // the global kernel oplocks, and docs' two
+		t.Errorf("oplocks turned off %d times", n)
+	}
 	if len(skipped) != 2 || !strings.HasPrefix(skipped[0], "homes:") || !strings.HasPrefix(skipped[1], "media: SMB names ignore case, and Media") {
 		t.Errorf("skipped = %q", skipped)
 	}
@@ -70,7 +78,7 @@ func TestRenderConf(t *testing.T) {
 	again, _ := renderConf(p, "/run/td/shares", 4450, testUsers, map[string]map[string]bool{
 		"Media": {"bob": false, "alice": true, "carol": true}, "docs": {"bob": true}, "nobody": {"carol": true},
 		"homes": {"alice": true}, "media": {"alice": true}, "readonly": {"alice": false},
-	})
+	}, map[string]bool{"docs": true})
 	if again != conf {
 		t.Error("rendering is not deterministic")
 	}

@@ -82,10 +82,9 @@ func onRead(ctx context.Context, w *response, userHandle Handler) error {
 		fh.Close()
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		if os.IsNotExist(err) {
-			return &NFSStatusError{NFSStatusNoEnt, err}
-		}
-		return &NFSStatusError{NFSStatusIO, err}
+		// TritonDrive: not only a missing file -- another protocol's lock
+		// refuses reads too (ADR-0028).
+		return &NFSStatusError{statusOf(err, NFSStatusIO), err}
 	}
 	resp.Count = uint32(cnt)
 	resp.Data = resp.Data[:resp.Count]

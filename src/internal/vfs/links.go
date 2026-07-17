@@ -62,6 +62,9 @@ func (v *Volume) Symlink(ctx context.Context, target, p string) error {
 		nw.Target = target
 		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
 	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})
+	}
 	return pathErr("symlink", c, err)
 }
 
@@ -260,6 +263,9 @@ func (v *Volume) SetXattr(ctx context.Context, p, name string, value []byte, how
 	if err == nil {
 		err = v.fs.meta.SetXattr(ctx, n.ID, name, value, how)
 	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Inode: n.ID})
+	}
 	return pathErr("setxattr", c, err)
 }
 
@@ -272,6 +278,9 @@ func (v *Volume) RemoveXattr(ctx context.Context, p, name string) error {
 	}
 	if err == nil {
 		err = v.fs.meta.RemoveXattr(ctx, n.ID, name)
+	}
+	if err == nil {
+		v.fs.tell(ctx, Change{Inode: n.ID})
 	}
 	return pathErr("removexattr", c, err)
 }
