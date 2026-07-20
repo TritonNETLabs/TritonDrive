@@ -364,8 +364,18 @@ not a backup, since they live in the same pool under the same key.
   on a mapped share, *Properties → Previous Versions*, to open, copy or
   restore an earlier version. People see the snapshots of the shares they
   may read, read-only. On Linux, `mount -t cifs ... -o snapshot=<time>`
-  mounts one; `smbclient`'s `allinfo` lists them. Over NFS, WebDAV and SFTP
-  use the web app.
+  mounts one; `smbclient`'s `allinfo` lists them.
+- **Earlier versions over any protocol** (ADR-0029). Every share has a
+  hidden folder at its top, `.tritondrive-snapshots`, with one read-only
+  folder per snapshot, named after its time in UTC
+  (`@GMT-2026.11.28-10.00.00`), holding the share as it was then. It
+  isn't listed, so backup and sync tools don't copy every snapshot: type
+  its name after the share's address -- Explorer's address bar, Finder's
+  *Go to Folder* (⇧⌘G), `cd` over NFS or SFTP. The share's *How to
+  connect* dialog shows the address. Copy a file out to get it back;
+  over WebDAV, Explorer and Finder copy it on the server. People see the
+  snapshots of the shares they may read, with the permissions the files
+  had then.
 - **Purging something everywhere.** A file deleted today stays in the
   snapshots that saw it until they are deleted. To remove it for good,
   delete those snapshots.

@@ -29,25 +29,8 @@ import (
 // Snapshot nodes take inode numbers go-fuse assigns (from 2^63 up), so they
 // never meet the live files' numbers, which name the same inode ids.
 
-// gmtFormat names a snapshot: Samba's default shadow:format.
-const gmtFormat = "@GMT-2006.01.02-15.04.05"
-
-// snapshotsByName names a volume's snapshots; of several taken in the same
-// second, the newest has the name.
-func snapshotsByName(ctx context.Context, v *vfs.Volume) (map[string]vfs.Snapshot, error) {
-	list, err := v.Snapshots(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make(map[string]vfs.Snapshot, len(list))
-	for _, s := range list { // newest first
-		name := s.Created.UTC().Format(gmtFormat)
-		if _, ok := out[name]; !ok {
-			out[name] = s
-		}
-	}
-	return out, nil
-}
+// gmtFormat names a snapshot, as every protocol names it (ADR-0029).
+const gmtFormat = adapter.SnapshotFormat
 
 // snapRoot is a share's hidden directory of snapshots.
 type snapRoot struct {
@@ -73,7 +56,7 @@ func (s *snapRoot) snapshots(ctx context.Context, w need) (adapter.Grant, map[st
 	if g.ID != s.shareID {
 		return g, nil, syscall.ESTALE
 	}
-	snaps, serr := snapshotsByName(g.Context(ctx), g.Volume)
+	snaps, serr := adapter.SnapshotsByName(g.Context(ctx), g.Volume)
 	if serr != nil {
 		return g, nil, errno(serr)
 	}

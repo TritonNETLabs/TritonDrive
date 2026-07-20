@@ -524,6 +524,8 @@ describe("Shares", () => {
     const connect = screen.getByRole("dialog", { name: "Connect to films" });
     expect(within(connect).getByText(`${window.location.origin}/dav/films/`)).toBeInTheDocument();
     expect(within(connect).getByText(`sftp://${window.location.hostname}:2222/films`)).toBeInTheDocument();
+    // Earlier versions, over every protocol (ADR-0029).
+    expect(within(connect).getByText(`${window.location.origin}/dav/films/.tritondrive-snapshots/`)).toBeInTheDocument();
   });
 
   it("edits and deletes a share", async () => {

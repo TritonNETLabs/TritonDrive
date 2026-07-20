@@ -6,6 +6,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"strings"
@@ -71,6 +72,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "share is read-only", http.StatusForbidden)
 		return
 	}
+	// Snapshots are read-only (ADR-0029): nothing is written there, though
+	// a file may be copied out of one.
+	if writeMethods[r.Method] && (r.Method != "COPY" && adapter.InSnapshots(strings.TrimPrefix(rest, "/"+share)) ||
+		(r.Method == "COPY" || r.Method == "MOVE") && adapter.InSnapshots(destination(r, h.Prefix+"/"+share))) {
+		if h.Observe != nil {
+			h.Observe.ShareRequest(share, "webdav", strings.ToLower(r.Method), adapter.OutcomeDenied)
+		}
+		http.Error(w, "snapshots are read-only", http.StatusForbidden)
+		return
+	}
 	if h.Observe != nil {
 		cw := &counting{ResponseWriter: w, code: http.StatusOK}
 		in := &countingBody{ReadCloser: r.Body}
@@ -113,6 +124,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	dav.ServeHTTP(w, r)
 	locks.settle(r, prefix)
+}
+
+// destination is a COPY or MOVE's Destination as a path in the share at
+// prefix; "" if it names none.
+func destination(r *http.Request, prefix string) string {
+	u, err := url.Parse(r.Header.Get("Destination"))
+	if err != nil || !strings.HasPrefix(u.Path, prefix+"/") {
+		return ""
+	}
+	return strings.TrimPrefix(u.Path, prefix)
 }
 
 // counting records a response's status and counts its body.
@@ -169,7 +190,48 @@ func outcomeOfStatus(code int) string {
 // lists and is described as what it leads to, and one that leads nowhere
 // -- out of the share, or to nothing -- is left out of listings. Deleting
 // or moving a link acts on the link.
-type FileSystem struct{ Grant adapter.Grant }
+//
+// The share's hidden snapshots folder (ADR-0029) is served from each
+// snapshot's read-only view of the volume: names below it are routed there
+// (route), and changes there refused.
+type FileSystem struct {
+	Grant adapter.Grant
+	// routed marks a snapshot's view, whose names are not routed again.
+	routed bool
+}
+
+// route sends a name below the share's snapshots folder to the file system
+// of its snapshot's read-only view, with the name inside it.
+func (s FileSystem) route(ctx context.Context, name string) (FileSystem, string, adapter.Routed, error) {
+	if s.routed {
+		return s, name, adapter.Routed{Place: adapter.Live, Grant: s.Grant, Path: name}, nil
+	}
+	r, err := s.Grant.Route(ctx, name)
+	if err != nil {
+		return s, name, r, err
+	}
+	if r.Place == adapter.InSnapshot {
+		return FileSystem{Grant: r.Grant, routed: true}, r.Path, r, nil
+	}
+	return s, name, r, nil
+}
+
+func readOnly(op, name string) error {
+	return &fs.PathError{Op: op, Path: name, Err: vfs.ErrReadOnly}
+}
+
+// snapshots lists the snapshots folder.
+func (s FileSystem) snapshots(ctx context.Context, name string) (*dir, error) {
+	folders, err := s.Grant.SnapshotFolders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	d := &dir{ctx: context.WithoutCancel(ctx), fs: s, name: name, info: adapter.SnapshotsEntry(folders).FileInfo(), loaded: true}
+	for _, f := range folders {
+		d.entries = append(d.entries, f.Entry.FileInfo())
+	}
+	return d, nil
+}
 
 // at returns where name is in the share's volume, following links inside
 // the share; the last element's only if follow.
@@ -196,6 +258,13 @@ func (s FileSystem) root(op, name string) error {
 
 // Mkdir implements webdav.FileSystem.
 func (s FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
+	s, name, r, err := s.route(ctx, name)
+	if err != nil {
+		return err
+	}
+	if r.Place == adapter.Snapshots {
+		return readOnly("mkdir", name)
+	}
 	if err := s.writable("mkdir", name); err != nil {
 		return err
 	}
@@ -208,6 +277,16 @@ func (s FileSystem) Mkdir(ctx context.Context, name string, perm os.FileMode) er
 
 // OpenFile implements webdav.FileSystem.
 func (s FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (xwebdav.File, error) {
+	s, name, r, err := s.route(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if r.Place == adapter.Snapshots {
+		if flag&writeFlags != 0 {
+			return nil, readOnly("open", name)
+		}
+		return s.snapshots(ctx, name)
+	}
 	if flag&writeFlags != 0 {
 		if err := s.writable("open", name); err != nil {
 			return nil, err
@@ -223,6 +302,9 @@ func (s FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os
 			return nil, &fs.PathError{Op: "open", Path: name, Err: vfs.ErrIsDir}
 		}
 		e.Name = path.Base(path.Clean("/" + name))
+		if r.Place == adapter.InSnapshot && r.Path == "/" {
+			e = adapter.ReadOnly(e, r.Name)
+		}
 		return &dir{ctx: context.WithoutCancel(ctx), fs: s, name: path.Clean("/" + name), path: p, info: e.FileInfo()}, nil
 	}
 	f, err := s.Grant.Volume.OpenFile(ctx, p, flag, perm)
@@ -234,6 +316,13 @@ func (s FileSystem) OpenFile(ctx context.Context, name string, flag int, perm os
 
 // RemoveAll implements webdav.FileSystem.
 func (s FileSystem) RemoveAll(ctx context.Context, name string) error {
+	s, name, r, err := s.route(ctx, name)
+	if err != nil {
+		return err
+	}
+	if r.Place == adapter.Snapshots {
+		return readOnly("remove", name)
+	}
 	if err := s.writable("remove", name); err != nil {
 		return err
 	}
@@ -249,6 +338,9 @@ func (s FileSystem) RemoveAll(ctx context.Context, name string) error {
 
 // Rename implements webdav.FileSystem.
 func (s FileSystem) Rename(ctx context.Context, oldName, newName string) error {
+	if !s.routed && (adapter.InSnapshots(oldName) || adapter.InSnapshots(newName)) {
+		return readOnly("rename", oldName)
+	}
 	if err := s.writable("rename", oldName); err != nil {
 		return err
 	}
@@ -272,6 +364,17 @@ func (s FileSystem) Rename(ctx context.Context, oldName, newName string) error {
 // Stat implements webdav.FileSystem: a link is described as what it leads
 // to, under its own name.
 func (s FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) {
+	s, name, r, err := s.route(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if r.Place == adapter.Snapshots {
+		folders, err := s.Grant.SnapshotFolders(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return adapter.SnapshotsEntry(folders).FileInfo(), nil
+	}
 	p, err := s.at(ctx, name, true)
 	if err != nil {
 		return nil, err
@@ -280,7 +383,10 @@ func (s FileSystem) Stat(ctx context.Context, name string) (os.FileInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	if !s.Grant.IsRoot(name) {
+	switch {
+	case r.Place == adapter.InSnapshot && r.Path == "/":
+		e = adapter.ReadOnly(e, r.Name)
+	case !s.Grant.IsRoot(name):
 		e.Name = path.Base(path.Clean("/" + name))
 	}
 	return e.FileInfo(), nil

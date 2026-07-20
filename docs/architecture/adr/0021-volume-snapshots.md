@@ -1,8 +1,9 @@
 # ADR-0021: Volume snapshots
 
 **Status:** Accepted — 2026-11-27. Amended by ADR-0025: names have a
-history of their own, beside the inode records'; and by ADR-0026: records
-keep owners and ACLs, and only the server restores.
+history of their own, beside the inode records'; by ADR-0026: records
+keep owners and ACLs, and only the server restores; and by ADR-0029: the
+hidden snapshots folder shows over NFS, WebDAV and SFTP too.
 
 ## Context
 

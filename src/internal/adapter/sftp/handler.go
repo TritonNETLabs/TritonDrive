@@ -88,10 +88,16 @@ func (h *handler) handlers() sftp.Handlers {
 
 // target is a resolved request path: the virtual top directory that lists
 // the shares, or a path inside one share.
+//
+// Below a share's hidden snapshots folder (ADR-0029), g is the snapshot's
+// read-only view and inner the path below the snapshot's folder; place
+// says which, and name is the snapshot's.
 type target struct {
 	top   bool
 	g     adapter.Grant
 	inner string
+	place adapter.Place
+	name  string
 }
 
 func (t target) shareRoot() bool  { return !t.top && t.g.IsRoot(t.inner) }
@@ -118,15 +124,22 @@ func (h *handler) resolve(p string) (target, error) {
 	if !ok {
 		return target{}, &fs.PathError{Op: "open", Path: c, Err: fs.ErrNotExist}
 	}
-	return target{g: g, inner: "/" + rest}, nil
+	r, err := g.Route(h.ctx, rest)
+	if err != nil {
+		return target{}, err
+	}
+	return target{g: r.Grant, inner: r.Path, place: r.Place, name: r.Name}, nil
 }
 
 // resolveNew resolves a path where something is to be created. Directly
-// below the top directory only shares exist, so creating anything else
-// there is refused rather than reported missing.
+// below the top directory only shares exist, and in a share's snapshots
+// folder only snapshots (ADR-0029), so creating anything else there is
+// refused rather than reported missing.
 func (h *handler) resolveNew(p string) (target, error) {
 	t, err := h.resolve(p)
-	if errors.Is(err, fs.ErrNotExist) && !strings.Contains(path.Clean("/" + p)[1:], "/") {
+	c := path.Clean("/" + p)[1:]
+	_, inShare, _ := strings.Cut(c, "/")
+	if errors.Is(err, fs.ErrNotExist) && (!strings.Contains(c, "/") || adapter.InSnapshots(inShare)) {
 		return target{}, sftp.ErrSSHFxPermissionDenied
 	}
 	return t, err
@@ -146,7 +159,7 @@ func status(err error) error {
 // changeable fails unless t is inside a writable share. With entry set, the
 // share's root folder itself is protected too.
 func changeable(t target, entry bool) error {
-	if t.top || !t.g.Writable || (entry && t.shareRoot()) {
+	if t.top || t.place != adapter.Live || !t.g.Writable || (entry && t.shareRoot()) {
 		return sftp.ErrSSHFxPermissionDenied
 	}
 	return nil
@@ -175,8 +188,8 @@ func (h *handler) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, status(err)
 	}
-	if t.top {
-		return nil, &fs.PathError{Op: "open", Path: "/", Err: vfs.ErrIsDir}
+	if t.top || t.place == adapter.Snapshots {
+		return nil, &fs.PathError{Op: "open", Path: r.Filepath, Err: vfs.ErrIsDir}
 	}
 	var f *vfs.File
 	p, err := h.at(t, true)
@@ -281,7 +294,7 @@ func (h *handler) filecmd(r *sftp.Request, seen *target) error {
 		return status(err)
 	}
 	*seen = t
-	if t.top {
+	if t.top || t.place == adapter.Snapshots {
 		return sftp.ErrSSHFxPermissionDenied
 	}
 	vol := t.vol()
@@ -471,6 +484,9 @@ func (h *handler) filelist(r *sftp.Request, seen *target, follow bool) (sftp.Lis
 		}
 		return nil, sftp.ErrSSHFxOpUnsupported
 	}
+	if t.place == adapter.Snapshots {
+		return h.snapshots(t, r.Method)
+	}
 	p, err := h.at(t, follow)
 	if err != nil {
 		return nil, status(err)
@@ -491,10 +507,32 @@ func (h *handler) filelist(r *sftp.Request, seen *target, follow bool) (sftp.Lis
 		if err != nil {
 			return nil, status(err)
 		}
-		if t.shareRoot() {
+		switch {
+		case t.place == adapter.InSnapshot && t.shareRoot():
+			e = adapter.ReadOnly(e, t.name)
+		case t.shareRoot():
 			e = shareEntry(t.g, e)
 		}
 		return listerat{e.FileInfo()}, nil
+	}
+	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+// snapshots lists, or describes, a share's snapshots folder (ADR-0029).
+func (h *handler) snapshots(t target, method string) (sftp.ListerAt, error) {
+	folders, err := t.g.SnapshotFolders(h.ctx)
+	if err != nil {
+		return nil, status(err)
+	}
+	switch method {
+	case "List":
+		out := make(listerat, len(folders))
+		for i, f := range folders {
+			out[i] = f.Entry.FileInfo()
+		}
+		return out, nil
+	case "Stat", "Lstat":
+		return listerat{adapter.SnapshotsEntry(folders).FileInfo()}, nil
 	}
 	return nil, sftp.ErrSSHFxOpUnsupported
 }
@@ -505,7 +543,7 @@ func (h *handler) Readlink(p string) (string, error) {
 	if err != nil {
 		return "", status(err)
 	}
-	if t.top {
+	if t.top || t.place == adapter.Snapshots {
 		return "", &fs.PathError{Op: "readlink", Path: p, Err: fs.ErrInvalid}
 	}
 	q, err := h.at(t, false)

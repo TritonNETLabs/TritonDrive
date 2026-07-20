@@ -129,10 +129,18 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `SMBNoCaching` turns them off (systemstore schema 5). Samba's run and
   lock directories are 0755, or smbd processes of different users drop
   each other's opens and locks as stale.
+- **Snapshots over every protocol** (ADR-0029): each share's hidden
+  `.tritondrive-snapshots` folder over NFS, WebDAV and SFTP as over SMB.
+  `adapter.Grant.Route` sends a share path to the share, the folder or a
+  snapshot's read-only view (a grant with the view as its volume);
+  WebDAV's file system and SFTP's resolve route every path. NFS gives each
+  snapshot, and the folder, a read-only file system of its own, with
+  28-byte handles carrying the snapshot, open files keyed by it, and
+  file ids of their own.
 - Not done yet, in rough priority order:
   - NFS clients' own locks (NLM and a port mapper),
-    attributes over NFS (NFSv4.2), snapshots over NFS, WebDAV and SFTP;
-    repacking small blocks stored before packing.
+    attributes over NFS (NFSv4.2); repacking small blocks stored before
+    packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs

@@ -3,10 +3,12 @@ package nfs
 import (
 	"context"
 	"errors"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	billy "github.com/go-git/go-billy/v5"
@@ -20,11 +22,77 @@ import (
 // shareFS is one share as the NFS code sees it during one request: paths
 // are relative to the share's folder, and the request's context and
 // credential ride along.
+//
+// A snapshot's copy of the share (ADR-0029) is a shareFS of its own: snap
+// is the snapshot, and g read-only, with the snapshot's view as its volume.
+// The snapshots folder, which holds one folder per snapshot, is another:
+// folder is set. The live share shows the folder at its top, by name only.
 type shareFS struct {
-	h    *handler
-	ctx  context.Context
-	g    adapter.Grant
-	cred nfsv3.UnixCred
+	h      *handler
+	ctx    context.Context
+	g      adapter.Grant
+	cred   nfsv3.UnixCred
+	snap   int64
+	folder bool
+}
+
+func (s *shareFS) key(id int64) fileKey { return fileKey{s.g.ID, s.snap, id} }
+
+// virtual reports whether name is the snapshots folder, in the live share.
+func (s *shareFS) virtual(name string) bool {
+	return s.snap == 0 && !s.folder && strings.Trim(path.Clean("/"+name), "/") == adapter.SnapshotDir
+}
+
+// fileid numbers an entry for clients: a live one by its inode id; one in
+// a snapshot by the snapshot and the inode together, above every live id,
+// so a snapshot's copy is never taken for a hard link of the live file.
+// The snapshots folder is snapshot -1.
+func fileid(snap, id int64) uint64 {
+	if snap == 0 {
+		return uint64(id)
+	}
+	h := fnv.New64a()
+	var b [16]byte
+	for i := range 8 {
+		b[i], b[8+i] = byte(snap>>(8*i)), byte(id>>(8*i))
+	}
+	h.Write(b[:])
+	return 1<<62 | h.Sum64()>>2
+}
+
+// snapshotFolder is the folder of the snapshot named name, in the
+// snapshots folder.
+func (s *shareFS) snapshotFolder(name string) (adapter.SnapshotFolder, bool) {
+	view, sn, err := s.g.SnapshotView(s.ctx, name)
+	if err != nil {
+		return adapter.SnapshotFolder{}, false
+	}
+	e, err := view.Stat(s.ctx, s.g.Root)
+	if err != nil {
+		return adapter.SnapshotFolder{}, false
+	}
+	return adapter.SnapshotFolder{Snapshot: sn, View: view, Entry: adapter.ReadOnly(e, name)}, true
+}
+
+// statSnapshots describes the snapshots folder, and in it each snapshot's
+// folder; ok reports name is one of them.
+func (s *shareFS) statSnapshots(name string) (fi os.FileInfo, ok bool, err error) {
+	rel := strings.Trim(path.Clean("/"+name), "/")
+	switch {
+	case s.folder && rel == "", s.virtual(rel):
+		folders, err := s.g.SnapshotFolders(s.ctx)
+		if err != nil {
+			return nil, true, fsErr(err)
+		}
+		return s.infoID(adapter.SnapshotsEntry(folders), adapter.SnapshotDir, fileid(-1, 0)), true, nil
+	case s.folder:
+		f, found := s.snapshotFolder(rel)
+		if !found {
+			return nil, true, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
+		}
+		return s.infoID(f.Entry, f.Entry.Name, fileid(f.Snapshot.ID, f.Entry.ID)), true, nil
+	}
+	return nil, false, nil
 }
 
 var (
@@ -42,7 +110,7 @@ func (s *shareFS) stat(rel string) (vfs.Entry, error) {
 	if err != nil || e.IsDir {
 		return e, err
 	}
-	if of := s.h.lookup(fileKey{s.g.ID, e.ID}); of != nil {
+	if of := s.h.lookup(s.key(e.ID)); of != nil {
 		if of.dirty {
 			if fi, err := of.f.Stat(); err == nil {
 				e.Size, e.ModTime = fi.Size(), fi.ModTime()
@@ -58,6 +126,13 @@ func (s *shareFS) stat(rel string) (vfs.Entry, error) {
 // everything did before owners, so tools that check they own a folder
 // (git, ssh) keep working on it.
 func (s *shareFS) info(e vfs.Entry, name string) os.FileInfo {
+	if s.snap != 0 {
+		e.Mode &^= 0o222 // a snapshot's: read-only (ADR-0029)
+	}
+	return s.infoID(e, name, fileid(s.snap, e.ID))
+}
+
+func (s *shareFS) infoID(e vfs.Entry, name string, id uint64) os.FileInfo {
 	uid, gid := s.cred.UID, s.cred.GID
 	if e.Owner > 0 {
 		uid = uint32(e.Owner)
@@ -65,14 +140,24 @@ func (s *shareFS) info(e vfs.Entry, name string) os.FileInfo {
 	if e.Group > 0 {
 		gid = uint32(e.Group)
 	}
-	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: uint32(max(e.Links, 1)), UID: uid, GID: gid, Fileid: uint64(e.ID)}}
+	return fileInfo{e: e, name: name, sys: &nfsv3.FileInfo{Nlink: uint32(max(e.Links, 1)), UID: uid, GID: gid, Fileid: id}}
 }
 
 func (s *shareFS) writable() error {
-	if !s.g.Writable {
+	if !s.g.Writable || s.folder {
 		return fs.ErrPermission
 	}
 	return nil
+}
+
+// writableAt is writable, and refuses the snapshots folder's name too.
+func (s *shareFS) writableAt(names ...string) error {
+	for _, n := range names {
+		if s.virtual(n) {
+			return fs.ErrPermission
+		}
+	}
+	return s.writable()
 }
 
 // release closes an open handle of the file at rel, if there is one, before
@@ -82,13 +167,14 @@ func (s *shareFS) release(rel string, abort bool) error {
 	if err != nil || e.IsDir {
 		return nil
 	}
-	return s.h.release(s.ctx, fileKey{s.g.ID, e.ID}, abort)
+	return s.h.release(s.ctx, s.key(e.ID), abort)
 }
 
-// SameFS implements nfsv3.SameFS: renames stay inside a share.
+// SameFS implements nfsv3.SameFS: renames stay inside a share, and out of
+// its snapshots.
 func (s *shareFS) SameFS(other billy.Filesystem) bool {
 	o, ok := other.(*shareFS)
-	return ok && o.g.ID == s.g.ID
+	return ok && o.g.ID == s.g.ID && o.snap == s.snap && o.folder == s.folder
 }
 
 // SupportsLinks tells FSINFO there are symbolic links (ADR-0024) and hard
@@ -97,7 +183,7 @@ func (s *shareFS) SupportsLinks() (hard, symbolic bool) { return true, true }
 
 // Link implements nfsv3.Linker: another name for a file, in the same share.
 func (s *shareFS) Link(oldname, newname string) error {
-	if err := s.writable(); err != nil {
+	if err := s.writableAt(newname); err != nil {
 		return err
 	}
 	return fsErr(s.g.Volume.Link(s.ctx, s.g.Path(oldname), s.g.Path(newname)))
@@ -105,7 +191,7 @@ func (s *shareFS) Link(oldname, newname string) error {
 
 // Capabilities implements billy.Capable.
 func (s *shareFS) Capabilities() billy.Capability {
-	if s.g.Writable {
+	if s.g.Writable && !s.folder {
 		return billy.ReadCapability | billy.WriteCapability | billy.ReadAndWriteCapability | billy.SeekCapability | billy.TruncateCapability
 	}
 	return billy.ReadCapability | billy.SeekCapability
@@ -121,6 +207,12 @@ func (s *shareFS) Open(name string) (billy.File, error) { return s.OpenFile(name
 
 // OpenFile implements billy.Basic.
 func (s *shareFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File, error) {
+	if s.folder || s.virtual(name) {
+		if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
+			return nil, fs.ErrPermission
+		}
+		return nil, &fs.PathError{Op: "open", Path: name, Err: vfs.ErrIsDir}
+	}
 	if flag&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
 		if err := s.writable(); err != nil {
 			return nil, err
@@ -138,6 +230,9 @@ func (s *shareFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File,
 
 // Stat implements billy.Basic.
 func (s *shareFS) Stat(name string) (os.FileInfo, error) {
+	if fi, ok, err := s.statSnapshots(name); ok {
+		return fi, err
+	}
 	e, err := s.stat(name)
 	if err != nil {
 		return nil, fsErr(err)
@@ -152,7 +247,7 @@ func (s *shareFS) Lstat(name string) (os.FileInfo, error) { return s.Stat(name) 
 // Rename implements billy.Basic. A file it replaces loses its writes not
 // yet committed.
 func (s *shareFS) Rename(from, to string) error {
-	if err := s.writable(); err != nil {
+	if err := s.writableAt(from, to); err != nil {
 		return err
 	}
 	if err := s.release(to, true); err != nil {
@@ -163,7 +258,7 @@ func (s *shareFS) Rename(from, to string) error {
 
 // Remove implements billy.Basic.
 func (s *shareFS) Remove(name string) error {
-	if err := s.writable(); err != nil {
+	if err := s.writableAt(name); err != nil {
 		return err
 	}
 	if err := s.release(name, true); err != nil {
@@ -180,6 +275,20 @@ func (s *shareFS) TempFile(string, string) (billy.File, error) { return nil, err
 
 // ReadDir implements billy.Dir.
 func (s *shareFS) ReadDir(name string) ([]os.FileInfo, error) {
+	if s.folder || s.virtual(name) {
+		if s.folder && strings.Trim(path.Clean("/"+name), "/") != "" {
+			return nil, fsErr(&fs.PathError{Op: "readdir", Path: name, Err: vfs.ErrNotDir})
+		}
+		folders, err := s.g.SnapshotFolders(s.ctx)
+		if err != nil {
+			return nil, fsErr(err)
+		}
+		out := make([]os.FileInfo, len(folders))
+		for i, f := range folders {
+			out[i] = s.infoID(f.Entry, f.Entry.Name, fileid(f.Snapshot.ID, f.Entry.ID))
+		}
+		return out, nil
+	}
 	list, err := s.g.Volume.List(s.ctx, s.g.Path(name))
 	if err != nil {
 		return nil, fsErr(err)
@@ -193,7 +302,7 @@ func (s *shareFS) ReadDir(name string) ([]os.FileInfo, error) {
 
 // MkdirAll implements billy.Dir.
 func (s *shareFS) MkdirAll(name string, perm os.FileMode) error {
-	if err := s.writable(); err != nil {
+	if err := s.writableAt(name); err != nil {
 		return err
 	}
 	return fsErr(s.g.Volume.MkdirAll(s.ctx, s.g.Path(name), perm))
@@ -202,7 +311,7 @@ func (s *shareFS) MkdirAll(name string, perm os.FileMode) error {
 // Symlink implements billy.Symlink: the target is stored as the client
 // sent it, for clients to follow (ADR-0024).
 func (s *shareFS) Symlink(target, link string) error {
-	if err := s.writable(); err != nil {
+	if err := s.writableAt(link); err != nil {
 		return err
 	}
 	return fsErr(s.g.Volume.Symlink(s.ctx, target, s.g.Path(link)))
@@ -210,6 +319,9 @@ func (s *shareFS) Symlink(target, link string) error {
 
 // Readlink implements billy.Symlink.
 func (s *shareFS) Readlink(link string) (string, error) {
+	if s.folder || s.virtual(link) {
+		return "", fsErr(&fs.PathError{Op: "readlink", Path: link, Err: fs.ErrInvalid})
+	}
 	t, err := s.g.Volume.Readlink(s.ctx, s.g.Path(link))
 	return t, fsErr(err)
 }
@@ -263,6 +375,9 @@ func (s *shareFS) Chown(name string, uid, gid int) error { return s.Lchown(name,
 // entry, as ACCESS asks, from its ACL (ADR-0026). Looking names up is never
 // refused, as passing through folders is not.
 func (s *shareFS) Access(name string, mask uint32) uint32 {
+	if s.folder || s.virtual(name) {
+		return mask & (nfsv3.AccessRead | nfsv3.AccessLookup | nfsv3.AccessExecute)
+	}
 	p := s.g.Path(name)
 	e, err := s.g.Volume.Stat(s.ctx, p)
 	if err != nil {

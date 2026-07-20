@@ -175,6 +175,9 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
   );
 }
 
+/** SNAPSHOT_DIR is the hidden folder at the top of every share that holds its snapshots (ADR-0029). */
+export const SNAPSHOT_DIR = ".tritondrive-snapshots";
+
 export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: number; onClose: () => void }) {
   const dav = absolute(share.webdav);
   const host = window.location.hostname;
@@ -242,6 +245,13 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
             </p>
           </div>
         )}
+        <div>
+          <div className="copy-label">Earlier versions</div>
+          <CopyField value={`${dav.replace(/\/?$/, "/")}${SNAPSHOT_DIR}/`} label="Snapshots address" />
+          <p className="muted small" style={{ marginTop: 8 }}>
+            Snapshots of the share are in the hidden folder <code>{SNAPSHOT_DIR}</code> at its top, over every protocol: one read-only folder per snapshot, named after its time (UTC). It isn't listed, so type its name after the share's address{share.smb ? ", or use Previous Versions in Windows" : ""}. Copy a file out of it to get the file back.
+          </p>
+        </div>
       </div>
     </Modal>
   );

@@ -26,6 +26,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	dir *adaptertest.Directory
+	fs  *vfs.FS
 	vol *vfs.Volume
 	log []string
 	obs *adaptertest.Recorder
@@ -46,7 +47,7 @@ func newEnv(t *testing.T) *env {
 	d.Grant("alice", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs", Writable: true})
 	d.Grant("alice", adapter.Grant{Share: "pub", Volume: vol, Root: "/public", Writable: true})
 	d.Grant("bob", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs"})
-	e := &env{t: t, dir: d, vol: vol, obs: &adaptertest.Recorder{}}
+	e := &env{t: t, dir: d, fs: f, vol: vol, obs: &adaptertest.Recorder{}}
 	h := &Handler{Dir: d, Prefix: "/dav", Observe: e.obs, Log: func(r *http.Request, err error) { e.log = append(e.log, err.Error()) }}
 	mux := http.NewServeMux()
 	mux.Handle("/dav/", h)

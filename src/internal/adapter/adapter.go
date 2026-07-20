@@ -86,10 +86,11 @@ type HostDirectory interface {
 	HostGrants(ctx context.Context, addr netip.Addr) ([]Grant, error)
 }
 
-// SnapshotDir is the hidden directory at the top of each share, over SMB,
-// that holds the snapshots of the share's volume (ADR-0021): one read-only
-// directory per snapshot, named @GMT-YYYY.MM.DD-HH.MM.SS in UTC, which
-// Samba's shadow_copy2 shows as Windows' Previous Versions.
+// SnapshotDir is the hidden directory at the top of each share, over every
+// protocol, that holds the snapshots of the share's volume (ADR-0021,
+// ADR-0029): one read-only directory per snapshot, named
+// @GMT-YYYY.MM.DD-HH.MM.SS in UTC, which Samba's shadow_copy2 shows as
+// Windows' Previous Versions (snapshots.go).
 const SnapshotDir = ".tritondrive-snapshots"
 
 // SMBUser is a user with an SMB password, as Samba needs them.

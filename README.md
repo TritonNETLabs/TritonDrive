@@ -140,7 +140,9 @@ Before you rely on it:
   `/metrics`.
 - **Snapshots:** every volume keeps hourly, daily and weekly snapshots from
   the start; restore a file, a folder or the whole volume from the file
-  browser, or from *Previous Versions* on Windows. Consider *locking* them
+  browser, or from *Previous Versions* on Windows. Over any protocol,
+  each share's hidden `.tritondrive-snapshots` folder holds them, to copy
+  files back from. Consider *locking* them
   for a few days, so even a stolen administrator sign-in can't delete them
   ([operations guide](docs/operations/README.md#volume-snapshots)).
 
@@ -151,7 +153,7 @@ hardware are covered in the [operations guide](docs/operations/README.md).
 
 TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
-and Previous Versions on Windows), small files packed together so a folder
+and earlier versions over every protocol, Previous Versions on Windows), small files packed together so a folder
 of them uploads and downloads in a few large objects, large files fetched
 ahead while they are read, SMB, NFS, WebDAV and SFTP shares, symbolic
 and hard links and file attributes (Windows' hidden flags and streams, Mac

@@ -149,7 +149,8 @@ Bottom up, and resist adding adapters early:
    (ADR-0021); small blocks packed ✅ (ADR-0022); fetching ahead ✅
    (ADR-0023); symbolic links and extended attributes ✅ (ADR-0024); hard
    links ✅ (ADR-0025); owners and ACLs ✅ (ADR-0026); locks and changes
-   across protocols ✅ (ADR-0028). Next: cloud KMS.
+   across protocols ✅ (ADR-0028); snapshots over every protocol ✅
+   (ADR-0029). Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

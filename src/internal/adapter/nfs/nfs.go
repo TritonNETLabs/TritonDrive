@@ -142,6 +142,39 @@ func (s *Server) reap() {
 
 const handleVersion = 1
 
+// snapshotHandle is the version of handles below a share's snapshots
+// folder (ADR-0029): the share's id, the snapshot's -- 0 for the folder
+// itself -- and the inode's in the snapshot: 28 bytes.
+const snapshotHandle = 2
+
+func encodeSnapshotHandle(share, snap, inode int64) []byte {
+	b := make([]byte, 28)
+	binary.BigEndian.PutUint32(b, snapshotHandle)
+	binary.BigEndian.PutUint64(b[4:], uint64(share))
+	binary.BigEndian.PutUint64(b[12:], uint64(snap))
+	binary.BigEndian.PutUint64(b[20:], uint64(inode))
+	return b
+}
+
+// handle is a decoded handle: a live entry (snap 0), the snapshots folder
+// (folder), or an entry of a snapshot.
+type handle struct {
+	share, snap, inode int64
+	folder             bool
+}
+
+func decodeAnyHandle(b []byte) (handle, bool) {
+	if share, inode, ok := decodeHandle(b); ok {
+		return handle{share: share, inode: inode}, true
+	}
+	if len(b) != 28 || binary.BigEndian.Uint32(b) != snapshotHandle {
+		return handle{}, false
+	}
+	h := handle{share: int64(binary.BigEndian.Uint64(b[4:])), snap: int64(binary.BigEndian.Uint64(b[12:])), inode: int64(binary.BigEndian.Uint64(b[20:]))}
+	h.folder = h.snap == 0
+	return h, h.share != 0
+}
+
 // A handle is a version, the share's id and the inode's id: 20 bytes. Its
 // length must be a multiple of four, because the NFS code reads opaque
 // fields without skipping XDR padding.
@@ -216,21 +249,32 @@ func (h *handler) Mount(ctx context.Context, c net.Conn, req nfsv3.MountRequest)
 // FromHandle implements nfsv3.Handler. It checks the client may still use
 // the share and the inode is still inside it, on every request.
 func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, []string, error) {
-	share, inode, ok := decodeHandle(fh)
+	hd, ok := decodeAnyHandle(fh)
 	if !ok {
 		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusBadHandle}
 	}
-	g, err := h.grant(ctx, "", share)
+	g, err := h.grant(ctx, "", hd.share)
 	if errors.Is(err, adapter.ErrDenied) {
 		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusAccess, WrappedErr: err}
 	}
 	if err != nil {
 		return nil, nil, &nfsv3.NFSStatusError{NFSStatus: nfsv3.NFSStatusServerFault, WrappedErr: err}
 	}
+	fsys, vol := h.fs(ctx, g), g.Volume
+	switch {
+	case hd.folder:
+		return h.folderFS(ctx, g), nil, nil
+	case hd.snap != 0:
+		view, err := g.Volume.Snapshot(g.Context(ctx), hd.snap)
+		if err != nil {
+			return nil, nil, fmt.Errorf("nfs: snapshot %d of share %s: %w", hd.snap, g.Share, err) // stale: deleted
+		}
+		fsys, vol = h.snapFS(ctx, g, view, hd.snap), view
+	}
 	// Any of the inode's names inside the share will do (ADR-0025).
-	p, err := g.Volume.PathIn(ctx, inode, g.Root)
+	p, err := vol.PathIn(ctx, hd.inode, g.Root)
 	if err != nil {
-		return nil, nil, fmt.Errorf("nfs: inode %d is not in share %s: %w", inode, g.Share, err) // stale
+		return nil, nil, fmt.Errorf("nfs: inode %d is not in share %s: %w", hd.inode, g.Share, err) // stale
 	}
 	root := path.Clean("/" + g.Root)
 	var rel string
@@ -245,15 +289,29 @@ func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, 
 	if rel != "" {
 		elems = strings.Split(rel, "/")
 	}
-	return h.fs(ctx, g), elems, nil
+	return fsys, elems, nil
 }
 
 // ToHandle implements nfsv3.Handler.
 func (h *handler) ToHandle(f billy.Filesystem, p []string) []byte {
 	sf := f.(*shareFS)
-	e, err := sf.stat(path.Join(p...))
+	rel := path.Join(p...)
+	switch {
+	case sf.folder && rel == "", sf.virtual(rel):
+		return encodeSnapshotHandle(sf.g.ID, 0, 0)
+	case sf.folder:
+		folder, ok := sf.snapshotFolder(rel)
+		if !ok {
+			return encodeHandle(sf.g.ID, 0)
+		}
+		return encodeSnapshotHandle(sf.g.ID, folder.Snapshot.ID, folder.Entry.ID)
+	}
+	e, err := sf.stat(rel)
 	if err != nil {
 		return encodeHandle(sf.g.ID, 0) // names nothing: stale when used
+	}
+	if sf.snap != 0 {
+		return encodeSnapshotHandle(sf.g.ID, sf.snap, e.ID)
 	}
 	return encodeHandle(sf.g.ID, e.ID)
 }
@@ -300,9 +358,27 @@ func (h *handler) fs(ctx context.Context, g adapter.Grant) *shareFS {
 	return &shareFS{h: h, ctx: g.Context(ctx), g: g, cred: cred}
 }
 
+// snapFS is the share as a snapshot saw it: read-only (ADR-0029).
+func (h *handler) snapFS(ctx context.Context, g adapter.Grant, view *vfs.Volume, snap int64) *shareFS {
+	g.Volume, g.Writable = view, false
+	sf := h.fs(ctx, g)
+	sf.snap = snap
+	return sf
+}
+
+// folderFS is the share's snapshots folder, which holds one folder per
+// snapshot.
+func (h *handler) folderFS(ctx context.Context, g adapter.Grant) *shareFS {
+	sf := h.fs(ctx, g)
+	sf.folder = true
+	return sf
+}
+
 // ---- Open files ----------------------------------------------------------------------
 
-type fileKey struct{ share, inode int64 }
+// fileKey names an open file: a snapshot's copy is another file than the
+// live one, though their inode ids are the same.
+type fileKey struct{ share, snap, inode int64 }
 
 // openFile is a file kept open between requests.
 type openFile struct {
@@ -334,7 +410,7 @@ type failure struct {
 // open returns the open file for e, opening it -- or reopening it, if it
 // changed elsewhere or is needed for writing -- with its lock held.
 func (h *handler) open(sf *shareFS, rel string, e vfs.Entry, write bool) (*openFile, error) {
-	key := fileKey{sf.g.ID, e.ID}
+	key := sf.key(e.ID)
 	// An open file is shared by every client: one whose ACL lets this
 	// client's user in is used only if it may (ADR-0026).
 	if e.HasACL {
@@ -537,7 +613,7 @@ func (h *handler) writeAt(ctx context.Context, sf *shareFS, rel string, data []b
 	if err != nil {
 		return 0, false, err
 	}
-	if err := h.takeFailure(fileKey{sf.g.ID, e.ID}); err != nil {
+	if err := h.takeFailure(sf.key(e.ID)); err != nil {
 		return 0, false, err
 	}
 	of, err := h.open(sf, rel, e, true)
@@ -572,7 +648,7 @@ func (h *handler) commit(ctx context.Context, sf *shareFS, rel string) error {
 	if err != nil {
 		return err
 	}
-	key := fileKey{sf.g.ID, e.ID}
+	key := sf.key(e.ID)
 	if err := h.takeFailure(key); err != nil {
 		return err
 	}

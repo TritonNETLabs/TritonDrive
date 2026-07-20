@@ -18,7 +18,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. | SMB shares |
 | L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
 | L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its paths can be found from it -- a file has one for each hard link (`Entry.ID`, `Volume.PathOf`, `PathsOf`, `PathIn`). | Inode numbers |
-| L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions. They cost space only as what they saw changes. | Snapshots, Previous Versions |
+| L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions, and to every protocol's clients in each share's hidden snapshots folder, read-only, with the permissions files had then (ADR-0029). They cost space only as what they saw changes. | Snapshots, Previous Versions |
 | L3-R12 | **Symbolic links** (ADR-0024): made and read over NFS and SFTP, stored as given and kept by snapshots, restores and pool imports. Followed where clients do not follow them themselves -- SMB, SFTP, WebDAV, the web application -- but never out of the share: not an absolute target, not one that climbs above the share's folder, and at most 40 in a row. | Symbolic links |
 | L3-R13 | **Extended attributes** (ADR-0024): `user.*` attributes on files and folders, up to 64 KiB an entry, changed only with a writable grant and kept by snapshots, restores and pool imports; over SMB they hold Windows' file attributes and streams and Macs' metadata. | Extended attributes, alternate data streams |
 | L3-R14 | **Hard links** (ADR-0025): a file or symbolic link can have several names, in one share, made over SMB, NFS and SFTP. Its content, attributes and id are one file's whichever name reached it; it counts once towards the quota and goes with its last name. Link counts show over SMB and NFS. Snapshots, restores and pool imports keep the names together. Directories have one name. | Hard links |
@@ -30,7 +30,7 @@ here: files keep addressing their blocks by id.
 
 Out of scope for now: POSIX ACLs and NFSv4 (ACLs over NFS), audit entries,
 per-user quotas, NFS clients' own locks (NLM), extended attributes over
-NFS, SFTP and WebDAV, and snapshots over NFS, WebDAV and SFTP.
+NFS, SFTP and WebDAV, and restoring in place over a protocol.
 
 ## Design
 
@@ -132,6 +132,12 @@ hold, so access changes apply to open sessions at once. `Grant.Path` maps a
 client path into the share's folder; `..` can never climb out. Adapters that
 follow links use `Volume.Resolve` with the share's folder as the root
 instead (ADR-0024).
+
+Every share shows its volume's snapshots in a hidden folder at its top,
+`.tritondrive-snapshots` (ADR-0021, ADR-0029): `Grant.Route` sends a path
+in it to the snapshot's read-only view of the volume, which WebDAV, SFTP
+and NFS serve like the share itself; the FUSE mount names snapshots the
+same way for SMB.
 
 - **WebDAV** (`golang.org/x/net/webdav`) at `/dav/<share>/` with HTTP Basic
   authentication. Writes to read-only shares are refused before the library
@@ -322,6 +328,8 @@ clients none.
 | Schedule over three days: what each period keeps, manual and locked snapshots left alone, schedule off, time zones; policy limits; locks hold against lowering and volume deletion | `vfs.TestSchedule`, `TestScheduleTimeZone`, `TestSnapshotLocksAndPolicy` |
 | Cost of snapshots on writes | `vfs.BenchmarkOverwrite` |
 | Snapshots through the FUSE mount: hidden, read-only, the share's folder only, root resolves only, grants on every read, newer shares and deleted snapshots | `fuse.TestSnapshots` |
+| Snapshots over every protocol (ADR-0029): paths routed to a snapshot's read-only view, unknown snapshots and those older than the share's folder, newest first, the permissions files had then | `adapter.TestRoute` |
+| Snapshots over WebDAV, SFTP and NFS: the folder hidden from listings, its snapshots listed, old content read, every change refused (403, permission denied, NFS3ERR_ROFS), a file copied out with WebDAV's COPY, deleted snapshots gone; NFS file ids and modes, open files kept apart from the live file's, handles across a restart and stale once the snapshot goes | `webdav.TestSnapshotsOverWebDAV`, `sftp.TestSnapshotsOverSFTP`, `nfs.TestSnapshotsOverNFS` |
 | Previous Versions through Samba: listed for a file, readable by @GMT path, read-only | `smb.TestSMBPreviousVersions`, `TestRenderConf` |
 | Links and attributes in every driver: links stored and listed, no quota; attributes set, created, replaced, removed, bounded, moved and deleted with their entry; snapshots and restores keep both; concurrent changes lose nothing; an upgrade from schema 1; the column's encoding and damaged bytes | `metatest` SymbolicLinks, ExtendedAttributes, LinksAndAttributesInSnapshots, ConcurrentXattrs; `sqlitemeta.TestLinksAndAttributesInAnUpgradedNamespace`, `TestXattrEncoding` |
 | Links never followed by path operations; Readlink; bad targets; chmod and chtimes of a link; rename and removal of the link itself | `vfs.TestSymlinks` |
