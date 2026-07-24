@@ -58,6 +58,16 @@ type Lock struct {
 	Start, End int64
 	// Expires, if set, is when the lock lapses by itself.
 	Expires time.Time
+	// Holder says who holds it, for people: a user, a client host.
+	Holder string
+	// Since is when it was taken; Lock sets it if it is zero.
+	Since time.Time
+}
+
+// HeldLock is a lock on a file, with the file's id.
+type HeldLock struct {
+	File int64
+	Lock
 }
 
 func (l Lock) overlaps(start, end int64) bool { return l.Start <= end && start <= l.End }
@@ -179,6 +189,9 @@ func (t *lockTable) drop(s *lockShard, id int64, fl *fileLocks) {
 func (t *lockTable) lock(ctx context.Context, id int64, l Lock, wait bool) error {
 	if l.Start < 0 || l.End < l.Start || l.Kind < SharedLock || l.Kind > WriteLock {
 		return fs.ErrInvalid
+	}
+	if l.Since.IsZero() {
+		l.Since = t.now()
 	}
 	for {
 		s, fl := t.open(id)
@@ -305,6 +318,48 @@ func (t *lockTable) lockedByOthers(protocol string) []int64 {
 	return ids
 }
 
+// all lists every live lock, by file.
+func (t *lockTable) all() []HeldLock {
+	if t.files.Load() == 0 {
+		return nil
+	}
+	var out []HeldLock
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.Lock()
+		var ids []int64
+		for id := range s.files {
+			ids = append(ids, id)
+		}
+		s.mu.Unlock()
+		for _, id := range ids {
+			out = append(out, t.of(id)...)
+		}
+	}
+	return out
+}
+
+// of lists a file's live locks.
+func (t *lockTable) of(id int64) []HeldLock {
+	if t.files.Load() == 0 {
+		return nil
+	}
+	s, fl := t.open(id)
+	defer s.mu.Unlock()
+	if fl == nil {
+		return nil
+	}
+	out := make([]HeldLock, len(fl.locks))
+	for i, l := range fl.locks {
+		out[i] = HeldLock{File: id, Lock: l}
+	}
+	return out
+}
+
+// Locks lists every lock held on the filesystem's files, by every
+// protocol (ADR-0030).
+func (f *FS) Locks() []HeldLock { return f.filelocks.all() }
+
 // ---- The volume's side ------------------------------------------------------
 
 // Lock takes a lock on the file with id id (Entry.ID). The owner's own
@@ -330,6 +385,30 @@ func (v *Volume) Unlock(id int64, owner LockOwner, start, end int64) {
 	if v.at == nil {
 		v.fs.filelocks.unlock(id, owner, start, end)
 	}
+}
+
+// Conflict returns a lock someone other than l's owner holds that would
+// refuse l -- as Lock would -- and false if there is none.
+func (v *Volume) Conflict(id int64, l Lock) (Lock, bool) {
+	for _, h := range v.FileLocks(id) {
+		if conflicts(h, l) {
+			return h, true
+		}
+	}
+	return Lock{}, false
+}
+
+// FileLocks lists the locks on the file with id id.
+func (v *Volume) FileLocks(id int64) []Lock {
+	if v.at != nil {
+		return nil
+	}
+	held := v.fs.filelocks.of(id)
+	out := make([]Lock, len(held))
+	for i, h := range held {
+		out[i] = h.Lock
+	}
+	return out
 }
 
 // TestLock returns a lock someone other than l's owner holds that would
@@ -408,14 +487,19 @@ type Change struct {
 	// names something else; Dir is 0 for none.
 	Dir  int64
 	Name string
-	// Gone reports that Dir's entry Name and the entry it named, Inode,
-	// are deleted for good: a directory, or a file's last name.
-	Gone bool
+	// Removed reports that Dir's entry Name went: a name of Inode, which
+	// IsDir says is a directory. Gone reports that Inode went with it, for
+	// good: a directory, or a file's last name.
+	Removed, IsDir, Gone bool
+	// OldDir and OldName are, for a rename, the entry's old name: Dir and
+	// Name are its new one, and Inode the entry (ADR-0030).
+	OldDir  int64
+	OldName string
 }
 
 // unlinked is the change of n's name going.
 func unlinked(n meta.Inode) Change {
-	return Change{Dir: n.Parent, Name: n.Name, Inode: n.ID, Gone: n.Kind == meta.Dir || n.Links <= 1}
+	return Change{Dir: n.Parent, Name: n.Name, Inode: n.ID, Removed: true, IsDir: n.Kind == meta.Dir, Gone: n.Kind == meta.Dir || n.Links <= 1}
 }
 
 // feed hands changes to those who watch.

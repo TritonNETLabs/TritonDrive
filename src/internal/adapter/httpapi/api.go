@@ -35,7 +35,10 @@ type API struct {
 	// is off. SMB reports whether SMB shares are on.
 	SFTPPort, NFSPort int
 	SMB               bool
-	Log               *slog.Logger
+	// NFSLocks reports that NFS clients can lock: the port mapper is
+	// served (ADR-0030).
+	NFSLocks bool
+	Log      *slog.Logger
 }
 
 type ctxKey struct{}
@@ -129,6 +132,9 @@ func (a *API) Handler() http.Handler {
 	auth("DELETE /api/groups/{name}", a.deleteGroup)
 
 	auth("POST /api/recovery-key", a.recoveryKey)
+
+	auth("GET /api/locks", a.locks)
+	auth("POST /api/locks/release", a.releaseLock)
 	m.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "no such endpoint")
 	}))
@@ -287,6 +293,7 @@ type stateReply struct {
 	Version     string        `json:"version"`
 	SFTPPort    int           `json:"sftp_port"`
 	NFSPort     int           `json:"nfs_port"`
+	NFSLocks    bool          `json:"nfs_locks"`
 	SMB         bool          `json:"smb"`
 	SignIn      server.SignIn `json:"sign_in"`
 }
@@ -297,7 +304,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, SMB: a.SMB, SignIn: a.S.SignIn()}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, NFSLocks: a.NFSLocks, SMB: a.SMB, SignIn: a.S.SignIn()}
 	if c, err := r.Cookie(CookieName); err == nil {
 		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
 			st.User = &u
@@ -802,6 +809,27 @@ func (a *API) deleteSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.respond(w, r, 0, nil, a.S.DeleteSnapshot(r.Context(), r.PathValue("name"), id))
+}
+
+// ---- Files in use ----------------------------------------------------------------------
+
+// locks lists the locks every protocol holds on files (ADR-0030).
+func (a *API) locks(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Locks(r.Context())
+	a.respond(w, r, http.StatusOK, nonNil(v), err)
+}
+
+// releaseLock releases a client's lock, through the protocol it holds it
+// by: WebDAV's and NFS's, not SMB's.
+func (a *API) releaseLock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		File     int64  `json:"file"`
+		Protocol string `json:"protocol"`
+		Owner    uint64 `json:"owner,string"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.ReleaseLock(r.Context(), body.File, body.Protocol, body.Owner))
+	}
 }
 
 // ---- Users and shares ----------------------------------------------------------------

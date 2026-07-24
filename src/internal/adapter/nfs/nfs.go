@@ -55,12 +55,23 @@ type Config struct {
 	// IdleClose is how long a file stays open after its last request;
 	// default 10 seconds. Writes not committed by then are committed.
 	IdleClose time.Duration
+	// Keeper, if set, keeps NFS clients' locks across restarts and lets
+	// administrators release them (ADR-0030); run Restore when starting.
+	Keeper adapter.LockKeeper
+	// Port is the port clients reach NFS on, as the port mapper tells
+	// them: the published one; default 2049.
+	Port int
+	// ClientPortmapper is the port of clients' own port mappers, which lock
+	// callbacks ask; default 111. For tests.
+	ClientPortmapper int
 }
 
 // Server is an NFS server. It is safe for concurrent use.
 type Server struct {
 	cfg    Config
 	h      *handler
+	locks  *lockManager
+	pmap   *portmap
 	ctx    context.Context
 	cancel context.CancelFunc
 
@@ -82,17 +93,26 @@ func New(cfg Config) *Server {
 	if cfg.Observe == nil {
 		cfg.Observe = adapter.NopObserver{}
 	}
+	if cfg.Port <= 0 {
+		cfg.Port = 2049
+	}
+	if cfg.ClientPortmapper <= 0 {
+		cfg.ClientPortmapper = 111
+	}
 	logOnce.Do(func() { nfsv3.SetLogger(&logger{l: cfg.Logger}) })
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, ctx: ctx, cancel: cancel, listeners: map[net.Listener]bool{}, done: make(chan struct{})}
 	s.h = &handler{cfg: cfg, files: map[fileKey]*openFile{}, failed: map[fileKey]failure{}}
+	s.pmap = newPortmap(uint32(cfg.Port))
+	s.locks = newLockManager(ctx, s.h, cfg.Keeper, uint16(cfg.ClientPortmapper), s.pmap)
 	go s.reap()
 	return s
 }
 
-// Serve accepts NFS clients on l until Close. It serves NFS and its mount
-// protocol on the one port, so clients mount with port and mountport set
-// to it, over TCP.
+// Serve accepts NFS clients on l until Close. It serves NFS, its mount
+// protocol, the lock manager and the status monitor on the one port, over
+// TCP; clients mount with port and mountport set to it, or find them
+// through the port mapper (ServePortmapper).
 func (s *Server) Serve(l net.Listener) error {
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
@@ -102,12 +122,51 @@ func (s *Server) Serve(l net.Listener) error {
 	}
 	s.listeners[l] = true
 	s.mu.Unlock()
-	srv := &nfsv3.Server{Handler: s.h, Context: s.ctx}
+	srv := &nfsv3.Server{Handler: s.h, Context: s.ctx, Programs: map[uint32]nfsv3.Program{
+		nlmProg: s.locks.serveNLM,
+		nsmProg: s.locks.serveNSM,
+	}}
 	err := srv.Serve(l)
 	if s.ctx.Err() != nil {
 		return nil
 	}
 	return err
+}
+
+// ServeUDP serves the lock manager and the status monitor over UDP on pc
+// -- the NFS port's number -- until Close: clients' status monitors tell
+// of reboots over UDP (ADR-0030).
+func (s *Server) ServeUDP(pc net.PacketConn) error {
+	return serveUDP(s.ctx, pc, func(ctx context.Context, prog, vers, proc uint32, args []byte) (uint32, []byte) {
+		switch prog {
+		case nlmProg:
+			return s.locks.serveNLM(ctx, vers, proc, args)
+		case nsmProg:
+			return s.locks.serveNSM(ctx, vers, proc, args)
+		}
+		return rpcProgUnavail, nil
+	})
+}
+
+// ServePortmapper serves the port mapper -- port 111, over TCP -- until
+// Close: it tells clients where NFS, its mount protocol, the lock manager
+// and the status monitor are (ADR-0030).
+func (s *Server) ServePortmapper(l net.Listener) error { return serveTCP(s.ctx, l, s.pmapServe) }
+
+// ServePortmapperUDP serves the port mapper over UDP.
+func (s *Server) ServePortmapperUDP(pc net.PacketConn) error { return serveUDP(s.ctx, pc, s.pmapServe) }
+
+func (s *Server) pmapServe(ctx context.Context, prog, vers, proc uint32, args []byte) (uint32, []byte) {
+	return s.pmap.serve(ctx, selfOf(ctx), prog, vers, proc, args)
+}
+
+// Restore takes NFS clients' saved locks again (ADR-0030), finding their
+// volumes with volume, and lets administrators release NFS locks through
+// the Keeper. Run it once, when the server starts. Locks another protocol
+// has since taken locks against are returned as errors, after the rest
+// are restored.
+func (s *Server) Restore(ctx context.Context, volume func(name string) (*vfs.Volume, error)) error {
+	return s.locks.restore(ctx, volume)
 }
 
 // Close stops serving, ends every connection, and commits the writes of

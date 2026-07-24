@@ -134,6 +134,18 @@ func (c *conn) call(ctx context.Context, handler HandleFunc, w *response) (err e
 // Handle a request. errors from this method indicate a failure to read or
 // write on the network stream, and trigger a disconnection of the connection.
 func (c *conn) handle(ctx context.Context, w *response) error {
+	// TritonDrive: other programs on the port (Server.Programs).
+	if p := c.Server.Programs[w.req.Header.Prog]; p != nil {
+		args, err := io.ReadAll(w.req.Body)
+		if err != nil {
+			return err
+		}
+		if cred, ok := unixCred(w.req.Header.Cred); ok {
+			ctx = context.WithValue(ctx, credKey{}, cred)
+		}
+		stat, reply := p(ctx, w.req.Header.Vers, w.req.Header.Proc, args)
+		return w.accepted(stat, reply)
+	}
 	handler := c.Server.handlerFor(w.req.Header.Prog, w.req.Header.Proc)
 	if handler == nil {
 		Log.Errorf("No handler for %d.%d", w.req.Header.Prog, w.req.Header.Proc)
@@ -274,6 +286,25 @@ func (w *response) Write(dat []byte) error {
 		acc += n
 	}
 	return nil
+}
+
+// accepted answers with an accepted reply: its accept_stat, and its body.
+// TritonDrive: for Programs, whose accept_stat values are RFC 5531's.
+func (w *response) accepted(stat uint32, body []byte) error {
+	if w.responded {
+		return ErrAlreadySent
+	}
+	w.responded = true
+	if err := w.writeXdrHeader(); err != nil {
+		return err
+	}
+	for _, v := range []any{uint32(rpc.MsgAccepted), &rpc.AuthNull, stat} {
+		if err := xdr.Write(w.writer, v); err != nil {
+			return err
+		}
+	}
+	_, err := w.writer.Write(body)
+	return err
 }
 
 // drain reads the rest of the request frame if not consumed by the handler.

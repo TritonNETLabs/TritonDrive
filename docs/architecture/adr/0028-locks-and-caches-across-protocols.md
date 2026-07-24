@@ -2,7 +2,11 @@
 
 **Status:** Accepted — 2026-11-28. Amends ADR-0020, whose locks held within
 one protocol only (`posix locking = no`, a WebDAV lock table per share);
-and ADR-0027, whose Samba run directory was 0700.
+and ADR-0027, whose Samba run directory was 0700. Amended by ADR-0030:
+WebDAV and NFS locks are saved and outlive a restart, NFS clients lock (NLM
+and a port mapper), WebDAV keeps a lock table of its own, and other
+protocols' changes -- deletions included -- are replayed through the mount
+so Samba tells SMB clients of them.
 
 ## Context
 

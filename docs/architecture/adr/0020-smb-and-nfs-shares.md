@@ -9,7 +9,10 @@ by ADR-0027: `adapter/smb` runs Samba's RPC servers too (share lists,
 names and SIDs), each in a samba-dcerpcd of its own; and by ADR-0028:
 locks bind every protocol (Samba hands its byte-range locks to the mount,
 `posix locking = yes`), other protocols' changes reach the kernel's caches
-at once, and Samba's run and lock directories are 0755.
+at once, and Samba's run and lock directories are 0755; and by ADR-0030:
+NFS clients lock (NLM and NSM on the NFS port, a port mapper on 111), so
+they mount without `nolock`, and other protocols' changes are told to SMB
+clients watching a folder.
 
 ## Context
 

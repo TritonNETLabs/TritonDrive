@@ -130,6 +130,9 @@ func (n *node) Getattr(ctx context.Context, f gofs.FileHandle, out *fuse.AttrOut
 // group, as the volume's rules allow (ADR-0026). Modes are kept but not
 // shown.
 func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	if _, ok := n.c.replaying(ctx, n, ""); ok {
+		return n.Getattr(ctx, f, out) // a change made elsewhere, told (replay.go)
+	}
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return err
@@ -172,6 +175,12 @@ func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrI
 }
 
 func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	if a, ok := n.c.replaying(ctx, n, name); ok {
+		if a.found == nil {
+			return nil, syscall.ENOENT
+		}
+		return n.child(ctx, *a.found, out), 0
+	}
 	g, p, err := n.resolve(ctx, meta)
 	if err != 0 {
 		return nil, err
@@ -209,6 +218,9 @@ func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
 }
 
 func (n *node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	if a, ok := n.c.replaying(ctx, n, name); ok && a.made != nil {
+		return n.child(ctx, *a.made, out), 0
+	}
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return nil, n.request("mkdir", err)
@@ -235,6 +247,9 @@ func writes(flags int) bool {
 }
 
 func (n *node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*gofs.Inode, gofs.FileHandle, uint32, syscall.Errno) {
+	if a, ok := n.c.replaying(ctx, n, name); ok && a.made != nil {
+		return n.child(ctx, *a.made, out), replayHandle{}, 0, 0
+	}
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return nil, nil, 0, n.request("create", err)
@@ -272,6 +287,9 @@ func (n *node) Open(ctx context.Context, flags uint32) (gofs.FileHandle, uint32,
 }
 
 func (n *node) remove(ctx context.Context, op, name string) syscall.Errno {
+	if a, ok := n.c.replaying(ctx, n, name); ok && a.found != nil {
+		return 0
+	}
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return n.request(op, err)
@@ -291,6 +309,9 @@ func (n *node) Rmdir(ctx context.Context, name string) syscall.Errno {
 const renameNoReplace = 1
 
 func (n *node) Rename(ctx context.Context, name string, newParent gofs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
+	if a, ok := n.c.replaying(ctx, n, name); ok && a.found != nil {
+		return 0
+	}
 	to, ok := newParent.(*node)
 	if !ok || to.shareID != n.shareID {
 		return n.request("rename", syscall.EXDEV)

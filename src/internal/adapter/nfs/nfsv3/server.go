@@ -14,7 +14,17 @@ type Server struct {
 	Handler
 	ID [8]byte
 	context.Context
+	// Programs serves RPC programs besides NFS and MOUNT on the same
+	// connections, by program number. TritonDrive: the NFS lock manager
+	// and status monitor (ADR-0030).
+	Programs map[uint32]Program
 }
+
+// Program serves an RPC program. It returns the reply's accept_stat and
+// body: the results for SUCCESS (0); the lowest and highest versions it
+// serves for PROG_MISMATCH (2); nothing otherwise. The context carries the
+// client's address (ClientAddr) and credential (Cred).
+type Program func(ctx context.Context, vers, proc uint32, args []byte) (stat uint32, reply []byte)
 
 // RegisterMessageHandler registers a handler for a specific
 // XDR procedure.

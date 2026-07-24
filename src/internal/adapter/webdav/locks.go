@@ -2,7 +2,12 @@ package webdav
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"path"
@@ -17,54 +22,181 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
-// Locks across protocols (ADR-0028). WebDAV's own rules -- tokens, If
-// headers, depth -- stay x/net/webdav's, in one lock table per volume,
-// by the path in the volume: every share of the volume sees the same
-// locks. Each lock on a file is also taken in the volume's lock manager,
-// as a write lock on the whole file, so the other protocols are held to
-// it; a lock another protocol holds refuses it (423 Locked). Locks on
-// folders bind WebDAV clients only.
+// WebDAV locks (ADR-0028, ADR-0030). They follow x/net/webdav's rules --
+// tokens, If headers, depth, a lock held by one request at a time -- in a
+// lock table of our own, one per volume, by the path in the volume: every
+// share of the volume sees the same locks. Each lock on a file is also
+// taken in the volume's lock manager, as a write lock on the whole file, so
+// the other protocols are held to it; a lock another protocol holds refuses
+// it (423 Locked). Locks on folders bind WebDAV clients only.
 //
 // A lock follows the file it was taken on, as its path names it: when a
 // MOVE or a PUT puts another file there, the lock moves to that one.
+//
+// Locks taken by LOCK requests last across restarts: they are saved with
+// the Keeper, and Restore takes them again. The locks x/net/webdav takes
+// for the length of one request are not saved.
+
+// protocol names WebDAV's locks.
+const protocol = "webdav"
 
 // volumeLocks are a volume's WebDAV locks.
 type volumeLocks struct {
-	mem xwebdav.LockSystem
+	vol *vfs.Volume
 
 	mu    sync.Mutex
-	bound map[string]*davLock // by token
+	locks map[string]*davLock // by token
 }
 
-// davLock is a WebDAV lock as the volume's lock manager has it.
+// davLock is a WebDAV lock, as saved.
 type davLock struct {
-	path    string // in the volume
-	id      int64  // the file locked; 0 for none (yet)
-	owner   vfs.LockOwner
-	expires time.Time // zero for never
+	token     string
+	Volume    string        `json:"volume"`
+	Root      string        `json:"root"` // in the volume
+	ZeroDepth bool          `json:"zero_depth"`
+	OwnerXML  string        `json:"owner_xml,omitempty"`
+	Duration  time.Duration `json:"duration"` // negative: none
+	Expires   time.Time     `json:"expires"`  // zero: never
+	Owner     uint64        `json:"owner"`    // in the volume's lock manager
+	Holder    string        `json:"holder"`
+	Since     time.Time     `json:"since"`
+
+	file    int64 // the file locked in the lock manager; 0 for none (yet)
+	held    bool  // by a request, which x/net/webdav confirmed it for
+	lasting bool  // saved
 }
 
-func (h *Handler) volumeLocks(vol string) *volumeLocks {
+func (lk *davLock) owner() vfs.LockOwner { return vfs.LockOwner{Protocol: protocol, ID: lk.Owner} }
+
+func (lk *davLock) expired(now time.Time) bool {
+	return !lk.Expires.IsZero() && !now.Before(lk.Expires)
+}
+
+// covers reports whether the lock covers the path p.
+func (lk *davLock) covers(p string) bool {
+	return p == lk.Root || !lk.ZeroDepth && within(p, lk.Root)
+}
+
+// within reports whether p is below dir.
+func within(p, dir string) bool {
+	return dir == "/" && p != "/" || strings.HasPrefix(p, dir+"/")
+}
+
+func (h *Handler) volumeLocks(v *vfs.Volume) *volumeLocks {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.locks == nil {
 		h.locks = map[string]*volumeLocks{}
 	}
-	l, ok := h.locks[vol]
+	l, ok := h.locks[v.Name()]
 	if !ok {
-		l = &volumeLocks{mem: xwebdav.NewMemLS(), bound: map[string]*davLock{}}
-		h.locks[vol] = l
+		l = &volumeLocks{vol: v, locks: map[string]*davLock{}}
+		h.locks[v.Name()] = l
 	}
 	return l
+}
+
+func newToken() string {
+	var b [16]byte
+	rand.Read(b[:])
+	x := hex.EncodeToString(b[:])
+	return "opaquelocktoken:" + x[:8] + "-" + x[8:12] + "-" + x[12:16] + "-" + x[16:20] + "-" + x[20:]
+}
+
+// save records a lasting lock, or forgets it.
+func (h *Handler) save(lk *davLock, gone bool) {
+	if h.Keeper == nil || !lk.lasting {
+		return
+	}
+	if gone {
+		h.Keeper.SaveLock(protocol, lk.token, nil)
+		return
+	}
+	data, _ := json.Marshal(lk)
+	h.Keeper.SaveLock(protocol, lk.token, data)
+}
+
+// bind takes the lock in the volume's lock manager on the file its root
+// names now, if any, moving it from the file it was on. Called with l.mu
+// held.
+func (l *volumeLocks) bind(ctx context.Context, lk *davLock) error {
+	id := int64(0)
+	if e, err := l.vol.Stat(ctx, lk.Root); err == nil && !e.IsDir && !e.IsLink() {
+		id = e.ID
+	}
+	if id == lk.file {
+		return nil
+	}
+	if lk.file != 0 {
+		l.vol.Unlock(lk.file, lk.owner(), 0, vfs.MaxOffset)
+	}
+	lk.file = 0
+	if id == 0 {
+		return nil
+	}
+	if err := l.vol.Lock(ctx, id, l.managed(lk), false); err != nil {
+		return err
+	}
+	lk.file = id
+	return nil
+}
+
+// managed is the lock as the volume's lock manager holds it.
+func (l *volumeLocks) managed(lk *davLock) vfs.Lock {
+	return vfs.Lock{Owner: lk.owner(), Kind: vfs.WriteLock, End: vfs.MaxOffset, Expires: lk.Expires, Holder: lk.Holder, Since: lk.Since}
+}
+
+// drop forgets a lock: WebDAV's, the lock manager's and the saved record.
+// Called with l.mu held.
+func (l *volumeLocks) drop(h *Handler, lk *davLock) {
+	if lk.file != 0 {
+		l.vol.Unlock(lk.file, lk.owner(), 0, vfs.MaxOffset)
+	}
+	delete(l.locks, lk.token)
+	h.save(lk, true)
+}
+
+// expire drops the locks that lapsed. Called with l.mu held.
+func (l *volumeLocks) expire(h *Handler, now time.Time) {
+	for _, lk := range l.locks {
+		if lk.expired(now) {
+			l.drop(h, lk)
+		}
+	}
+}
+
+// lookup returns a lock a condition's token names that covers p and no
+// other request holds.
+func (l *volumeLocks) lookup(p string, conditions []xwebdav.Condition) *davLock {
+	for _, c := range conditions {
+		if lk := l.locks[c.Token]; lk != nil && !lk.held && lk.covers(p) {
+			return lk
+		}
+	}
+	return nil
+}
+
+// free reports whether a lock on root, of the depth asked, conflicts with
+// none: not one on root itself, one of infinite depth above it, or -- for
+// a lock of infinite depth -- one below it.
+func (l *volumeLocks) free(root string, zeroDepth bool) bool {
+	for _, lk := range l.locks {
+		if lk.Root == root || !lk.ZeroDepth && within(root, lk.Root) || !zeroDepth && within(lk.Root, root) {
+			return false
+		}
+	}
+	return true
 }
 
 // lockSystem is a volume's WebDAV locks as one request through one share
 // sees them.
 type lockSystem struct {
-	h   *Handler
-	l   *volumeLocks
-	g   adapter.Grant
-	ctx context.Context
+	h      *Handler
+	l      *volumeLocks
+	g      adapter.Grant
+	ctx    context.Context
+	method string
+	user   string
 }
 
 var _ xwebdav.LockSystem = (*lockSystem)(nil)
@@ -93,96 +225,103 @@ func (s *lockSystem) name(p string) string {
 }
 
 func (s *lockSystem) Confirm(now time.Time, name0, name1 string, conditions ...xwebdav.Condition) (func(), error) {
-	return s.l.mem.Confirm(now, s.path(name0), s.path(name1), conditions...)
+	l := s.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expire(s.h, now)
+	var n0, n1 *davLock
+	if name0 != "" {
+		if n0 = l.lookup(s.path(name0), conditions); n0 == nil {
+			return nil, xwebdav.ErrConfirmationFailed
+		}
+	}
+	if name1 != "" {
+		if n1 = l.lookup(s.path(name1), conditions); n1 == nil {
+			return nil, xwebdav.ErrConfirmationFailed
+		}
+	}
+	if n1 == n0 {
+		n1 = nil
+	}
+	for _, n := range []*davLock{n0, n1} {
+		if n != nil {
+			n.held = true
+		}
+	}
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		for _, n := range []*davLock{n0, n1} {
+			if n != nil {
+				n.held = false
+			}
+		}
+	}, nil
 }
 
 func (s *lockSystem) Create(now time.Time, details xwebdav.LockDetails) (string, error) {
-	d := details
-	d.Root = s.path(details.Root)
-	token, err := s.l.mem.Create(now, d)
-	if err != nil {
-		return "", err
-	}
-	l := &davLock{path: d.Root, owner: vfs.LockOwner{Protocol: "webdav", ID: s.h.owners.Add(1)}}
-	if details.Duration >= 0 {
-		l.expires = now.Add(details.Duration)
-	}
-	s.l.mu.Lock()
-	s.l.bound[token] = l
-	s.l.mu.Unlock()
-	// A lock on nothing yet makes an empty file after this: settle binds
-	// it once the request is done.
-	if err := s.bind(l); errors.Is(err, vfs.ErrLockConflict) {
-		s.drop(now, token)
+	l := s.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expire(s.h, now)
+	root := s.path(details.Root)
+	if !l.free(root, details.ZeroDepth) {
 		return "", xwebdav.ErrLocked
 	}
-	return token, nil
-}
-
-// bind takes the lock in the volume's lock manager on the file its path
-// names now, if any, moving it from the file it was on.
-func (s *lockSystem) bind(l *davLock) error {
-	s.l.mu.Lock()
-	defer s.l.mu.Unlock()
-	id := int64(0)
-	if e, err := s.g.Volume.Stat(s.ctx, l.path); err == nil && !e.IsDir && !e.IsLink() {
-		id = e.ID
+	lk := &davLock{token: newToken(), Volume: l.vol.Name(), Root: root, ZeroDepth: details.ZeroDepth, OwnerXML: details.OwnerXML,
+		Duration: details.Duration, Owner: s.h.owners.Add(1), Holder: s.user + " over WebDAV", Since: now,
+		lasting: s.method == "LOCK"}
+	if details.Duration >= 0 {
+		lk.Expires = now.Add(details.Duration)
 	}
-	if id == l.id {
-		return nil
+	// A lock on nothing yet makes an empty file after this: settle binds
+	// it once the request is done.
+	if err := l.bind(s.ctx, lk); errors.Is(err, vfs.ErrLockConflict) {
+		return "", xwebdav.ErrLocked
 	}
-	if l.id != 0 {
-		s.g.Volume.Unlock(l.id, l.owner, 0, vfs.MaxOffset)
-	}
-	l.id = 0
-	if id == 0 {
-		return nil
-	}
-	if err := s.g.Volume.Lock(s.ctx, id, vfs.Lock{Owner: l.owner, Kind: vfs.WriteLock, End: vfs.MaxOffset, Expires: l.expires}, false); err != nil {
-		return err
-	}
-	l.id = id
-	return nil
-}
-
-// drop forgets a lock: WebDAV's, and the volume's.
-func (s *lockSystem) drop(now time.Time, token string) {
-	s.l.mem.Unlock(now, token)
-	s.l.mu.Lock()
-	defer s.l.mu.Unlock()
-	if l := s.l.bound[token]; l != nil && l.id != 0 {
-		s.g.Volume.Unlock(l.id, l.owner, 0, vfs.MaxOffset)
-	}
-	delete(s.l.bound, token)
+	l.locks[lk.token] = lk
+	s.h.save(lk, false)
+	return lk.token, nil
 }
 
 func (s *lockSystem) Refresh(now time.Time, token string, duration time.Duration) (xwebdav.LockDetails, error) {
-	d, err := s.l.mem.Refresh(now, token, duration)
-	if err != nil {
-		return d, err
+	l := s.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expire(s.h, now)
+	lk := l.locks[token]
+	switch {
+	case lk == nil:
+		return xwebdav.LockDetails{}, xwebdav.ErrNoSuchLock
+	case lk.held:
+		return xwebdav.LockDetails{}, xwebdav.ErrLocked
 	}
-	s.l.mu.Lock()
-	if l := s.l.bound[token]; l != nil {
-		l.expires = time.Time{}
-		if duration >= 0 {
-			l.expires = now.Add(duration)
-		}
-		if l.id != 0 {
-			// The owner's own lock gives way to the longer one.
-			s.g.Volume.Lock(s.ctx, l.id, vfs.Lock{Owner: l.owner, Kind: vfs.WriteLock, End: vfs.MaxOffset, Expires: l.expires}, false)
-		}
+	lk.Duration, lk.Expires = duration, time.Time{}
+	if duration >= 0 {
+		lk.Expires = now.Add(duration)
 	}
-	s.l.mu.Unlock()
-	d.Root = s.name(d.Root)
-	return d, nil
+	if lk.file != 0 {
+		// The owner's own lock gives way to the longer one.
+		l.vol.Lock(s.ctx, lk.file, l.managed(lk), false)
+	}
+	s.h.save(lk, false)
+	return xwebdav.LockDetails{Root: s.name(lk.Root), Duration: lk.Duration, OwnerXML: lk.OwnerXML, ZeroDepth: lk.ZeroDepth}, nil
 }
 
 func (s *lockSystem) Unlock(now time.Time, token string) error {
-	err := s.l.mem.Unlock(now, token)
-	if err == nil || errors.Is(err, xwebdav.ErrNoSuchLock) {
-		s.drop(now, token)
+	l := s.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expire(s.h, now)
+	lk := l.locks[token]
+	switch {
+	case lk == nil:
+		return xwebdav.ErrNoSuchLock
+	case lk.held:
+		return xwebdav.ErrLocked
 	}
-	return err
+	l.drop(s.h, lk)
+	return nil
 }
 
 // settle binds the locks on the paths a request may have put another file
@@ -195,27 +334,92 @@ func (s *lockSystem) settle(r *http.Request, prefix string) {
 	if u, err := url.Parse(r.Header.Get("Destination")); err == nil && u.Path != "" && strings.HasPrefix(u.Path, prefix) {
 		paths = append(paths, s.path(strings.TrimPrefix(u.Path, prefix)))
 	}
-	now := time.Now()
-	s.l.mu.Lock()
-	var due []*davLock
-	for token, l := range s.l.bound {
-		if !l.expires.IsZero() && !now.Before(l.expires) {
-			delete(s.l.bound, token) // lapsed in both
-			continue
-		}
+	l := s.l
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.expire(s.h, time.Now())
+	for _, lk := range l.locks {
 		for _, p := range paths {
-			if l.path == p || strings.HasPrefix(l.path, p+"/") {
-				due = append(due, l)
+			if lk.Root == p || within(lk.Root, p) {
+				if err := l.bind(s.ctx, lk); err != nil && s.h.Log != nil {
+					s.h.Log(r, err)
+				}
 				break
 			}
 		}
 	}
-	s.l.mu.Unlock()
-	for _, l := range due {
-		if err := s.bind(l); err != nil && s.h.Log != nil {
-			s.h.Log(r, err)
-		}
+}
+
+// ---- Across restarts ----------------------------------------------------------------
+
+// Restore takes the saved locks again (ADR-0030), finding their volumes
+// with volume, and lets administrators release WebDAV locks through the
+// Keeper. Run it once, when the server starts. Locks whose time ran out or
+// whose volume is gone are forgotten. One another protocol has since taken
+// a lock against stays WebDAV's, but binds nobody else: those are returned
+// as errors, after the rest are restored.
+func (h *Handler) Restore(ctx context.Context, volume func(name string) (*vfs.Volume, error)) error {
+	if h.Keeper == nil {
+		return nil
 	}
+	h.Keeper.HandleRelease(protocol, h.release)
+	saved, err := h.Keeper.SavedLocks(ctx, protocol)
+	if err != nil {
+		return fmt.Errorf("webdav: restoring locks: %w", err)
+	}
+	now := time.Now()
+	var problems []error
+	for token, data := range saved {
+		lk := &davLock{token: token, lasting: true}
+		if err := json.Unmarshal(data, lk); err != nil || lk.expired(now) {
+			h.save(lk, true)
+			continue
+		}
+		v, err := volume(lk.Volume)
+		if errors.Is(err, fs.ErrNotExist) {
+			h.save(lk, true)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("webdav: restoring locks: %w", err)
+		}
+		for {
+			n := h.owners.Load()
+			if lk.Owner <= n || h.owners.CompareAndSwap(n, lk.Owner) {
+				break
+			}
+		}
+		l := h.volumeLocks(v)
+		l.mu.Lock()
+		l.locks[token] = lk
+		if err := l.bind(ctx, lk); err != nil {
+			problems = append(problems, fmt.Errorf("webdav: the lock on %s: %w", lk.Root, err))
+		}
+		l.mu.Unlock()
+	}
+	return errors.Join(problems...)
+}
+
+// release drops a lock, for an administrator.
+func (h *Handler) release(ctx context.Context, file int64, owner vfs.LockOwner) error {
+	h.mu.Lock()
+	vols := make([]*volumeLocks, 0, len(h.locks))
+	for _, l := range h.locks {
+		vols = append(vols, l)
+	}
+	h.mu.Unlock()
+	for _, l := range vols {
+		l.mu.Lock()
+		for _, lk := range l.locks {
+			if lk.Owner == owner.ID {
+				l.drop(h, lk)
+				l.mu.Unlock()
+				return nil
+			}
+		}
+		l.mu.Unlock()
+	}
+	return fmt.Errorf("webdav: no lock %d: %w", owner.ID, fs.ErrNotExist)
 }
 
 // ---- Refusals ---------------------------------------------------------------------

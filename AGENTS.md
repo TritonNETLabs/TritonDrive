@@ -123,7 +123,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `vfs` (`locks.go`), in memory, by inode id; a lock binds every other
   protocol, never its own (rule 20). The FUSE mount takes Samba's POSIX
   locks (`posix locking = yes`) and answers `F_GETLK`; WebDAV mirrors its
-  locks on files into it, with one x/net/webdav lock table per volume.
+  locks on files into it, with one lock table per volume (its own since
+  ADR-0030).
   `vfs.FS.Watch` tells of every change; the mount drops what the kernel
   cached of other protocols' changes. Samba keeps SMB2 leases; a share's
   `SMBNoCaching` turns them off (systemstore schema 5). Samba's run and
@@ -137,9 +138,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   snapshot, and the folder, a read-only file system of its own, with
   28-byte handles carrying the snapshot, open files keyed by it, and
   file ids of their own.
+- **Locks that last, NFS locks, changes told** (ADR-0030): adapters save
+  the locks that should outlive a restart through `adapter.LockKeeper`
+  (the server writes them behind into systemstore's `locks` table, schema
+  6) and take them back with `Restore` when tritond starts. WebDAV keeps a
+  lock table of its own (`webdav/locks.go`). NFS serves NLM 4 and NSM 1 on
+  the NFS port (TCP through the fork's `Programs` hook, and UDP) and a
+  port mapper on 111 (`nfs/portmap.go`, `nlm.go`, `rpc.go`;
+  `TD_NFS_LOCKS`). `/api/locks` lists every lock, and releases WebDAV and
+  NFS ones (`Server.Locks`, `ReleaseLock`). The FUSE mount replays other
+  protocols' changes through itself, so inotify -- and Samba's change
+  notifications -- tell of them (`fuse/replay.go`, rule 21).
 - Not done yet, in rough priority order:
-  - NFS clients' own locks (NLM and a port mapper),
-    attributes over NFS (NFSv4.2); repacking small blocks stored before
+  - Attributes over NFS (NFSv4.2); repacking small blocks stored before
     packing.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
@@ -294,6 +305,14 @@ Tooling notes:
     file checks the locks (`filelocks.check`, `mayRemove`) and tells of
     the change (`tell`); the mount never acts on the changes it made
     itself.
+21. **The mount answers its own replays, and nothing else, as made**
+    (ADR-0030). Only calls from the replaying thread (`replays.thread`)
+    get a replay's answers, and only for the names being replayed; the
+    handlers that answer them (`Lookup`, `Create`, `Mkdir`, `Symlink`,
+    `Unlink`, `Rmdir`, `Rename`, `Setattr`) do nothing else for them. A new
+    handler that changes a name answers a replay before it resolves its
+    grant. Everything else the thread asks is root's asking, which only
+    looks: never give root a writable grant.
 
 ## Where knowledge lives
 

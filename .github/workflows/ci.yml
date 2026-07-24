@@ -179,6 +179,8 @@ jobs:
           set -x
           curl -fsS http://localhost:8081/api/state | grep -q '"smb":true'
           curl -fsS http://localhost:8081/api/state | grep -q '"nfs_port":2049'
+          # The port mapper is served in the container, so NFS clients can lock.
+          curl -fsS http://localhost:8081/api/state | grep -q '"nfs_locks":true'
           # Samba and the NFS server accept connections.
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4445'
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2049'

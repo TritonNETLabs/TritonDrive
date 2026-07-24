@@ -38,6 +38,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
+	t.Run("Locks", func(t *testing.T) { locks(t, store(t)) })
 	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
 	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
 	t.Run("ExportAndMerge", func(t *testing.T) { exportAndMerge(t, store(t), store(t)) })
@@ -648,6 +649,35 @@ func groups(t *testing.T, s systemstore.Store) {
 	if err := s.View(ctx, func(tx systemstore.Tx) error { return tx.DeleteGroup("staff") }); err == nil {
 		t.Error("a view deleted a group")
 	}
+}
+
+func locks(t *testing.T, s systemstore.Store) {
+	update(t, s, func(tx systemstore.Tx) error {
+		for _, l := range []struct{ p, k, d string }{{"webdav", "t1", "one"}, {"webdav", "t2", "two"}, {"nfs", "t1", "nfs's"}} {
+			if err := tx.PutLock(l.p, l.k, []byte(l.d)); err != nil {
+				return err
+			}
+		}
+		if err := tx.PutLock("webdav", "t1", []byte("one, again")); err != nil {
+			return err
+		}
+		return tx.PutLock("webdav", "t2", nil)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		dav, err := tx.Locks("webdav")
+		if err != nil || len(dav) != 1 || string(dav["t1"]) != "one, again" {
+			t.Errorf("webdav's locks = %q, %v", dav, err)
+		}
+		nfs, _ := tx.Locks("nfs")
+		if len(nfs) != 1 || string(nfs["t1"]) != "nfs's" {
+			t.Errorf("nfs's locks = %q", nfs)
+		}
+		if none, _ := tx.Locks("smb"); len(none) != 0 {
+			t.Errorf("smb's locks = %q", none)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.PutLock("smb", "gone", nil) }) // deleting nothing is fine
 }
 
 func states(t *testing.T, s systemstore.Store) {

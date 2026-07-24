@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Database, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, UserPlus, Users, UsersRound } from "lucide-react";
-import { api, type Access, type Group, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
+import { Apple, Database, FileLock, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
+import { api, type Access, type Group, type HeldLock, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
+import { formatAgo } from "../format";
 import {
   Alert,
   Avatar,
@@ -47,7 +48,7 @@ function protocols(s: Share, sftpPort: number) {
 }
 
 /** Shares manages share users and the shares they can reach. */
-export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password: true } }: { sftpPort: number; nfsPort?: number; smb?: boolean; signIn?: SignIn }) {
+export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, signIn = { password: true } }: { sftpPort: number; nfsPort?: number; nfsLocks?: boolean; smb?: boolean; signIn?: SignIn }) {
   const shares = useLoad(() => api.shares());
   const users = useLoad(() => api.users());
   const volumes = useLoad(() => api.volumes());
@@ -140,6 +141,7 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
       <div style={{ marginTop: 24 }}>
         <UsersSection users={users} signIn={signIn} smb={smb} />
         <GroupsSection users={users.data ?? []} />
+        <FilesInUse />
       </div>
       {editing && volumes.data && users.data && (
         <ShareDialog
@@ -156,7 +158,7 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
           }}
         />
       )}
-      {connecting && <Connect share={connecting} sftpPort={sftpPort} onClose={() => setConnecting(null)} />}
+      {connecting && <Connect share={connecting} sftpPort={sftpPort} nfsLocks={nfsLocks} onClose={() => setConnecting(null)} />}
       {deleting && (
         <Confirm
           title={`Delete share ${deleting.name}?`}
@@ -178,7 +180,9 @@ export function Shares({ sftpPort, nfsPort = 0, smb = false, signIn = { password
 /** SNAPSHOT_DIR is the hidden folder at the top of every share that holds its snapshots (ADR-0029). */
 export const SNAPSHOT_DIR = ".tritondrive-snapshots";
 
-export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: number; onClose: () => void }) {
+/** Connect shows how to reach a share. NFS clients mount with nolock when
+ * the server cannot take their locks (nfsLocks false, ADR-0030). */
+export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share: Share; sftpPort: number; nfsLocks?: boolean; onClose: () => void }) {
   const dav = absolute(share.webdav);
   const host = window.location.hostname;
   const sftp = share.sftp ?? (sftpPort > 0 ? `sftp://${host}:${sftpPort}/${share.name}` : "");
@@ -239,9 +243,10 @@ export function Connect({ share, sftpPort, onClose }: { share: Share; sftpPort: 
         {nfs && (
           <div>
             <div className="copy-label">NFS — Linux and macOS, on your own network</div>
-            <CopyField value={`sudo mount -t nfs -o vers=3,proto=tcp,port=${nfs.port},mountport=${nfs.port},nolock ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFS mount command" />
+            <CopyField value={`sudo mount -t nfs -o vers=3,proto=tcp,port=${nfs.port},mountport=${nfs.port}${nfsLocks ? "" : ",nolock"} ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFS mount command" />
             <p className="muted small" style={{ marginTop: 8 }}>
-              On macOS use <code>-o vers=3,tcp,port={nfs.port},mountport={nfs.port},nolocks</code>. NFS has no passwords: only computers in the networks listed on the share can mount it.
+              On macOS use <code>-o vers=3,tcp,port={nfs.port},mountport={nfs.port}{nfsLocks ? "" : ",nolocks"}</code>. NFS has no passwords: only computers in the networks listed on the share can mount it.
+              {nfsLocks && " Locks taken over NFS hold against every other protocol."}
             </p>
           </div>
         )}
@@ -456,6 +461,105 @@ function GroupsSection({ users }: { users: User[] }) {
           }}
         >
           Permissions that name it stop giving its members anything. Its members and their files stay.
+        </Confirm>
+      )}
+    </Card>
+  );
+}
+
+const PROTOCOL_NAMES: Record<string, string> = { smb: "SMB", nfs: "NFS", webdav: "WebDAV" };
+
+/** lockedRange says which bytes of the file a lock covers. */
+export function lockedRange(l: Pick<HeldLock, "start" | "end">) {
+  if (l.end < 0) return l.start === 0 ? "Whole file" : `From byte ${l.start.toLocaleString()} on`;
+  return l.start === l.end ? `Byte ${l.start.toLocaleString()}` : `Bytes ${l.start.toLocaleString()}–${l.end.toLocaleString()}`;
+}
+
+/** lockKind names a lock's kind as people read it. */
+export function lockKind(kind: string) {
+  return ({ shared: "Shared", exclusive: "Exclusive", write: "Write lock" } as Record<string, string>)[kind] ?? kind;
+}
+
+/** FilesInUse lists the locks clients hold on files, over every protocol,
+ * and releases one a WebDAV or NFS client left behind (ADR-0030). */
+function FilesInUse() {
+  const locks = useLoad(() => api.locks());
+  const [releasing, setReleasing] = useState<HeldLock | null>(null);
+  const toast = useToast();
+  return (
+    <Card
+      title={
+        <span className="row" style={{ gap: 8 }}>
+          <FileLock size={16} aria-hidden />
+          Files in use
+        </span>
+      }
+      subtitle="Locks clients hold on files, over every protocol. Release one a WebDAV or NFS client left behind; an SMB client's locks go when it closes the file."
+      actions={
+        <Button icon={RefreshCw} onClick={() => locks.reload()}>
+          Refresh
+        </Button>
+      }
+    >
+      <div style={{ padding: locks.error ? "12px 18px 0" : 0 }}>
+        <ErrorBanner error={locks.error} />
+      </div>
+      {locks.data?.length === 0 && <p className="muted small" style={{ padding: "0 18px 14px" }}>No files are locked right now.</p>}
+      {!!locks.data?.length && (
+        <table aria-label="Locks">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Held by</th>
+              <th>Lock</th>
+              <th>Since</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {locks.data.map((l) => (
+              <tr key={`${l.file}:${l.protocol}:${l.owner}:${l.start}`}>
+                <td className="mono small" style={{ wordBreak: "break-all" }}>
+                  {l.volume}:{l.path}
+                </td>
+                <td>
+                  {l.holder || `A client over ${PROTOCOL_NAMES[l.protocol] ?? l.protocol}`}
+                </td>
+                <td>
+                  <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                    <Badge>{PROTOCOL_NAMES[l.protocol] ?? l.protocol}</Badge>
+                    <span className="small">
+                      {lockKind(l.kind)} · {lockedRange(l)}
+                    </span>
+                  </span>
+                </td>
+                <td className="muted small" title={new Date(l.since).toLocaleString()}>
+                  {formatAgo(l.since)}
+                </td>
+                <td className="actions-cell">
+                  {l.releasable && (
+                    <Button size="sm" variant="ghost" icon={Unlock} onClick={() => setReleasing(l)} aria-label={`Release the lock on ${l.path}`}>
+                      Release
+                    </Button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {releasing && (
+        <Confirm
+          title={`Release the lock on ${releasing.path}?`}
+          confirmLabel="Release lock"
+          onClose={() => setReleasing(null)}
+          onConfirm={async () => {
+            await api.releaseLock(releasing);
+            toast("ok", `Lock on ${releasing.path} released`);
+            locks.reload();
+          }}
+        >
+          {releasing.holder || "The client"} loses its lock: others can change the file, and changes it then saves may overwrite theirs. Release a lock only when its client is gone.
         </Confirm>
       )}
     </Card>

@@ -118,8 +118,8 @@ docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d
 ```
 
 SMB needs a privileged container (`/dev/fuse` and `SYS_ADMIN`) and the host's
-port 445; NFS (port 2049) has no passwords, so each share lists the networks
-that may mount it. The [operations guide](docs/operations/README.md#smb-and-nfs-shares)
+port 445; NFS (port 2049, with its port mapper on 111 for locks) has no
+passwords, so each share lists the networks that may mount it. The [operations guide](docs/operations/README.md#smb-and-nfs-shares)
 explains both.
 
 Before you rely on it:

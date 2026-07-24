@@ -50,6 +50,12 @@ Changes from upstream:
   not the server. Failed requests are logged at debug level.
 - **AUTH_UNIX credentials** are parsed with their padding. Note that
   `xdr.ReadOpaque` does not skip XDR padding: the handler's file handles
-  must be a multiple of four bytes long (the adapter's are 20).
+  must be a multiple of four bytes long (the adapter's are 20 or 28).
+- **Other programs on the port** (`Server.Programs`): a call to a program
+  number in the map is passed its version, procedure and arguments, with
+  the caller's credentials in the context, and answered with its accept
+  status and reply (`response.accepted`). The adapter serves the lock
+  manager and the status monitor this way (ADR-0030). Upstream answered
+  every program but NFS and MOUNT with PROC_UNAVAIL, and logged an error.
 - The package is renamed `nfsv3`; upstream's tests, helpers and examples
   are left out (the adapter's tests cover what is used).

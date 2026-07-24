@@ -28,6 +28,7 @@ everything else is set up in the web application and kept in the
 | `TD_SFTP_PUBLIC_PORT` | listening port | SFTP port shown in share addresses |
 | `TD_NFS_LISTEN` | `off` | NFS (NFSv3 and MOUNT on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
 | `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
+| `TD_NFS_LOCKS` | `on` | NFS clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)) |
 | `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
@@ -165,9 +166,10 @@ docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d
 `compose.smb.yaml` switches to the `runtime-smb` image and gives it what
 Samba over FUSE needs: `/dev/fuse`, `CAP_SYS_ADMIN`, AppArmor unconfined,
 and a tmpfs at `/run/tritondrive`. It runs as root, unlike the default
-image, and is about 370 MB. It publishes SMB on 445 and NFS on 2049, and
-sets `TD_SMB=on` and `TD_NFS_LISTEN=:2049`. For NFS alone, the default image
-is enough: set `TD_NFS_LISTEN` and publish the port.
+image, and is about 370 MB. It publishes SMB on 445, NFS on 2049 (TCP and
+UDP) and the port mapper on 111 (TCP and UDP), and sets `TD_SMB=on` and
+`TD_NFS_LISTEN=:2049`. For NFS alone, the default image is enough: set
+`TD_NFS_LISTEN` and publish the same ports.
 
 **SMB.**
 
@@ -198,20 +200,27 @@ is enough: set `TD_NFS_LISTEN` and publish the port.
 - **Mounting.** Clients mount with the port given for both NFS and MOUNT:
 
   ```bash
-  sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas:/share /mnt/share
+  sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049 nas:/share /mnt/share
   ```
 
-  On macOS use `-o vers=3,tcp,port=2049,mountport=2049,nolocks`. Windows'
-  NFS client needs a port mapper; use SMB there.
+  On macOS use `-o vers=3,tcp,port=2049,mountport=2049`. Windows' NFS
+  client is untested; use SMB there.
+- **Locks.** NFS clients lock through tritond (ADR-0030). It serves the
+  lock manager on the NFS port and a port mapper on port 111, where clients
+  find it. Their locks hold against every other protocol, and against each
+  other, and outlive a restart of tritond. Publish 111 and 2049 over both
+  TCP and UDP. If port 111 is taken on the host (by its own rpcbind, say),
+  tritond logs it and carries on without NFS locks; clients then mount with
+  `nolock` (`nolocks` on macOS), and *How to connect* says so.
+  `TD_NFS_LOCKS=off` turns NFS locks off.
 
 **What they don't do.**
 
 - **ACLs over NFS.** NFS clients see owners and modes, not ACLs (NFSv3 has
   none); ACCESS answers from the ACLs, so `ls -l` and `test -w` tell the
   truth. See *Owners and permissions*.
-- **NFS locks.** NFS clients mount with locks off, so their own locks stay
-  on each client. They are held to everyone else's (see *Files open over
-  several protocols*).
+- **NFS share reservations.** The DOS share modes an NFS client can ask
+  for are granted, not kept.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
   new ones.
 - **Switching back to the default image.** The default image runs as user
@@ -271,13 +280,20 @@ saving it over another protocol is refused rather than overwriting it.
   clients *permission denied*; the web app says the file is *in use*; SMB
   clients a lock conflict or *access denied*.
 - **Within one protocol** that protocol decides, as it always has: Samba
-  among SMB clients, the WebDAV server among WebDAV clients. NFS clients
-  mount with locks off, so their locks stay on each client.
-- **Locks are kept in memory.** Restarting tritond drops them; Office
-  reopens its files as usual.
-- **Changes show at once over SMB.** A file changed, made, renamed or
-  deleted over another protocol shows its new state straight away. Deletions
-  also refresh Explorer; for new and renamed files press F5.
+  among SMB clients, the WebDAV server among WebDAV clients, tritond's lock
+  manager among NFS clients.
+- **Locks outlive a restart.** WebDAV and NFS clients' locks are saved and
+  held again when tritond starts (ADR-0030). SMB locks are Samba's: a
+  restart restarts Samba, and Office reopens its files as usual.
+- **Who has what locked.** *Shares → Files in use* lists every lock, over
+  every protocol: the file, who holds it, the kind of lock and since when.
+  *Release* frees a file a WebDAV or NFS client left locked -- a laptop
+  that went away, say. Its client isn't told, so release a lock only when
+  its client is gone. An SMB client's locks go when it closes the file.
+- **Changes show at once over SMB, and Explorer refreshes.** A file
+  changed, made, renamed or deleted over another protocol shows its new
+  state straight away, and Explorer windows showing the folder update by
+  themselves.
 - **SMB client caching.** Windows and macOS keep a file's content cached
   while they have it open, and may show the old content of a file changed
   over another protocol until they open it again. For a share people edit

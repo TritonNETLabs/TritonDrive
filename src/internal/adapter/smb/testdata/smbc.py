@@ -13,6 +13,9 @@ lock   tries an exclusive byte-range lock: "locked" or "refused"
 write  tries writing a byte at START: "wrote" or "refused"
 lease  opens asking for a read-write-handle lease: "lease N", N the state
        granted, 0 for none
+notify watches FILE, a folder ("" for the share's), as Explorer does:
+       prints "ready" once it asked, then each change it is told of,
+       "ADDED name" and so on, until none comes for START seconds
 
 Failures the tests expect print "refused" and the NT status; anything else
 raises. smbclient cannot take byte-range locks without SMB1's Unix
@@ -68,12 +71,57 @@ def lease(smb, tid, name):
     return state
 
 
+ACTIONS = {1: 'ADDED', 2: 'REMOVED', 3: 'MODIFIED', 4: 'OLD_NAME', 5: 'NEW_NAME'}
+
+
+def notify(smb, tid, name, idle):
+    """Asks to be told of changes to a folder, again and again, and prints them."""
+    fid = smb.create(tid, name, s3.FILE_LIST_DIRECTORY | s3.FILE_READ_ATTRIBUTES,
+                     s3.FILE_SHARE_READ | s3.FILE_SHARE_WRITE | s3.FILE_SHARE_DELETE, s3.FILE_DIRECTORY_FILE, s3.FILE_OPEN, 0)
+    smb._timeout = idle
+    ready = False
+    while True:
+        packet = smb.SMB_PACKET()
+        packet['Command'] = s3.SMB2_CHANGE_NOTIFY
+        packet['TreeID'] = tid
+        req = s3.SMB2ChangeNotify()
+        req['Flags'] = 0
+        req['OutputBufferLength'] = 8192
+        req['FileID'] = fid
+        req['CompletionFilter'] = (s3.FILE_NOTIFY_CHANGE_FILE_NAME | s3.FILE_NOTIFY_CHANGE_DIR_NAME |
+                                   s3.FILE_NOTIFY_CHANGE_ATTRIBUTES | s3.FILE_NOTIFY_CHANGE_SIZE | s3.FILE_NOTIFY_CHANGE_LAST_WRITE)
+        req['Reserved'] = 0
+        packet['Data'] = req
+        pid = smb.sendSMB(packet)
+        if not ready:
+            print('ready', flush=True)
+            ready = True
+        try:
+            ans = smb.recvSMB(pid)
+        except Exception:
+            return  # quiet for idle seconds
+        if ans['Status'] != 0:
+            print('status %#x' % ans['Status'], flush=True)
+            continue
+        buf = s3.SMB2ChangeNotify_Response(ans['Data'])['Buffer']
+        off = 0
+        while off < len(buf):
+            nxt, action, ln = struct.unpack('<III', buf[off:off + 12])
+            print(ACTIONS.get(action, action), buf[off + 12:off + 12 + ln].decode('utf-16-le'), flush=True)
+            if nxt == 0:
+                break
+            off += nxt
+
+
 def main():
     mode, port, user, pw, name = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
     c = SMBConnection('127.0.0.1', '127.0.0.1', sess_port=port)
     c.login(user, pw)
     tid = c.connectTree('media')
     smb = c.getSMBServer()
+    if mode == 'notify':
+        notify(smb, tid, name, float(sys.argv[6]))
+        return
     if mode == 'lease':
         print('lease', lease(smb, tid, name), flush=True)
         return

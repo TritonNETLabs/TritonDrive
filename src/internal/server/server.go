@@ -162,6 +162,7 @@ type Server struct {
 	fsMu   sync.RWMutex
 	fs     *vfs.FS // nil until a pool exists
 	files  fileWatchers
+	keep   keeper // locks kept across restarts
 	maint  *maintenance
 
 	authMu    sync.Mutex
@@ -231,6 +232,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		s.providers[p.ID] = p
 	}
 	s.bg, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	s.startKeeper()
 	if err := s.openPool(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -249,6 +251,7 @@ func (s *Server) Close() error {
 	}
 	s.stopPool()
 	s.cancel()
+	errs = append(errs, s.closeKeeper())
 	s.fsMu.Lock()
 	if s.fs != nil {
 		errs = append(errs, s.fs.Close())

@@ -42,6 +42,9 @@ const (
 )
 
 func (n *node) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*gofs.Inode, syscall.Errno) {
+	if a, ok := n.c.replaying(ctx, n, name); ok && a.made != nil {
+		return n.child(ctx, *a.made, out), 0
+	}
 	g, p, err := n.resolve(ctx, write)
 	if err != 0 {
 		return nil, n.request("symlink", err)

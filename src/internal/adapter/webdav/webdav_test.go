@@ -12,6 +12,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
@@ -30,6 +31,9 @@ type env struct {
 	vol *vfs.Volume
 	log []string
 	obs *adaptertest.Recorder
+
+	mu sync.Mutex
+	h  *Handler // the handler serving; handler starts another
 }
 
 // newEnv serves two shares of one volume: "docs" (read-write for alice,
@@ -48,7 +52,13 @@ func newEnv(t *testing.T) *env {
 	d.Grant("alice", adapter.Grant{Share: "pub", Volume: vol, Root: "/public", Writable: true})
 	d.Grant("bob", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs"})
 	e := &env{t: t, dir: d, fs: f, vol: vol, obs: &adaptertest.Recorder{}}
-	h := &Handler{Dir: d, Prefix: "/dav", Observe: e.obs, Log: func(r *http.Request, err error) { e.log = append(e.log, err.Error()) }}
+	e.handler()
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		h := e.h
+		e.mu.Unlock()
+		h.ServeHTTP(w, r)
+	})
 	mux := http.NewServeMux()
 	mux.Handle("/dav/", h)
 	mux.Handle("/elsewhere", h) // mounted where its prefix does not match
@@ -56,6 +66,17 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(e.srv.Close)
 	return e
 }
+
+// handler starts a handler afresh, as a restart would, and serves with it.
+func (e *env) handler() *Handler {
+	h := &Handler{Dir: e.dir, Prefix: "/dav", Observe: e.obs, Log: func(r *http.Request, err error) { e.log = append(e.log, err.Error()) }}
+	e.mu.Lock()
+	e.h = h
+	e.mu.Unlock()
+	return h
+}
+
+func (e *env) volumeByName(name string) (*vfs.Volume, error) { return e.fs.Volume(ctx, name) }
 
 func (e *env) do(user, method, path string, body []byte, hdr ...string) *http.Response {
 	e.t.Helper()

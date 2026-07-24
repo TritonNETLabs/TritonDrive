@@ -30,6 +30,10 @@ type Handler struct {
 	// it moved.
 	Observe adapter.Observer
 
+	// Keeper, if set, keeps WebDAV locks across restarts and lets
+	// administrators release them (ADR-0030); run Restore when starting.
+	Keeper adapter.LockKeeper
+
 	mu     sync.Mutex
 	locks  map[string]*volumeLocks // by volume
 	owners atomic.Uint64           // numbers WebDAV locks as lock owners
@@ -111,7 +115,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	locks := &lockSystem{h: h, l: h.volumeLocks(g.Volume.Name()), g: g, ctx: r.Context()}
+	locks := &lockSystem{h: h, l: h.volumeLocks(g.Volume), g: g, ctx: r.Context(), method: r.Method, user: user}
 	dav := &xwebdav.Handler{
 		Prefix:     prefix,
 		FileSystem: FileSystem{Grant: g},

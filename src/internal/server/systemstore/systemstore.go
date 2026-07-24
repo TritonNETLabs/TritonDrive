@@ -255,6 +255,13 @@ type Tx interface {
 	// name and network.
 	NFSGrants() ([]NFSGrant, error)
 
+	// Locks protocols keep across restarts (ADR-0030), each a protocol's
+	// own record under a key of its own. PutLock replaces one; nil data
+	// deletes it. They stay on this node: an export carries them, but a
+	// merge leaves them out.
+	Locks(protocol string) (map[string][]byte, error)
+	PutLock(protocol, key string, data []byte) error
+
 	// Short-lived states. Put removes expired ones; Take returns one and
 	// removes it, whatever its expiry.
 	PutOAuthState(st OAuthState, now time.Time) error

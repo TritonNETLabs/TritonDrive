@@ -126,7 +126,9 @@ several (hard links, ADR-0025). Every file may have an owner, a group and an
 ACL, checked in `vfs` for the user each request acts for, whatever the
 protocol (ADR-0026). Locks live in `vfs` too, so a lock taken over one
 protocol binds the others, and the FUSE mount hears of their changes at
-once (ADR-0028).
+once (ADR-0028); WebDAV and NFS clients' locks outlive restarts, NFS clients
+lock through the server, and the mount replays other protocols' changes so
+Explorer refreshes (ADR-0030).
 
 Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
 users, accounts (credentials sealed by Layer 2), shares and the pool's
@@ -150,7 +152,8 @@ Bottom up, and resist adding adapters early:
    (ADR-0023); symbolic links and extended attributes ✅ (ADR-0024); hard
    links ✅ (ADR-0025); owners and ACLs ✅ (ADR-0026); locks and changes
    across protocols ✅ (ADR-0028); snapshots over every protocol ✅
-   (ADR-0029). Next: cloud KMS.
+   (ADR-0029); locks that last, NFS locks and changes told ✅ (ADR-0030).
+   Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

@@ -492,6 +492,7 @@ describe("Shares", () => {
     let shares: object[] = [];
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": () => shares,
       "GET /api/users": [{ name: "admin", admin: true, created: "" }, { name: "alice", admin: false, created: "" }],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
@@ -532,6 +533,7 @@ describe("Shares", () => {
     const share = { name: "films", volume: "media", path: "/films", access: [{ user: "alice", writable: false }], created: "", webdav: "/dav/films/" };
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": [share],
       "GET /api/users": [{ name: "alice", admin: false, created: "" }],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
@@ -556,6 +558,7 @@ describe("Shares", () => {
   it("manages users", async () => {
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": [],
       "GET /api/users": [{ name: "admin", admin: true, created: "" }],
       "GET /api/volumes": [],
@@ -592,12 +595,13 @@ describe("Shares", () => {
     };
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": [share],
       "GET /api/users": [],
       "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
       "PUT /api/shares/films": (b: unknown) => ({ ...share, ...(b as object) }),
     });
-    render(<Shares sftpPort={0} nfsPort={2049} smb />);
+    render(<Shares sftpPort={0} nfsPort={2049} nfsLocks smb />);
     const card = await screen.findByRole("article", { name: "films" });
     expect(within(card).getByText("WebDAV · SMB · NFS")).toBeInTheDocument();
     expect(within(card).getByText(/192\.168\.1\.0\/24 · read only/)).toBeInTheDocument();
@@ -605,7 +609,8 @@ describe("Shares", () => {
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
     const connect = screen.getByRole("dialog", { name: "Connect to films" });
     expect(within(connect).getAllByText("\\\\nas.example.com\\films").length).toBeGreaterThan(0);
-    expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas.example.com:/films /mnt/films")).toBeInTheDocument();
+    // The server takes NFS clients' locks (ADR-0030): no nolock.
+    expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049 nas.example.com:/films /mnt/films")).toBeInTheDocument();
     await user.click(within(connect).getByRole("button", { name: "Close" }));
 
     await pick(user, "Actions for films", "Edit share");
@@ -627,6 +632,7 @@ describe("Shares", () => {
   it("makes and removes SMB passwords for users", async () => {
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": [],
       "GET /api/users": [{ name: "bob", admin: false, created: "", sso: false, share_password: true, smb_password: true }, { name: "cat", admin: false, created: "", sso: false, share_password: true }],
       "GET /api/volumes": [],
@@ -647,6 +653,7 @@ describe("Shares", () => {
   it("leaves roles to the identity provider", async () => {
     const calls = fakeServer({
       "GET /api/groups": [],
+      "GET /api/locks": [],
       "GET /api/shares": [],
       "GET /api/users": [ssoAdmin, { name: "bob", admin: false, created: "", sso: true, share_password: true }, { ...localAdmin, name: "scanner", admin: false }],
       "GET /api/volumes": [],
@@ -693,6 +700,19 @@ describe("My shares", () => {
     await user.click(screen.getByRole("button", { name: "Remove it" }));
     expect(await screen.findByText("You don't have an SMB password yet.")).toBeInTheDocument();
     expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /api/me/smb-password");
+  });
+
+  it("mounts NFS with nolock when the server cannot take NFS clients' locks", async () => {
+    fakeServer({
+      "GET /api/me/shares": [{ name: "films", volume: "", path: "", access: [], created: "", webdav: "/dav/films/", nfs: "nfs://nas:2049/films" }],
+    });
+    const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
+    render(<MyShares user={bob} sftpPort={0} />);
+    const card = await screen.findByRole("article", { name: "films" });
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "How to connect" }));
+    const connect = screen.getByRole("dialog", { name: "Connect to films" });
+    expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas:/films /mnt/films")).toBeInTheDocument();
   });
 
   it("hides SMB when it is off", async () => {

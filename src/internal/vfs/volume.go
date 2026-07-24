@@ -542,7 +542,7 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	if err := v.fs.meta.Apply(ctx, ch); err != nil {
 		return pathErr("rename", nc, err)
 	}
-	v.fs.tell(ctx, Change{Dir: src.Parent, Name: src.Name, Inode: src.ID}, Change{Dir: dir.ID, Name: name})
+	v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID, OldDir: src.Parent, OldName: src.Name})
 	return nil
 }
 

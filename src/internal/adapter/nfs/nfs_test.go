@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -58,14 +59,15 @@ type env struct {
 	idle  time.Duration
 	srv   *Server
 	addr  string
+	tweak []func(*Config)
 }
 
-func newEnv(t *testing.T, idle time.Duration) *env {
+func newEnv(t *testing.T, idle time.Duration, tweak ...func(*Config)) *env {
 	f, store := vfstest.New(t)
 	vol := vfstest.Volume(t, f, "v")
 	vol.MkdirAll(ctx, "media/sub", 0o755)
 	vol.WriteFile(ctx, "outside.txt", []byte("not shared"), 0o644)
-	e := &env{t: t, fs: f, store: store, vol: vol, hosts: &hosts{}, obs: &adaptertest.Recorder{}, idle: idle}
+	e := &env{t: t, fs: f, store: store, vol: vol, hosts: &hosts{}, obs: &adaptertest.Recorder{}, idle: idle, tweak: tweak}
 	e.hosts.set(e.grant(true))
 	e.start()
 	return e
@@ -76,8 +78,18 @@ func (e *env) grant(writable bool) adapter.Grant {
 }
 
 func (e *env) start() {
-	e.srv = New(Config{Directory: e.hosts, Observe: e.obs, IdleClose: e.idle})
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	cfg := Config{Directory: e.hosts, Observe: e.obs, IdleClose: e.idle}
+	for _, fn := range e.tweak {
+		fn(&cfg)
+	}
+	e.srv = New(cfg)
+	// A port of the test's own choosing is where it listens; the default
+	// is only what the port mapper tells.
+	addr := "127.0.0.1:0"
+	if cfg.Port != 0 && cfg.Port != 2049 {
+		addr = fmt.Sprintf("127.0.0.1:%d", cfg.Port)
+	}
+	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		e.t.Fatal(err)
 	}

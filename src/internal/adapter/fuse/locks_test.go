@@ -123,6 +123,11 @@ func TestLocksThroughTheMount(t *testing.T) {
 		if err := readVia(e.vol, "media/a.txt", 3, 5); err != nil {
 			t.Fatalf("%s: another protocol reads past it: %v", mode, err)
 		}
+		// Administrators see who holds it (ADR-0030).
+		a, _ := e.vol.Stat(ctx, "media/a.txt")
+		if held := e.vol.FileLocks(a.ID); len(held) != 1 || held[0].Holder != "alice over SMB" || held[0].Since.IsZero() {
+			t.Fatalf("%s: locks held = %+v", mode, held)
+		}
 		// Another mount client asks, as Samba does before its I/O.
 		if got := e.must(bob, "python3 "+py+" test media/a.txt 0 3"); got != "write-locked write-locked" {
 			t.Fatalf("%s: a test of the locked range = %q", mode, got)

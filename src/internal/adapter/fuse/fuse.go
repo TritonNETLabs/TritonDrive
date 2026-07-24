@@ -25,7 +25,9 @@
 // attributes, and follows links itself, never out of a share (wide links
 // = no). Samba's byte-range locks reach the volume's lock manager, which
 // holds other protocols to them, and other protocols' changes drop what
-// the kernel cached of them at once (locks.go, ADR-0028).
+// the kernel cached of them at once (locks.go, ADR-0028), and are replayed
+// through the mount, so Samba tells SMB clients watching a folder of them
+// (replay.go, ADR-0030).
 package fuse
 
 import (
@@ -116,7 +118,7 @@ func New(dir string, cfg Config) (*Mount, error) {
 	if cfg.CommitAfter <= 0 {
 		cfg.CommitAfter = 2 * time.Second
 	}
-	c := &config{Config: cfg, open: map[*handle]struct{}{}}
+	c := &config{Config: cfg, dir: dir, open: map[*handle]struct{}{}}
 	srv, err := gofs.Mount(dir, &root{c: c}, &gofs.Options{
 		MountOptions: fuse.MountOptions{
 			AllowOther:  true,
@@ -213,11 +215,14 @@ func (m *Mount) Close() error {
 
 type config struct {
 	Config
+	dir string // where it is mounted
 
 	mu   sync.Mutex
 	open map[*handle]struct{} // files open for writing
 
-	inodes inodes // the kernel's inodes, by volume entry
+	inodes  inodes   // the kernel's inodes, by volume entry
+	shares  sync.Map // the shares the kernel was asked for, by name
+	replays replays  // other protocols' changes, told through the mount
 }
 
 // caller returns the user making the request; "" if there is none.
@@ -375,6 +380,7 @@ func (r *root) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 		return nil, errno(serr)
 	}
 	attr(g.ID, e, &out.Attr)
+	r.c.shares.Store(g.Share, true)
 	n := &node{c: r.c, share: g.Share, shareID: g.ID, id: e.ID}
 	return r.c.inodes.add(e.ID, r.NewInode(ctx, n, gofs.StableAttr{Mode: syscall.S_IFDIR, Ino: out.Attr.Ino})), 0
 }

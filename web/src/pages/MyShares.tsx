@@ -6,7 +6,7 @@ import { Connect, absolute, uncPath } from "./Shares";
 
 /** MyShares is the home page of someone who is not an administrator: the
  * shares they can use, how to connect, and their share password. */
-export function MyShares({ user, sftpPort, smb = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; ssoName?: string }) {
+export function MyShares({ user, sftpPort, smb = false, nfsLocks = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; nfsLocks?: boolean; ssoName?: string }) {
   const shares = useLoad(() => api.myShares());
   const [connecting, setConnecting] = useState<Share | null>(null);
   return (
@@ -61,7 +61,7 @@ export function MyShares({ user, sftpPort, smb = false, ssoName }: { user: User;
           </div>
         )}
       </div>
-      {connecting && <Connect share={connecting} sftpPort={sftpPort} onClose={() => setConnecting(null)} />}
+      {connecting && <Connect share={connecting} sftpPort={sftpPort} nfsLocks={nfsLocks} onClose={() => setConnecting(null)} />}
     </>
   );
 }

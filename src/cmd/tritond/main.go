@@ -9,6 +9,9 @@
 //	TD_NFS_LISTEN    NFS address (NFSv3 and MOUNT    off
 //	                 on one port), e.g. :2049
 //	TD_NFS_PUBLIC_PORT   NFS port shown to people    the listening port
+//	TD_NFS_LOCKS     NFS clients' locks: the lock    on
+//	                 manager over TCP and UDP on the
+//	                 NFS port, and a port mapper on 111
 //	TD_SMB           SMB shares through Samba:       off
 //	                 on needs Linux, root, /dev/fuse and CAP_SYS_ADMIN
 //	                 (the runtime-smb image)
@@ -84,6 +87,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/webui"
 )
 
@@ -122,7 +126,7 @@ func main() {
 type options struct {
 	dataDir, listen, sftpListen, publicURL, kek string
 	nfsListen, smbRunDir                        string
-	smb, pack                                   bool
+	smb, pack, nfsLocks                         bool
 	cacheBytes                                  int64
 	sftpPublicPort, nfsPublicPort, smbPort      int
 	tlsCert, tlsKey                             string
@@ -166,9 +170,9 @@ func loadOptions(env func(string) string) (options, error) {
 	if o.metricsToken != "" && len(o.metricsToken) < 16 {
 		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
 	}
-	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack} {
+	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack, "TD_NFS_LOCKS": &o.nfsLocks} {
 		def := "off"
-		if name == "TD_PACK" {
+		if name == "TD_PACK" || name == "TD_NFS_LOCKS" {
 			def = "on"
 		}
 		switch v := get(name, def); v {
@@ -401,7 +405,7 @@ func healthcheck(env func(string) string) error {
 
 // listening is where a started daemon listens; empty for what is off.
 type listening struct {
-	http, sftp, nfs string
+	http, sftp, nfs, portmap string
 }
 
 // run serves until ctx ends. ready, if set, is told the listening addresses.
@@ -411,6 +415,39 @@ func run(ctx context.Context, env func(string) string, logOut io.Writer, ready f
 		return err
 	}
 	return serve(ctx, o, logOut, ready)
+}
+
+// portmapPort is where NFS clients ask for the lock manager.
+var portmapPort = "111"
+
+// serveNFSLocks serves NFS clients' locks (ADR-0030): it restores those
+// saved, and serves the lock manager and status monitor over UDP on the NFS
+// port and the port mapper on port 111, over TCP and UDP. A port taken --
+// by the host's rpcbind, say -- is logged and left: clients then mount
+// with nolock, as before. It returns the port mapper's address.
+func serveNFSLocks(ctx context.Context, ns *nfs.Server, nfsListen string, volume func(string) (*vfs.Volume, error), log *slog.Logger) string {
+	if err := ns.Restore(ctx, volume); err != nil {
+		log.Warn("NFS: restoring clients' locks", "err", err)
+	}
+	host, _, _ := net.SplitHostPort(nfsListen)
+	pmap := net.JoinHostPort(host, portmapPort)
+	if pc, err := net.ListenPacket("udp", nfsListen); err != nil {
+		log.Warn("NFS: the NFS port is taken over UDP; clients' reboot notices go unheard, so a rebooted client's locks stay until released", "err", err)
+	} else {
+		go ns.ServeUDP(pc)
+	}
+	l, err := net.Listen("tcp", pmap)
+	if err != nil {
+		log.Warn("NFS: the port mapper's port "+pmap+" is taken; NFS clients cannot lock, and mount with nolock", "err", err)
+		return ""
+	}
+	go ns.ServePortmapper(l)
+	if pc, err := net.ListenPacket("udp", pmap); err != nil {
+		log.Warn("NFS: the port mapper's port "+pmap+" is taken over UDP; clients asking over UDP mount with nolock", "err", err)
+	} else {
+		go ns.ServePortmapperUDP(pc)
+	}
+	return l.Addr().String()
 }
 
 // listen opens a protocol's listener unless addr is "off", and returns it
@@ -475,13 +512,44 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		}()
 	}
 
+	// Saved locks find their volumes again (ADR-0030); without a pool they
+	// stay saved for the next start.
+	volume := func(name string) (*vfs.Volume, error) {
+		f, err := srv.FS()
+		if err != nil {
+			return nil, err
+		}
+		return f.Volume(ctx, name)
+	}
+	var ns *nfs.Server
+	var portmap string
+	if nfsLn != nil {
+		cfg := nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nfsPort}
+		if o.nfsLocks {
+			cfg.Keeper = srv
+		}
+		ns = nfs.New(cfg)
+		defer func() {
+			if err := ns.Close(); err != nil {
+				log.Warn("NFS: committing open files failed", "err", err)
+			}
+		}()
+		if o.nfsLocks {
+			portmap = serveNFSLocks(ctx, ns, o.nfsListen, volume, log)
+		}
+	}
+
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
-		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, Log: log}
+		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", SMB: o.smb, Log: log}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", metrics.API(api.Handler()))
-	mux.Handle("/dav/", &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Log: func(r *http.Request, err error) {
+	dav := &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Keeper: srv, Log: func(r *http.Request, err error) {
 		log.Debug("webdav", "method", r.Method, "path", r.URL.Path, "err", err)
-	}})
+	}}
+	if err := dav.Restore(ctx, volume); err != nil {
+		log.Warn("WebDAV: restoring clients' locks", "err", err)
+	}
+	mux.Handle("/dav/", dav)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	mux.Handle("GET /metrics", observability.Protect(o.metricsToken, metrics.Handler()))
 	mux.Handle("/", webui.Handler())
@@ -518,18 +586,16 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		go func() { errs <- ss.Serve(ctx, sftpLn) }()
 		at.sftp = sftpLn.Addr().String()
 	}
-	var ns *nfs.Server
-	if nfsLn != nil {
-		ns = nfs.New(nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log})
+	if ns != nil {
 		go func() { errs <- ns.Serve(nfsLn) }()
-		at.nfs = nfsLn.Addr().String()
+		at.nfs, at.portmap = nfsLn.Addr().String(), portmap
 	}
 	signIn := "password"
 	if o.oidc != nil {
 		signIn = "oidc " + o.oidc.Issuer
 	}
-	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "data", o.dataDir, "sign_in", signIn,
-		"metrics", o.metricsToken != "")
+	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "portmap", at.portmap, "data", o.dataDir,
+		"sign_in", signIn, "metrics", o.metricsToken != "")
 	if ready != nil {
 		ready(at)
 	}
@@ -545,11 +611,6 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	hs.Shutdown(shutdown)
 	if ss != nil {
 		ss.Shutdown(shutdown)
-	}
-	if ns != nil {
-		if err := ns.Close(); err != nil {
-			log.Warn("NFS: committing open files failed", "err", err)
-		}
 	}
 	if errors.Is(runErr, http.ErrServerClosed) || errors.Is(runErr, sftp.ErrClosed) {
 		runErr = nil

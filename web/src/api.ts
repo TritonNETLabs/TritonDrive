@@ -23,6 +23,26 @@ export interface Group {
   created: string;
 }
 
+/** A lock a client holds on a file, over any protocol (ADR-0030). */
+export interface HeldLock {
+  volume: string;
+  path: string;
+  file: number;
+  protocol: "smb" | "nfs" | "webdav" | string;
+  /** The holder's id, a 64-bit number, so a string. */
+  owner: string;
+  /** Who holds it, as its protocol knows them: "alice over WebDAV". */
+  holder: string;
+  kind: "shared" | "exclusive" | "write" | string;
+  start: number;
+  /** The last byte locked; -1 for the end of the file. */
+  end: number;
+  since: string;
+  expires?: string;
+  /** Administrators may release it: WebDAV's and NFS's. */
+  releasable: boolean;
+}
+
 /** A user or group in permissions; name is absent for one deleted since. */
 export interface IdRef {
   id: number;
@@ -85,6 +105,8 @@ export interface State {
   sftp_port: number;
   /** 0 when NFS is off. */
   nfs_port?: number;
+  /** Whether NFS clients can lock: else they mount with nolock (ADR-0030). */
+  nfs_locks?: boolean;
   /** Whether SMB shares are on. */
   smb?: boolean;
   sign_in: SignIn;
@@ -444,6 +466,8 @@ export const api = {
   createGroup: (name: string, members: string[]) => request<Group>("POST", "/api/groups", { name, members }),
   setGroupMembers: (name: string, members: string[]) => request<Group>("PUT", `/api/groups/${enc(name)}`, { members }),
   deleteGroup: (name: string) => request<void>("DELETE", `/api/groups/${enc(name)}`),
+  locks: () => request<HeldLock[]>("GET", "/api/locks"),
+  releaseLock: (l: HeldLock) => request<void>("POST", "/api/locks/release", { file: l.file, protocol: l.protocol, owner: l.owner }),
   permissions: (volume: string, path: string, snapshot?: number) =>
     request<Permissions>("GET", `/api/files/${enc(volume)}/permissions?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
   setPermissions: (volume: string, path: string, update: PermissionsUpdate) =>

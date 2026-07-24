@@ -5,7 +5,9 @@ package fuse
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -28,8 +30,10 @@ import (
 // Changes other protocols make reach the kernel at once: the mount drops
 // what the kernel cached of the names, attributes and pages they touch
 // (Config.Changes), so Samba never serves an old size, old content or a
-// deleted name. Its own changes the kernel saw happen; two shares of one
-// folder still see each other's within CacheFor.
+// deleted name; and replays them through itself, so Samba tells SMB
+// clients watching the folder (replay.go, ADR-0030). Its own changes the
+// kernel saw happen; two shares of one folder still see each other's
+// within CacheFor.
 
 var (
 	_ gofs.FileGetlker     = (*handle)(nil)
@@ -106,7 +110,12 @@ func (h *handle) setlk(ctx context.Context, owner uint64, lk *fuse.FileLock, wai
 	}
 	h.owners[owner] = true
 	h.lockMu.Unlock()
-	err := h.vol.Lock(ctx, h.n.id, vfs.Lock{Owner: o, Kind: lockKind(lk), Start: start, End: end}, wait)
+	// Administrators see who holds it (ADR-0030).
+	holder := h.n.c.caller(ctx)
+	if holder != "" {
+		holder += " over " + strings.ToUpper(h.n.c.Protocol)
+	}
+	err := h.vol.Lock(ctx, h.n.id, vfs.Lock{Owner: o, Holder: holder, Kind: lockKind(lk), Start: start, End: end}, wait)
 	switch {
 	case err == nil:
 		return 0
@@ -189,9 +198,9 @@ func (n *node) OnForget() { n.c.inodes.remove(n.id, n.EmbeddedInode()) }
 const changeQueue = 4096
 
 // watch drops from the kernel's caches what other protocols' changes
-// touch, one change after another on a goroutine of its own: telling the
-// kernel waits for requests on the same files to finish. It returns a
-// function that stops it.
+// touch, and replays them, one change after another on a goroutine of its
+// own: telling the kernel waits for requests on the same files to finish.
+// It returns a function that stops it.
 func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	q := make(chan vfs.Change, changeQueue)
 	unsub := changes(func(ch vfs.Change) {
@@ -207,12 +216,32 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	quit, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
+		// The mount knows the replay's calls by this thread (replay.go).
+		runtime.LockOSThread()
+		c.replays.thread.Store(int64(syscall.Gettid()))
+		var batch []vfs.Change
 		for {
 			select {
 			case ch := <-q:
-				c.drop(ch)
+				batch = append(batch[:0], ch)
 			case <-quit:
 				return
+			}
+			for len(batch) < changeQueue && len(q) > 0 {
+				batch = append(batch, <-q)
+			}
+			// A file changed many times is touched once, after the last.
+			last := map[int64]int{}
+			for i, ch := range batch {
+				if touches(ch) {
+					last[ch.Inode] = i
+				}
+			}
+			for i, ch := range batch {
+				c.drop(ch)
+				if !touches(ch) || last[ch.Inode] == i {
+					c.replay(ch)
+				}
 			}
 		}
 	}()
@@ -223,7 +252,8 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	}
 }
 
-// drop tells the kernel to forget what it cached of a change.
+// drop tells the kernel to forget what it cached of a change. A name gone
+// is deleted in the kernel when the change is replayed (replay.go).
 func (c *config) drop(ch vfs.Change) {
 	if ch.Inode != 0 && !ch.Gone {
 		off := int64(-1) // attributes only
@@ -234,22 +264,25 @@ func (c *config) drop(ch vfs.Change) {
 			in.NotifyContent(off, 0)
 		}
 	}
-	if ch.Dir == 0 {
+	if ch.OldDir != 0 {
+		for _, dir := range c.inodes.get(ch.OldDir) {
+			dir.NotifyEntry(ch.OldName)
+		}
+	}
+	if ch.Dir == 0 || ch.Removed {
 		return
 	}
-	var gone []*gofs.Inode
-	if ch.Gone {
-		gone = c.inodes.get(ch.Inode)
-	}
 	for _, dir := range c.inodes.get(ch.Dir) {
-		// A deleted entry is deleted in the kernel too, which tells
-		// inotify -- and Samba's change notifications -- of it. That fails
-		// for a directory the kernel knows children of; dropping the name
-		// then has to do.
-		if kid := sameShare(dir, gone); kid != nil && dir.NotifyDelete(ch.Name, kid) == 0 {
-			continue
-		}
 		dir.NotifyEntry(ch.Name)
+	}
+}
+
+// forget deletes a name in the kernel without replaying it: the entry,
+// where the kernel knows it -- which fails for a directory it knows
+// children of -- or else the name. Neither tells inotify.
+func (c *config) forget(dir *gofs.Inode, name string, gone []*gofs.Inode) {
+	if kid := sameShare(dir, gone); kid == nil || dir.NotifyDelete(name, kid) != 0 {
+		dir.NotifyEntry(name)
 	}
 }
 

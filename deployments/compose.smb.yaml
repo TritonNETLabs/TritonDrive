@@ -27,8 +27,11 @@ services:
     tmpfs:
       - /run/tritondrive
     ports:
-      - "445:445"   # SMB
-      - "2049:2049" # NFS
+      - "445:445"       # SMB
+      - "2049:2049"     # NFS, and its lock manager over TCP
+      - "2049:2049/udp" # NFS's lock manager over UDP (ADR-0030)
+      - "111:111"       # the port mapper, where NFS clients find it
+      - "111:111/udp"
     environment:
       TD_SMB: "on"
       TD_NFS_LISTEN: ":2049"

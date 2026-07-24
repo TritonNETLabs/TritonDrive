@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -37,10 +39,13 @@ func TestOptions(t *testing.T) {
 	if !o.pack {
 		t.Fatal("packing small blocks is on by default (ADR-0022)")
 	}
+	if !o.nfsLocks {
+		t.Fatal("NFS clients' locks are on by default (ADR-0030)")
+	}
 	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222",
-		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td", "TD_PACK": "off"}))
+		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_NFS_LOCKS": "off", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td", "TD_PACK": "off"}))
 	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 ||
-		o.nfsListen != ":2049" || o.nfsPublicPort != 20490 || !o.smb || o.smbPort != 4450 || o.smbRunDir != "/tmp/td" || o.pack {
+		o.nfsListen != ":2049" || o.nfsPublicPort != 20490 || o.nfsLocks || !o.smb || o.smbPort != 4450 || o.smbRunDir != "/tmp/td" || o.pack {
 		t.Fatalf("options = %+v, %v", o, err)
 	}
 	for name, m := range map[string]map[string]string{
@@ -54,6 +59,7 @@ func TestOptions(t *testing.T) {
 		"bad smb port": {"TD_SMB_PORT": "x"},
 		"smb yes":      {"TD_SMB": "yes"},
 		"pack maybe":   {"TD_PACK": "maybe"},
+		"nfs locks?":   {"TD_NFS_LOCKS": "yes"},
 		"sqlite url":   {"TD_DATABASE_URL": "postgres://db/tritondrive"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
@@ -199,11 +205,11 @@ func TestKeys(t *testing.T) {
 
 // daemon runs tritond on loopback ports in a temporary data directory.
 type daemon struct {
-	t               *testing.T
-	o               options
-	http, sftp, nfs string
-	cancel          context.CancelFunc
-	done            chan error
+	t                        *testing.T
+	o                        options
+	http, sftp, nfs, portmap string
+	cancel                   context.CancelFunc
+	done                     chan error
 }
 
 func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
@@ -222,7 +228,7 @@ func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	go func() { d.done <- serve(ctx, o, io.Discard, func(a listening) { addrs <- a }) }()
 	select {
 	case a := <-addrs:
-		d.http, d.sftp, d.nfs = "http://"+a.http, a.sftp, a.nfs
+		d.http, d.sftp, d.nfs, d.portmap = "http://"+a.http, a.sftp, a.nfs, a.portmap
 	case err := <-d.done:
 		t.Fatalf("daemon did not start: %v", err)
 	case <-time.After(30 * time.Second):
@@ -383,6 +389,20 @@ func TestNASEndToEnd(t *testing.T) {
 	if len(strings.TrimSpace(key["key"])) != 64 {
 		t.Fatalf("recovery key = %q", key["key"])
 	}
+	// A WebDAV client locks a file -- and its lock outlives the restart
+	// (ADR-0030).
+	lock, _ := http.NewRequest("LOCK", d.http+"/dav/photos/beach.jpg", strings.NewReader(`<?xml version="1.0"?>
+<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>laptop</D:owner></D:lockinfo>`))
+	lock.SetBasicAuth("alice", "alice-password")
+	lock.Header.Set("Timeout", "Second-3600")
+	resp, err := c.hc.Do(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Lock-Token") == "" {
+		t.Fatalf("LOCK: %s", resp.Status)
+	}
 
 	// Restart: everything is still there.
 	d.stop()
@@ -397,6 +417,71 @@ func TestNASEndToEnd(t *testing.T) {
 	if pool["name"] != "home" || pool["health"] != "healthy" || pool["last_snapshot"] == nil {
 		t.Fatalf("pool after restart = %v", pool)
 	}
+	// The lock holds still; an administrator sees and releases it.
+	c.do("PUT", "/dav/photos/beach.jpg", []byte("over it"), 423, nil, "alice", "alice-password")
+	var held []map[string]any
+	c.do("GET", "/api/locks", nil, 200, &held)
+	if len(held) != 1 || held[0]["volume"] != "family" || held[0]["path"] != "/photos/beach.jpg" || held[0]["protocol"] != "webdav" ||
+		held[0]["holder"] != "alice over WebDAV" || held[0]["releasable"] != true {
+		t.Fatalf("locks after restart = %v", held)
+	}
+	c.do("POST", "/api/locks/release", map[string]any{"file": held[0]["file"], "protocol": "webdav", "owner": held[0]["owner"]}, 204, nil)
+	c.do("PUT", "/dav/photos/beach.jpg", []byte("over it"), 201, nil, "alice", "alice-password")
+}
+
+// TestNFSLocksServed: with NFS on, the port mapper tells clients where the
+// lock manager is -- the NFS port people reach -- so they lock without
+// nolock (ADR-0030).
+func TestNFSLocksServed(t *testing.T) {
+	defer func(p string) { portmapPort = p }(portmapPort)
+	portmapPort = "0" // a free port: 111 may be taken, or wanted by another test
+	d := startDaemon(t, t.TempDir(), func(o *options) { o.nfsListen, o.nfsPublicPort, o.nfsLocks = "127.0.0.1:0", 20490, true })
+	if d.portmap == "" {
+		t.Fatal("no port mapper")
+	}
+	var state map[string]any
+	newClient(t, d.http).do("GET", "/api/state", nil, 200, &state)
+	if state["nfs_locks"] != true {
+		t.Fatalf("state = %v", state)
+	}
+	for _, prog := range []uint32{100003, 100021} { // NFS, the lock manager
+		if got := getport(t, d.portmap, prog, map[uint32]uint32{100003: 3, 100021: 4}[prog]); got != 20490 {
+			t.Errorf("the port mapper puts program %d at %d, want 20490", prog, got)
+		}
+	}
+	// Off, there is no port mapper: clients mount with nolock.
+	d = startDaemon(t, t.TempDir(), func(o *options) { o.nfsListen = "127.0.0.1:0" })
+	if d.portmap != "" {
+		t.Fatalf("a port mapper at %s with NFS locks off", d.portmap)
+	}
+}
+
+// getport asks a port mapper (RFC 1833, version 2) where a program's
+// version is over TCP.
+func getport(t *testing.T, addr string, prog, vers uint32) uint32 {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	call := binary.BigEndian.AppendUint32(nil, 0)
+	for _, x := range []uint32{7, 0, 2, 100000, 2, 3, 0, 0, 0, 0, prog, vers, 6, 0} { // xid, CALL, RPC 2, PMAP 2, GETPORT, no auth; TCP
+		call = binary.BigEndian.AppendUint32(call, x)
+	}
+	binary.BigEndian.PutUint32(call, 1<<31|uint32(len(call)-4))
+	if _, err := c.Write(call); err != nil {
+		t.Fatal(err)
+	}
+	reply := make([]byte, 4+7*4)
+	if _, err := io.ReadFull(c, reply); err != nil {
+		t.Fatal(err)
+	}
+	if stat := binary.BigEndian.Uint32(reply[4+6*4-4:]); stat != 0 {
+		t.Fatalf("GETPORT: accept_stat %d", stat)
+	}
+	return binary.BigEndian.Uint32(reply[4+6*4:])
 }
 
 func TestPortsInUse(t *testing.T) {

@@ -140,6 +140,14 @@ var migrations = []string{
 
 	// 5: shares whose SMB clients may not cache files (ADR-0028).
 	`ALTER TABLE shares ADD COLUMN smb_no_caching INTEGER NOT NULL DEFAULT 0;`,
+
+	// 6: locks kept across restarts (ADR-0030).
+	`CREATE TABLE locks (
+		protocol TEXT NOT NULL,
+		key      TEXT NOT NULL,
+		data     BLOB NOT NULL,
+		PRIMARY KEY (protocol, key)
+	) WITHOUT ROWID;`,
 }
 
 // Store is the SQLite system store.
@@ -384,6 +392,36 @@ func (t *txn) DeleteSetting(key string) error {
 
 func (t *txn) SetSetting(key string, value []byte) error {
 	_, err := t.exec(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// ---- Locks -------------------------------------------------------------------------
+
+func (t *txn) Locks(protocol string) (map[string][]byte, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT key, data FROM locks WHERE protocol = ?`, protocol)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]byte{}
+	for rows.Next() {
+		var k string
+		var d []byte
+		if err := rows.Scan(&k, &d); err != nil {
+			return nil, err
+		}
+		out[k] = d
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) PutLock(protocol, key string, data []byte) error {
+	if data == nil {
+		_, err := t.exec(`DELETE FROM locks WHERE protocol = ? AND key = ?`, protocol, key)
+		return err
+	}
+	_, err := t.exec(`INSERT INTO locks (protocol, key, data) VALUES (?, ?, ?) ON CONFLICT (protocol, key) DO UPDATE SET data = excluded.data`,
+		protocol, key, data)
 	return err
 }
 
