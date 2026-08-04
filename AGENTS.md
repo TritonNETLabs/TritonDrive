@@ -32,7 +32,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R15: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  L3-R1–R18: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
@@ -48,7 +48,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Tests needing root and `/dev/fuse` run in the `shares` compose service
   and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R13: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R16: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -159,9 +159,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   saves them ("nfs4" records), and releases those not reclaimed when the
   grace period ends. Kernel tests use nfs4-acl-tools (shares image).
 - Not done yet, in rough priority order:
-  - Repacking small blocks stored before packing. NFSv4 delegations and
-    waiting-lock callbacks (CB_NOTIFY_LOCK); macOS's NFSv4.1 client is
-    untested.
+  - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
+    macOS's NFSv4.1 client is untested.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs

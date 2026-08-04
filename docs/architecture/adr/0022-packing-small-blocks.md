@@ -78,6 +78,8 @@ history included.
   snapshot carries; recovery by scanning alone (no snapshot) cannot find
   pieces. Packs are not self-describing on purpose: a header would show
   providers the sizes packing hides.
-- Not done: repacking small blocks stored before packing; reading a whole
-  pack into the cache when one piece is read, so neighbours come from
-  cache.
+- Small blocks stored while packing is off (`TD_PACK=off`, or no cache)
+  stay one block each when it is turned on: they are not repacked. No pool
+  predates packing, and with packing on every small block is packed, so
+  repacking is not planned (decided 2026-11-28). Reading a whole pack into
+  the cache when one piece is read came with ADR-0023.

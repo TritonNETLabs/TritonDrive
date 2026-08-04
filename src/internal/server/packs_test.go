@@ -26,12 +26,17 @@ func slowMemory() Provider {
 // Real block sizes, so each small file is one block. It reports how long
 // the writes took, how long until everything was on the providers, and
 // how many blocks the pool stored.
+//
+// What it checks is counted, not timed, so a busy machine cannot fail it:
+// with packing, the writes make no requests to the providers -- a small
+// file is acknowledged once journalled -- and the pool stores far fewer
+// blocks. Times are only held to packing not being slower.
 func TestSmallFilesOverASlowProvider(t *testing.T) {
 	if testing.Short() {
 		t.Skip("measures time")
 	}
 	const files, size = 40, 20 << 10
-	run := func(pack bool) (writes, stored time.Duration, blocks int64) {
+	run := func(pack bool) (writes, stored time.Duration, requests, blocks int64) {
 		c := &clock{t: time.Now().UTC()}
 		cfg := testConfig(t, vfstest.Keys(t), t.TempDir(), c)
 		cfg.Crypto = crypto.Options{} // the real geometry
@@ -54,6 +59,15 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 		}
 		s.CreateVolume(ctx, "v", "parity", 0)
 		v, _ := s.Volume(ctx, "v")
+		// The accounts' requests so far; the clock stands still, so one
+		// window holds them all.
+		sent := func() (n int64) {
+			for _, name := range names {
+				n += s.Metrics().Accounts.Window(name, 60).Requests
+			}
+			return n
+		}
+		before := sent()
 		start := time.Now()
 		for i := range files {
 			if err := v.WriteFile(ctx, fmt.Sprintf("f%02d", i), bytes.Repeat([]byte{byte(i)}, size), 0o644); err != nil {
@@ -61,20 +75,27 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 			}
 		}
 		writes = time.Since(start)
+		requests = sent() - before
 		waitFor(t, "everything on the providers", func() bool {
 			ps, err := s.PoolStatus(ctx)
 			return err == nil && ps.Packs != nil && ps.Packs.WaitingBlocks == 0
 		})
 		stored = time.Since(start)
 		ps, _ := s.PoolStatus(ctx)
-		return writes, stored, ps.Blocks
+		return writes, stored, requests, ps.Blocks
 	}
-	offW, offS, offB := run(false)
-	onW, onS, onB := run(true)
-	t.Logf("%d files of %d KiB, 50 ms a request: packing off %v to write, %v stored, %d blocks; on %v to write, %v stored, %d blocks",
-		files, size>>10, offW.Round(time.Millisecond), offS.Round(time.Millisecond), offB, onW.Round(time.Millisecond), onS.Round(time.Millisecond), onB)
-	if onW*3 > offW || onB*4 > offB {
-		t.Fatalf("packing did not pay: writes %v against %v, %d blocks against %d", onW, offW, onB, offB)
+	offW, offS, offR, offB := run(false)
+	onW, onS, onR, onB := run(true)
+	t.Logf("%d files of %d KiB, 50 ms a request: packing off %v to write (%d requests meanwhile), %v stored, %d blocks; on %v to write (%d requests), %v stored, %d blocks",
+		files, size>>10, offW.Round(time.Millisecond), offR, offS.Round(time.Millisecond), offB, onW.Round(time.Millisecond), onR, onS.Round(time.Millisecond), onB)
+	if offR < files || onR*4 > offR {
+		t.Errorf("the writes waited for the providers: %d requests with packing against %d without", onR, offR)
+	}
+	if onB*4 > offB {
+		t.Errorf("packing stored %d blocks against %d", onB, offB)
+	}
+	if onW > offW {
+		t.Errorf("packing was slower: writes %v against %v", onW, offW)
 	}
 }
 

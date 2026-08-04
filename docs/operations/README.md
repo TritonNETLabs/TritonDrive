@@ -453,7 +453,8 @@ disk instead of one request per file.
 
 Deleting files leaves gaps in packs; hourly, packs less than half full are
 rewritten and the old ones deleted after the usual grace period. Files
-written before packing are left as they are.
+written while packing was off (`TD_PACK=off`) stay one object each when it
+is turned on: they are not repacked.
 
 ## Keep the recovery key
 

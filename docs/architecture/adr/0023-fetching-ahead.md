@@ -107,5 +107,5 @@ ahead, and all 160 were read.
   as before.
 - The neighbour window is per node and in memory. After a restart the first
   miss in a pack is read alone again.
-- Small files written before packing (one block each) still cost one request
-  each.
+- Small files written while packing was off (one block each) still cost one
+  request each.
