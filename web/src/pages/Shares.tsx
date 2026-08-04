@@ -180,8 +180,10 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
 /** SNAPSHOT_DIR is the hidden folder at the top of every share that holds its snapshots (ADR-0029). */
 export const SNAPSHOT_DIR = ".tritondrive-snapshots";
 
-/** Connect shows how to reach a share. NFS clients mount with nolock when
- * the server cannot take their locks (nfsLocks false, ADR-0030). */
+/** Connect shows how to reach a share. Linux mounts over NFSv4.2, which
+ * carries locks, extended attributes and ACLs (ADR-0031); macOS and older
+ * systems over NFSv3, with nolock when the server cannot take their locks
+ * (nfsLocks false, ADR-0030). */
 export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share: Share; sftpPort: number; nfsLocks?: boolean; onClose: () => void }) {
   const dav = absolute(share.webdav);
   const host = window.location.hostname;
@@ -242,11 +244,16 @@ export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share:
         )}
         {nfs && (
           <div>
-            <div className="copy-label">NFS — Linux and macOS, on your own network</div>
-            <CopyField value={`sudo mount -t nfs -o vers=3,proto=tcp,port=${nfs.port},mountport=${nfs.port}${nfsLocks ? "" : ",nolock"} ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFS mount command" />
+            <div className="copy-label">NFS — Linux, on your own network</div>
+            <CopyField value={`sudo mount -t nfs -o vers=4.2,port=${nfs.port} ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFS mount command" />
             <p className="muted small" style={{ marginTop: 8 }}>
-              On macOS use <code>-o vers=3,tcp,port={nfs.port},mountport={nfs.port}{nfsLocks ? "" : ",nolocks"}</code>. NFS has no passwords: only computers in the networks listed on the share can mount it.
-              {nfsLocks && " Locks taken over NFS hold against every other protocol."}
+              NFSv4.2 locks files against every other protocol, and keeps extended attributes and ACLs (<code>getfattr</code>, <code>nfs4_getfacl</code>). NFS has no passwords: only computers in the networks listed on the share can mount it.
+            </p>
+            <div className="copy-label" style={{ marginTop: 12 }}>NFSv3 — macOS, and systems without NFSv4.2</div>
+            <CopyField value={`sudo mount -t nfs -o vers=3,proto=tcp,port=${nfs.port},mountport=${nfs.port}${nfsLocks ? "" : ",nolock"} ${nfs.host}:/${nfs.share} /mnt/${nfs.share}`} label="NFSv3 mount command" />
+            <p className="muted small" style={{ marginTop: 8 }}>
+              On macOS use <code>-o vers=3,tcp,port={nfs.port},mountport={nfs.port}{nfsLocks ? "" : ",nolocks"}</code>.
+              {nfsLocks ? " Locks taken over NFSv3 hold against every other protocol too." : " The server cannot take NFSv3 clients' locks: they lock only on their own computer."}
             </p>
           </div>
         )}

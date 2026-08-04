@@ -22,6 +22,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
@@ -449,10 +451,137 @@ func TestNFSLocksServed(t *testing.T) {
 			t.Errorf("the port mapper puts program %d at %d, want 20490", prog, got)
 		}
 	}
-	// Off, there is no port mapper: clients mount with nolock.
+	if got := getport(t, d.portmap, 100003, 4); got != 20490 {
+		t.Errorf("the port mapper puts NFSv4 at %d, want 20490", got)
+	}
+	nfs4Served(t, d.nfs)
+	// Off, there is no port mapper: NFSv3 clients mount with nolock.
+	// NFSv4 is there all the same.
 	d = startDaemon(t, t.TempDir(), func(o *options) { o.nfsListen = "127.0.0.1:0" })
 	if d.portmap != "" {
 		t.Fatalf("a port mapper at %s with NFS locks off", d.portmap)
+	}
+	nfs4Served(t, d.nfs)
+}
+
+// nfs4Served checks the NFS port serves NFSv4.2 (ADR-0031): a client sets
+// up a session and lists the pseudo-root.
+func nfs4Served(t *testing.T, addr string) {
+	t.Helper()
+	nc, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := nfs4client.New(nc)
+	defer c.Close()
+	c.MinorVersion = 2
+	if err := c.Setup("tritond test", false); err != nil {
+		t.Fatalf("NFSv4: %v", err)
+	}
+	b, slot := c.Seq()
+	b.Op(nfsv4.OpPutRootFH)
+	r, err := c.DoSeq(b, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.Next(nfsv4.OpPutRootFH); st != nfsv4.OK || err != nil {
+		t.Fatalf("PUTROOTFH: %v, %v", st, err)
+	}
+}
+
+// TestNFSv4LocksAcrossRestarts: an NFSv4 client's lock is saved, held
+// again when tritond starts -- with NFSv3's locks off, too -- and listed
+// and released by an administrator (ADR-0031).
+func TestNFSv4LocksAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	nfsOn := func(o *options) { o.nfsListen = "127.0.0.1:0" }
+	d := startDaemon(t, dir, nfsOn)
+	c := newClient(t, d.http)
+	c.do("POST", "/api/setup", map[string]string{"username": "admin", "password": "correct horse"}, 201, nil)
+	for i := 1; i <= 3; i++ {
+		c.do("POST", "/api/accounts", map[string]any{"name": fmt.Sprintf("disk%d", i), "provider": "folder",
+			"settings": map[string]string{"path": filepath.Join(dir, fmt.Sprintf("cloud%d", i))}}, 201, nil)
+	}
+	c.do("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1", "disk2", "disk3"}}, 200, nil)
+	c.do("POST", "/api/volumes", map[string]any{"name": "family", "profile": "parity"}, 201, nil)
+	c.do("POST", "/api/shares", map[string]any{"name": "media", "volume": "family", "path": "/media",
+		"nfs_clients": []map[string]any{{"network": "127.0.0.1/32", "writable": true}}}, 201, nil)
+
+	// A client makes a file and locks it.
+	nc, err := net.DialTimeout("tcp", d.nfs, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nfs := nfs4client.New(nc)
+	defer nfs.Close()
+	nfs.MinorVersion = 2
+	if err := nfs.Setup("laptop", false); err != nil {
+		t.Fatal(err)
+	}
+	ok := func(r *nfs4client.Result, ops ...nfsv4.Op) {
+		t.Helper()
+		for _, op := range ops {
+			if st, err := r.Next(op); st != nfsv4.OK || err != nil {
+				t.Fatalf("%v: %v, %v", op, st, err)
+			}
+		}
+	}
+	b, slot := nfs.Seq()
+	b.Op(nfsv4.OpPutRootFH)
+	b.Op(nfsv4.OpLookup).String("media")
+	e := b.Op(nfsv4.OpOpen)
+	e.Uint32(0)
+	e.Uint32(3) // read and write
+	e.Uint32(0)
+	e.Uint64(0)
+	e.String("open owner")
+	e.Uint32(1) // create,
+	e.Uint32(0) // unchecked,
+	e.Uint32(0) // with no attributes
+	e.Opaque(nil)
+	e.Uint32(0) // by name
+	e.String("notes.txt")
+	r, err := nfs.DoSeq(b, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok(r, nfsv4.OpPutRootFH, nfsv4.OpLookup, nfsv4.OpOpen)
+	open := r.D.FixedOpaque(16)
+	b, slot = nfs.Seq()
+	b.Op(nfsv4.OpPutRootFH)
+	b.Op(nfsv4.OpLookup).String("media")
+	b.Op(nfsv4.OpLookup).String("notes.txt")
+	e = b.Op(nfsv4.OpLock)
+	e.Uint32(2) // a write lock,
+	e.Bool(false)
+	e.Uint64(0)
+	e.Uint64(10)
+	e.Bool(true) // for a new lock owner
+	e.Uint32(0)
+	e.FixedOpaque(open)
+	e.Uint32(0)
+	e.Uint64(nfs.ClientID)
+	e.String("lock owner")
+	if r, err = nfs.DoSeq(b, slot); err != nil {
+		t.Fatal(err)
+	}
+	ok(r, nfsv4.OpPutRootFH, nfsv4.OpLookup, nfsv4.OpLookup, nfsv4.OpLock)
+
+	// Restart, with NFSv3's locks off: the lock is held again.
+	d.stop()
+	d = startDaemon(t, dir, nfsOn, func(o *options) { o.nfsLocks = false })
+	c = newClient(t, d.http)
+	c.do("POST", "/api/login", map[string]string{"username": "admin", "password": "correct horse"}, 200, nil)
+	var held []map[string]any
+	c.do("GET", "/api/locks", nil, 200, &held)
+	if len(held) != 1 || held[0]["path"] != "/media/notes.txt" || held[0]["protocol"] != "nfs" ||
+		held[0]["holder"] != "testclient over NFSv4" || held[0]["releasable"] != true {
+		t.Fatalf("locks after restart = %v", held)
+	}
+	c.do("POST", "/api/locks/release", map[string]any{"file": held[0]["file"], "protocol": "nfs", "owner": held[0]["owner"]}, 204, nil)
+	c.do("GET", "/api/locks", nil, 200, &held)
+	if len(held) != 0 {
+		t.Fatalf("locks after the release = %v", held)
 	}
 }
 

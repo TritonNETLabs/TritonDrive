@@ -12,7 +12,8 @@ locks bind every protocol (Samba hands its byte-range locks to the mount,
 at once, and Samba's run and lock directories are 0755; and by ADR-0030:
 NFS clients lock (NLM and NSM on the NFS port, a port mapper on 111), so
 they mount without `nolock`, and other protocols' changes are told to SMB
-clients watching a folder.
+clients watching a folder; and by ADR-0031: the NFS port serves NFSv4.2
+and 4.1 too, for the same shares, with the same handles.
 
 ## Context
 

@@ -26,9 +26,9 @@ everything else is set up in the web application and kept in the
 | `TD_LISTEN` | `:8080` | Web application, API, WebDAV |
 | `TD_SFTP_LISTEN` | `:2222` | SFTP, or `off` |
 | `TD_SFTP_PUBLIC_PORT` | listening port | SFTP port shown in share addresses |
-| `TD_NFS_LISTEN` | `off` | NFS (NFSv3 and MOUNT on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
+| `TD_NFS_LISTEN` | `off` | NFS (NFSv4.2 and 4.1, and NFSv3 with MOUNT, on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
 | `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
-| `TD_NFS_LOCKS` | `on` | NFS clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)) |
+| `TD_NFS_LOCKS` | `on` | NFSv3 clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)). NFSv4 clients lock in the protocol, whatever this says |
 | `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
@@ -197,30 +197,53 @@ UDP) and the port mapper on 111 (TCP and UDP), and sets `TD_SMB=on` and
   they make is that user's.
 - **Security.** Anyone on a listed network can use the share, and nothing is
   encrypted: list only your own network or VPN.
-- **Mounting.** Clients mount with the port given for both NFS and MOUNT:
+- **Mounting.** Linux mounts over NFSv4.2 (ADR-0031), which needs only the
+  NFS port and carries locks, extended attributes and ACLs:
+
+  ```bash
+  sudo mount -t nfs -o vers=4.2,port=2049 nas:/share /mnt/share
+  ```
+
+  `vers=4.1` works too, without extended attributes. Mounting `nas:/`
+  shows every share the computer's network may use. macOS, and systems
+  without NFSv4.2, mount over NFSv3, with the port given for both NFS and
+  MOUNT:
 
   ```bash
   sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049 nas:/share /mnt/share
   ```
 
   On macOS use `-o vers=3,tcp,port=2049,mountport=2049`. Windows' NFS
-  client is untested; use SMB there.
-- **Locks.** NFS clients lock through tritond (ADR-0030). It serves the
-  lock manager on the NFS port and a port mapper on port 111, where clients
-  find it. Their locks hold against every other protocol, and against each
-  other, and outlive a restart of tritond. Publish 111 and 2049 over both
-  TCP and UDP. If port 111 is taken on the host (by its own rpcbind, say),
-  tritond logs it and carries on without NFS locks; clients then mount with
-  `nolock` (`nolocks` on macOS), and *How to connect* says so.
-  `TD_NFS_LOCKS=off` turns NFS locks off.
+  client speaks NFSv3 only and is untested; use SMB there.
+- **Locks.** NFS clients' locks hold against every other protocol, and
+  against each other whichever NFS version they use, and outlive a restart
+  of tritond.
+  - NFSv4 clients lock in the protocol, on the NFS port. After a restart,
+    clients that held locks have up to 90 seconds to take them back, and
+    the wait ends as soon as each has; with none, there is no wait. A
+    client silent for 90 seconds loses its locks.
+  - NFSv3 clients lock through tritond's lock manager on the NFS port and a
+    port mapper on port 111, where they find it (ADR-0030). Publish 111 and
+    2049 over both TCP and UDP. If port 111 is taken on the host (by its
+    own rpcbind, say), tritond logs it and carries on without NFSv3 locks;
+    NFSv3 clients then mount with `nolock` (`nolocks` on macOS), and *How
+    to connect* says so. `TD_NFS_LOCKS=off` turns NFSv3 locks off.
+- **ACLs.** Over NFSv4, `nfs4_getfacl` and `nfs4_setfacl` (package
+  nfs4-acl-tools) read and set the same permissions as SMB and the web app,
+  users and groups by id. A file without permissions shows its mode as
+  one.
 
 **What they don't do.**
 
-- **ACLs over NFS.** NFS clients see owners and modes, not ACLs (NFSv3 has
-  none); ACCESS answers from the ACLs, so `ls -l` and `test -w` tell the
-  truth. See *Owners and permissions*.
-- **NFS share reservations.** The DOS share modes an NFS client can ask
-  for are granted, not kept.
+- **ACLs over NFSv3.** NFSv3 clients see owners and modes, not ACLs
+  (NFSv3 has none); ACCESS answers from the ACLs, so `ls -l` and `test -w`
+  tell the truth. See *Owners and permissions*.
+- **NFS share reservations.** The DOS share modes an NFSv3 client can ask
+  for are granted, not kept. NFSv4 clients' bind each other, not other
+  protocols.
+- **NFSv4 delegations**, which would let a client cache files without
+  asking: clients check with the server when they open a file, as over
+  NFSv3. Kerberos, and so encryption, isn't offered.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
   new ones.
 - **Switching back to the default image.** The default image runs as user
@@ -238,7 +261,7 @@ snapshots, restores and pool imports keep them too (ADR-0024, ADR-0025).
 | | Symbolic links | Hard links | Extended attributes |
 | --- | --- | --- | --- |
 | SMB | Followed, inside the share only. Windows and Mac clients can't make them | Windows makes them (`fsutil hardlink create`); link counts show | Windows' hidden, read-only and system flags, alternate data streams, Mac Finder info |
-| NFS | Made, read and followed by the client | `ln`; link counts show | Not in NFSv3 |
+| NFS | Made, read and followed by the client | `ln`; link counts show | Over NFSv4.2: `getfattr`, `setfattr`, `cp -a`, `rsync -X`. Not in NFSv3 or 4.1 |
 | SFTP | `ln -s`, `readlink`; files and folders open through them | `ln` in OpenSSH's `sftp` | Not in SFTP |
 | WebDAV | Followed, inside the share only; one that leads nowhere isn't listed | Each name is a file | No |
 | Web app | Shown with their target; a link to a folder opens it, to a file downloads it | Each name is a file; it says how many names a file has | Not shown |
@@ -283,7 +306,8 @@ saving it over another protocol is refused rather than overwriting it.
   among SMB clients, the WebDAV server among WebDAV clients, tritond's lock
   manager among NFS clients.
 - **Locks outlive a restart.** WebDAV and NFS clients' locks are saved and
-  held again when tritond starts (ADR-0030). SMB locks are Samba's: a
+  held again when tritond starts (ADR-0030); NFSv4 clients take theirs
+  back (ADR-0031). SMB locks are Samba's: a
   restart restarts Samba, and Office reopens its files as usual.
 - **Who has what locked.** *Shares → Files in use* lists every lock, over
   every protocol: the file, who holds it, the kind of lock and since when.
@@ -332,7 +356,9 @@ everyone with access to the share may do anything, as before.
 - **NFS and SFTP** show owners by id, and a mode worked out from the
   permissions; `chmod` on a file with permissions changes nothing (`cp -p`
   and `rsync -a` keep working). NFS clients act as the user their network
-  names. WebDAV is held to permissions but cannot change them.
+  names. Over NFSv4 they read and set the permissions themselves
+  (`nfs4_getfacl`, `nfs4_setfacl`). WebDAV is held to permissions but
+  cannot change them.
 - **Deleted users and groups** stay in permissions as unknown ids, which
   grant nobody: ids are never given out again.
 - **Pool import** brings users' and groups' ids with them, so the files

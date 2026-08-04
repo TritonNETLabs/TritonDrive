@@ -382,7 +382,7 @@ func TestPortmapper(t *testing.T) {
 	for _, c := range []struct {
 		prog, vers, prot, want uint32
 	}{{nfsProg, 3, ipTCP, 2049}, {mountProg, 3, ipTCP, 2049}, {nlmProg, 4, ipTCP, 2049}, {nlmProg, 4, ipUDP, 2049},
-		{nsmProg, 1, ipUDP, 2049}, {nfsProg, 4, ipTCP, 0}, {nfsProg, 3, ipUDP, 0}, {200000, 1, ipTCP, 0}} {
+		{nsmProg, 1, ipUDP, 2049}, {nfsProg, 4, ipTCP, 2049}, {nfsProg, 4, ipUDP, 0}, {nfsProg, 3, ipUDP, 0}, {200000, 1, ipTCP, 0}} {
 		if got := getport(tcp(3, 2), c.prog, c.vers, c.prot); got != c.want {
 			t.Errorf("GETPORT %d.%d/%d over TCP = %d, want %d", c.prog, c.vers, c.prot, got, c.want)
 		}

@@ -6,12 +6,14 @@
 //	TD_LISTEN        web, API and WebDAV address     :8080
 //	TD_SFTP_LISTEN   SFTP address, or "off"          :2222
 //	TD_SFTP_PUBLIC_PORT  SFTP port shown to people   the listening port
-//	TD_NFS_LISTEN    NFS address (NFSv3 and MOUNT    off
-//	                 on one port), e.g. :2049
+//	TD_NFS_LISTEN    NFS address (NFSv4.2 and 4.1,   off
+//	                 NFSv3 and MOUNT, on one port),
+//	                 e.g. :2049
 //	TD_NFS_PUBLIC_PORT   NFS port shown to people    the listening port
-//	TD_NFS_LOCKS     NFS clients' locks: the lock    on
+//	TD_NFS_LOCKS     NFSv3 clients' locks: the lock  on
 //	                 manager over TCP and UDP on the
 //	                 NFS port, and a port mapper on 111
+//	                 (NFSv4 locks in the protocol)
 //	TD_SMB           SMB shares through Samba:       off
 //	                 on needs Linux, root, /dev/fuse and CAP_SYS_ADMIN
 //	                 (the runtime-smb image)
@@ -420,15 +422,13 @@ func run(ctx context.Context, env func(string) string, logOut io.Writer, ready f
 // portmapPort is where NFS clients ask for the lock manager.
 var portmapPort = "111"
 
-// serveNFSLocks serves NFS clients' locks (ADR-0030): it restores those
-// saved, and serves the lock manager and status monitor over UDP on the NFS
-// port and the port mapper on port 111, over TCP and UDP. A port taken --
-// by the host's rpcbind, say -- is logged and left: clients then mount
-// with nolock, as before. It returns the port mapper's address.
-func serveNFSLocks(ctx context.Context, ns *nfs.Server, nfsListen string, volume func(string) (*vfs.Volume, error), log *slog.Logger) string {
-	if err := ns.Restore(ctx, volume); err != nil {
-		log.Warn("NFS: restoring clients' locks", "err", err)
-	}
+// serveNFSLocks serves NFSv3 clients' locks (ADR-0030): the lock manager
+// and status monitor over UDP on the NFS port, and the port mapper on port
+// 111, over TCP and UDP. A port taken -- by the host's rpcbind, say -- is
+// logged and left: NFSv3 clients then mount with nolock, as before. It
+// returns the port mapper's address. NFSv4 clients lock in the protocol
+// itself (ADR-0031).
+func serveNFSLocks(ns *nfs.Server, nfsListen string, log *slog.Logger) string {
 	host, _, _ := net.SplitHostPort(nfsListen)
 	pmap := net.JoinHostPort(host, portmapPort)
 	if pc, err := net.ListenPacket("udp", nfsListen); err != nil {
@@ -524,18 +524,19 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	var ns *nfs.Server
 	var portmap string
 	if nfsLn != nil {
-		cfg := nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nfsPort}
-		if o.nfsLocks {
-			cfg.Keeper = srv
-		}
-		ns = nfs.New(cfg)
+		ns = nfs.New(nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nfsPort, Keeper: srv})
 		defer func() {
 			if err := ns.Close(); err != nil {
 				log.Warn("NFS: committing open files failed", "err", err)
 			}
 		}()
+		// Clients' saved locks are held again, and NFSv4 clients have a
+		// grace period to reclaim theirs (ADR-0030, ADR-0031).
+		if err := ns.Restore(ctx, volume); err != nil {
+			log.Warn("NFS: restoring clients' locks", "err", err)
+		}
 		if o.nfsLocks {
-			portmap = serveNFSLocks(ctx, ns, o.nfsListen, volume, log)
+			portmap = serveNFSLocks(ns, o.nfsListen, log)
 		}
 	}
 

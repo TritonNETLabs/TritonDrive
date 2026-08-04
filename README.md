@@ -36,8 +36,8 @@ how to use.
   by regular checks and repaired automatically.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write
   shares. Map a share as a network drive on Windows, macOS or Linux over SMB
-  or WebDAV, mount it over NFS from the machines on your network, or use any
-  SFTP client. Symbolic and hard links and file attributes are kept, so Macs leave no
+  or WebDAV, mount it over NFS (4.2, 4.1 or 3) from the machines on your
+  network, or use any SFTP client. Symbolic and hard links and file attributes are kept, so Macs leave no
   `._` files behind, and files have owners and Windows-style permissions,
   set from Windows' Security tab or the web app. A file locked over one protocol is locked
   for all of them, so nobody overwrites what someone else has open. Manage everything from a clean web app, and sign in
@@ -118,8 +118,9 @@ docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d
 ```
 
 SMB needs a privileged container (`/dev/fuse` and `SYS_ADMIN`) and the host's
-port 445; NFS (port 2049, with its port mapper on 111 for locks) has no
-passwords, so each share lists the networks that may mount it. The [operations guide](docs/operations/README.md#smb-and-nfs-shares)
+port 445; NFS (port 2049 for NFSv4, with a port mapper on 111 for NFSv3
+clients' locks) has no passwords, so each share lists the networks that
+may mount it. The [operations guide](docs/operations/README.md#smb-and-nfs-shares)
 explains both.
 
 Before you rely on it:
@@ -155,7 +156,7 @@ TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
 and earlier versions over every protocol, Previous Versions on Windows), small files packed together so a folder
 of them uploads and downloads in a few large objects, large files fetched
-ahead while they are read, SMB, NFS, WebDAV and SFTP shares, symbolic
+ahead while they are read, SMB, NFS (4.2, 4.1 and 3), WebDAV and SFTP shares, symbolic
 and hard links and file attributes (Windows' hidden flags and streams, Mac
 metadata without `._` files), owners, groups and permissions (ACLs), locks
 that hold across protocols, the web app, and importing a pool on new hardware, all

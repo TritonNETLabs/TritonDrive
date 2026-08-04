@@ -1,11 +1,13 @@
 // Package nfs serves shares over NFSv3 (ADR-0020), with a fork of go-nfs
-// (package nfsv3) talking straight to the VFS: no FUSE mount, no kernel
-// server, no privileges.
+// (package nfsv3), and over NFSv4.2 and 4.1 (ADR-0031), with a fork of
+// tailscale/nfsv4 (package nfsv4; fs4.go), on one port, talking straight to
+// the VFS: no FUSE mount, no kernel server, no privileges.
 //
-// NFSv3 has no user sign-in -- a client says which user it acts for and the
-// server cannot check -- so access is by client address: a share lists the
-// networks that may use it, read-only or read-write (adapter.HostDirectory).
-// The address is checked at MOUNT and again on every request, so taking a
+// NFS with AUTH_SYS has no user sign-in -- a client says which user it acts
+// for and the server cannot check -- so access is by client address: a
+// share lists the networks that may use it, read-only or read-write
+// (adapter.HostDirectory). The address is checked at MOUNT, or at an NFSv4
+// LOOKUP from the pseudo-root, and again on every request, so taking a
 // network off a share stops its clients at once. Traffic is not encrypted:
 // NFS belongs on a trusted network or a VPN.
 //
@@ -29,6 +31,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path"
 	"strings"
@@ -40,6 +43,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 )
@@ -64,6 +68,10 @@ type Config struct {
 	// ClientPortmapper is the port of clients' own port mappers, which lock
 	// callbacks ask; default 111. For tests.
 	ClientPortmapper int
+	// Lease is how long an NFSv4 client's state lasts without its renewing
+	// it, and the grace period after a restart; default 90 seconds. For
+	// tests.
+	Lease time.Duration
 }
 
 // Server is an NFS server. It is safe for concurrent use.
@@ -71,6 +79,8 @@ type Server struct {
 	cfg    Config
 	h      *handler
 	locks  *lockManager
+	locks4 *locks4
+	v4     *nfsv4.Server
 	pmap   *portmap
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -105,14 +115,44 @@ func New(cfg Config) *Server {
 	s.h = &handler{cfg: cfg, files: map[fileKey]*openFile{}, failed: map[fileKey]failure{}}
 	s.pmap = newPortmap(uint32(cfg.Port))
 	s.locks = newLockManager(ctx, s.h, cfg.Keeper, uint16(cfg.ClientPortmapper), s.pmap)
+	s.locks4 = newLocks4(s.h, cfg.Keeper)
+	s.v4 = &nfsv4.Server{
+		FS:          &fs4{h: s.h, locks: s.locks4},
+		ACLs:        true,
+		LeaseTime:   cfg.Lease,
+		ServerScope: "TritonDrive",
+		Logf:        func(format string, args ...any) { cfg.Logger.Warn(fmt.Sprintf(format, args...)) },
+	}
+	s.locks4.srv = s.v4
 	go s.reap()
 	return s
 }
 
-// Serve accepts NFS clients on l until Close. It serves NFS, its mount
-// protocol, the lock manager and the status monitor on the one port, over
-// TCP; clients mount with port and mountport set to it, or find them
-// through the port mapper (ServePortmapper).
+// Lock implements nfsv4.Locker, through the lock keeper (locks4.go).
+func (f *fs4) Lock(r *nfsv4.Request, fh nfsv4.FileHandle, l nfsv4.Lock) (*nfsv4.LockDenied, error) {
+	return f.locks.Lock(r, fh, l)
+}
+
+// TestLock implements nfsv4.Locker.
+func (f *fs4) TestLock(r *nfsv4.Request, fh nfsv4.FileHandle, l nfsv4.Lock) (*nfsv4.LockDenied, error) {
+	return f.locks.TestLock(r, fh, l)
+}
+
+// Unlock implements nfsv4.Locker.
+func (f *fs4) Unlock(r *nfsv4.Request, fh nfsv4.FileHandle, owner, off, length uint64) error {
+	return f.locks.Unlock(r, fh, owner, off, length)
+}
+
+// Holds implements nfsv4.Locker.
+func (f *fs4) Holds(fh nfsv4.FileHandle, owner uint64) bool { return f.locks.Holds(fh, owner) }
+
+// Forget implements nfsv4.Locker.
+func (f *fs4) Forget(fh nfsv4.FileHandle, owner uint64) { f.locks.Forget(fh, owner) }
+
+// Serve accepts NFS clients on l until Close. It serves NFSv3, its mount
+// protocol, the lock manager and the status monitor, and NFSv4.1 and 4.2,
+// on the one port, over TCP; NFSv3 clients mount with port and mountport
+// set to it, or find them through the port mapper (ServePortmapper).
 func (s *Server) Serve(l net.Listener) error {
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
@@ -126,7 +166,7 @@ func (s *Server) Serve(l net.Listener) error {
 		nlmProg: s.locks.serveNLM,
 		nsmProg: s.locks.serveNSM,
 	}}
-	err := srv.Serve(l)
+	err := srv.Serve(newDemux(l, func(c net.Conn) { s.v4.ServeConn(c) }))
 	if s.ctx.Err() != nil {
 		return nil
 	}
@@ -165,8 +205,28 @@ func (s *Server) pmapServe(ctx context.Context, prog, vers, proc uint32, args []
 // the Keeper. Run it once, when the server starts. Locks another protocol
 // has since taken locks against are returned as errors, after the rest
 // are restored.
+//
+// NFSv4 clients that held locks then have a grace period to reclaim them
+// (ADR-0031): until each has, or for the lease time.
 func (s *Server) Restore(ctx context.Context, volume func(name string) (*vfs.Volume, error)) error {
-	return s.locks.restore(ctx, volume)
+	if s.cfg.Keeper == nil {
+		return nil
+	}
+	s.cfg.Keeper.HandleRelease(lockProtocol, s.release)
+	err := s.locks.restore(ctx, volume)
+	clients, err4 := s.locks4.restore(ctx, volume)
+	s.v4.Grace(clients, s.locks4.endGrace)
+	return errors.Join(err, err4)
+}
+
+// release drops an owner's NFS locks on a file, for an administrator:
+// NLM's, or an NFSv4 client's. Neither client is told.
+func (s *Server) release(ctx context.Context, file int64, owner vfs.LockOwner) error {
+	err := s.locks.release(ctx, file, owner)
+	if errors.Is(err, fs.ErrNotExist) {
+		err = s.locks4.release(file, owner.ID)
+	}
+	return err
 }
 
 // Close stops serving, ends every connection, and commits the writes of
@@ -178,6 +238,7 @@ func (s *Server) Close() error {
 		l.Close()
 	}
 	s.mu.Unlock()
+	s.v4.Close()
 	<-s.done
 	return s.h.closeAll(context.Background())
 }
@@ -273,11 +334,25 @@ func (h *handler) grant(ctx context.Context, name string, id int64) (adapter.Gra
 	if !ok {
 		return adapter.Grant{}, adapter.ErrDenied
 	}
+	return h.grantAt(ctx, addr, name, id)
+}
+
+// grantsAt lists the shares a client at addr may use over NFS.
+func (h *handler) grantsAt(ctx context.Context, addr netip.Addr) ([]adapter.Grant, error) {
 	grants, err := h.cfg.Directory.HostGrants(ctx, addr)
+	if err != nil {
+		return nil, err
+	}
+	return adapter.Through(grants, "nfs"), nil
+}
+
+// grantAt finds a share a client at addr may use, by name or by id.
+func (h *handler) grantAt(ctx context.Context, addr netip.Addr, name string, id int64) (adapter.Grant, error) {
+	grants, err := h.grantsAt(ctx, addr)
 	if err != nil {
 		return adapter.Grant{}, err
 	}
-	for _, g := range adapter.Through(grants, "nfs") {
+	for _, g := range grants {
 		if (name != "" && g.Share == name) || (id != 0 && g.ID == id) {
 			return g, nil
 		}
@@ -335,15 +410,7 @@ func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, 
 	if err != nil {
 		return nil, nil, fmt.Errorf("nfs: inode %d is not in share %s: %w", hd.inode, g.Share, err) // stale
 	}
-	root := path.Clean("/" + g.Root)
-	var rel string
-	switch {
-	case p == root:
-	case root == "/":
-		rel = p[1:]
-	default:
-		rel = p[len(root)+1:]
-	}
+	rel := relIn(p, g.Root)
 	var elems []string
 	if rel != "" {
 		elems = strings.Split(rel, "/")

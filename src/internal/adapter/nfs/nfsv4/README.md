@@ -1,0 +1,70 @@
+# nfsv4: a fork of tailscale/nfsv4
+
+This package is [github.com/tailscale/nfsv4](https://github.com/tailscale/nfsv4)
+v0.0.0-20261009133106-e2e063347e86 (BSD 3-Clause License, see `LICENSE`),
+copied in and changed for TritonDrive's NFSv4.1 and 4.2 shares (ADR-0031).
+Upstream is a read-only NFSv4.1 server for virtual filesystems: sessions,
+COMPOUND, attributes, opens, callbacks and read delegations. The adapter
+around it is the parent package, `adapter/nfs`, which serves it on the NFS
+port beside NFSv3.
+
+Changes from upstream, most of them in files of their own
+(`tritondrive.go`, `ops_write.go`, `ops_lock.go`, `ops_xattr.go`):
+
+- **Changes.** An FS that implements `Writer` is changed through CREATE
+  (folders and symbolic links), REMOVE, RENAME, LINK, SETATTR, WRITE and
+  COMMIT, with each folder's change information, and OPEN makes files
+  (UNCHECKED4, GUARDED4, EXCLUSIVE4 and EXCLUSIVE4_1) and opens them for
+  writing. Upstream answered all of them with NFS4ERR_ROFS. WRITE replies
+  with a write verifier new each start, so clients resend what was not
+  committed. A resent exclusive create, with the same verifier, gets the
+  file it made, for ten minutes (the session's reply cache covers most
+  resends anyway). Settable attributes are size, mode, owner, group, the
+  modification and access times, and the ACL (`SetAttrs`); SETATTR's
+  result holds the attributes set whatever its status, as RFC 8881 has it.
+  ALLOCATE, DEALLOCATE, COPY, CLONE and WRITE_SAME are NFS4ERR_NOTSUPP.
+- **Share reservations.** OPEN's deny bits are kept and enforced among
+  NFSv4 clients (NFS4ERR_SHARE_DENIED); a WRITE with the anonymous
+  stateid against an open that denies writing is NFS4ERR_LOCKED. A WRITE
+  through an open, or lock state, without write access is
+  NFS4ERR_OPENMODE. Stateids the server does not know are taken as the
+  anonymous one for WRITE, as upstream takes them for READ.
+- **Byte-range locks that conflict.** An FS that implements `Locker` takes
+  LOCK, LOCKT and LOCKU; a refused lock replies NFS4ERR_DENIED with the
+  lock in the way, named by its NFSv4 client and lock owner if it is one's,
+  or else by who holds it. Upstream granted every lock (read-only files
+  cannot conflict) and refused write locks. A lock needs its open's
+  access. Lock owners are `LockOwnerOf` the client's name for itself and
+  the lock owner's, which outlive a restart. A lock state still holding
+  locks is not freed (NFS4ERR_LOCKS_HELD); closing a file, or the server
+  dropping a client, releases its locks (`Locker.Forget`).
+- **Leases.** A client holding locks or share reservations loses its state
+  when its lease runs out, not after upstream's hour of courtesy, as its
+  state keeps others out.
+- **Grace period** (`Server.Grace`, `InGrace`). After a restart, the
+  clients that held locks may reclaim them until each says
+  RECLAIM_COMPLETE, or the lease time passes; then the FS is told. A lock
+  reclaim at other times, or by another client, is NFS4ERR_NO_GRACE. Opens
+  are reclaimable at any time, as upstream had it.
+- **Revoked locks** (`Server.RevokeLocks`): an administrator's release
+  drops the lock state, without telling the client. Linux clients (6.6),
+  told with SEQ4_STATUS_ADMIN_STATE_REVOKED, test only their open states
+  and reopen their files for as long as the flag stays.
+- **Extended attributes** (RFC 8276). An FS that implements `Xattrer`
+  answers GETXATTR, SETXATTR, LISTXATTRS and REMOVEXATTR over NFSv4.2,
+  with the xattr_support attribute and ACCESS's XAREAD, XAWRITE and XALIST
+  bits. Names are without a namespace; values up to 64 KiB. Upstream
+  answered NFS4ERR_NOTSUPP.
+- **ACLs.** With `Server.ACLs`, the acl and dacl attributes are supported
+  (aclsupport: allow and deny entries), read from `Attrs.ACL` and set
+  through `SetAttrs.ACL`.
+- **Attributes** the server supports depend on the FS (`fsAttrs.supported`):
+  time_access_set and time_modify_set, which are never read, when it is a
+  Writer; cansettime is true then.
+- `Opener.Open` is told the access asked for, and a reopen for writing is
+  checked again.
+- The implementation id is TritonDrive's. Upstream's command, conformance
+  tests, local-directory filesystem (`osfs`) and kernel mount tests are
+  left out; its protocol tests stay, with the in-memory filesystems they
+  use (`memfs`, `nodefs`, `internal/testfs`), and pass. Its test client is
+  `nfs4client`, out of `internal/` so the adapter's tests can use it.

@@ -4,7 +4,8 @@
 owners and whose FUSE mount showed everything as root's; ADR-0024, whose
 Samba kept no ACLs (`nt acl support = no`); and ADR-0021, whose history now
 keeps owners and ACLs too. Amended by ADR-0027: Samba's name service
-starts, so Windows' name lookups work.
+starts, so Windows' name lookups work; and by ADR-0031: NFSv4 clients read
+and set ACLs (the acl and dacl attributes).
 
 ## Context
 

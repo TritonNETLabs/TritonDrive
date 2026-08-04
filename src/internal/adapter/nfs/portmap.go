@@ -60,7 +60,7 @@ func newPortmap(port uint32) *portmap {
 		m.own = append(m.own, mapping{pmapProg, v, "tcp", 111}, mapping{pmapProg, v, "udp", 111})
 	}
 	m.own = append(m.own,
-		mapping{nfsProg, 3, "tcp", port},
+		mapping{nfsProg, 3, "tcp", port}, mapping{nfsProg, 4, "tcp", port},
 		mapping{mountProg, 1, "tcp", port}, mapping{mountProg, 3, "tcp", port},
 		mapping{nlmProg, 4, "tcp", port}, mapping{nlmProg, 4, "udp", port},
 		mapping{nsmProg, 1, "tcp", port}, mapping{nsmProg, 1, "udp", port},

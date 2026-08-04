@@ -25,7 +25,11 @@ type Entry struct {
 	// fs.ModeSymlink for symbolic links.
 	Mode    fs.FileMode
 	ModTime time.Time
-	IsDir   bool
+	// ChangeTime is when the entry last changed in any way: its content,
+	// mode, owner, ACL, extended attributes, links, or -- for a
+	// directory -- its entries. NFSv4 clients judge their caches by it.
+	ChangeTime time.Time
+	IsDir      bool
 	// ID identifies the file or directory for as long as it exists,
 	// across renames; ids are never reused. PathOf finds it again.
 	ID int64
@@ -74,7 +78,7 @@ func (v *Volume) entry(ctx context.Context, n meta.Inode, name string) Entry {
 }
 
 func entryOf(n meta.Inode, name string) Entry {
-	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1),
+	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, ChangeTime: n.CTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1),
 		Owner: n.Owner, Group: n.Group, HasACL: n.ACLID != 0}
 	switch n.Kind {
 	case meta.Dir:

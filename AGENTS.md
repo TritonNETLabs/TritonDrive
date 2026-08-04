@@ -149,9 +149,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   NFS ones (`Server.Locks`, `ReleaseLock`). The FUSE mount replays other
   protocols' changes through itself, so inotify -- and Samba's change
   notifications -- tell of them (`fuse/replay.go`, rule 21).
+- **NFSv4.2 and 4.1** (ADR-0031): a fork of tailscale/nfsv4
+  (`adapter/nfs/nfsv4`, README.md lists the changes) on the NFS port beside
+  NFSv3, routed by each connection's first call (`nfs/demux.go`).
+  `nfs/fs4.go` is its FS: a pseudo-root of the client's shares, NFSv3's
+  handles, grants and open files, the change attribute from
+  `vfs.Entry.ChangeTime`, extended attributes (4.2) and ACLs.
+  `nfs/locks4.go` keeps its locks in the lock table as protocol "nfs",
+  saves them ("nfs4" records), and releases those not reclaimed when the
+  grace period ends. Kernel tests use nfs4-acl-tools (shares image).
 - Not done yet, in rough priority order:
-  - Attributes over NFS (NFSv4.2); repacking small blocks stored before
-    packing.
+  - Repacking small blocks stored before packing. NFSv4 delegations and
+    waiting-lock callbacks (CB_NOTIFY_LOCK); macOS's NFSv4.1 client is
+    untested.
   - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
@@ -313,6 +323,14 @@ Tooling notes:
     handler that changes a name answers a replay before it resolves its
     grant. Everything else the thread asks is root's asking, which only
     looks: never give root a writable grant.
+22. **NFSv3 and NFSv4 are one server** (ADR-0031). A handle either gives
+    names the same thing to the other (`encodeHandle`,
+    `encodeSnapshotHandle`; the pseudo-root's is NFSv4's own); both check
+    the client's address on every request, write through the same open
+    files, and lock as protocol "nfs", so their clients bind each other.
+    An NFSv4 lock owner is `nfsv4.LockOwnerOf` the client's and the lock
+    owner's names, which outlive restarts: never derive it from anything a
+    restart changes (client ids, stateids, connections).
 
 ## Where knowledge lives
 

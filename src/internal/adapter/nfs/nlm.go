@@ -543,7 +543,6 @@ func (m *lockManager) restore(ctx context.Context, volume func(string) (*vfs.Vol
 	if m.keeper == nil {
 		return nil
 	}
-	m.keeper.HandleRelease(lockProtocol, m.release)
 	saved, err := m.keeper.SavedLocks(ctx, lockProtocol)
 	if err != nil {
 		return fmt.Errorf("nfs: restoring locks: %w", err)

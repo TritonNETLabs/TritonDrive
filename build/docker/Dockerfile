@@ -36,10 +36,11 @@ CMD ["make", "check"]
 # CAP_SYS_ADMIN (compose.test.yaml, service "shares"). Sources are mounted.
 # attr brings getfattr and setfattr, for the extended attribute tests;
 # python3-impacket an SMB client that takes byte-range locks, for the lock
-# tests (ADR-0028).
+# tests (ADR-0028); nfs4-acl-tools reads and sets ACLs through Linux's NFSv4
+# client (ADR-0031).
 FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS shares
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient attr python3-impacket \
+ && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient attr python3-impacket nfs4-acl-tools \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV GOFLAGS=-buildvcs=false

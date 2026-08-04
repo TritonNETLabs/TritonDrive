@@ -609,7 +609,9 @@ describe("Shares", () => {
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
     const connect = screen.getByRole("dialog", { name: "Connect to films" });
     expect(within(connect).getAllByText("\\\\nas.example.com\\films").length).toBeGreaterThan(0);
-    // The server takes NFS clients' locks (ADR-0030): no nolock.
+    // Linux over NFSv4.2 (ADR-0031); NFSv3 without nolock, as the server
+    // takes NFSv3 clients' locks (ADR-0030).
+    expect(within(connect).getByText("sudo mount -t nfs -o vers=4.2,port=2049 nas.example.com:/films /mnt/films")).toBeInTheDocument();
     expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049 nas.example.com:/films /mnt/films")).toBeInTheDocument();
     await user.click(within(connect).getByRole("button", { name: "Close" }));
 
@@ -702,7 +704,7 @@ describe("My shares", () => {
     expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /api/me/smb-password");
   });
 
-  it("mounts NFS with nolock when the server cannot take NFS clients' locks", async () => {
+  it("mounts NFSv3 with nolock when the server cannot take NFS clients' locks", async () => {
     fakeServer({
       "GET /api/me/shares": [{ name: "films", volume: "", path: "", access: [], created: "", webdav: "/dav/films/", nfs: "nfs://nas:2049/films" }],
     });
@@ -713,6 +715,9 @@ describe("My shares", () => {
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
     const connect = screen.getByRole("dialog", { name: "Connect to films" });
     expect(within(connect).getByText("sudo mount -t nfs -o vers=3,proto=tcp,port=2049,mountport=2049,nolock nas:/films /mnt/films")).toBeInTheDocument();
+    // NFSv4.2 locks in the protocol itself.
+    expect(within(connect).getByText("sudo mount -t nfs -o vers=4.2,port=2049 nas:/films /mnt/films")).toBeInTheDocument();
+    expect(within(connect).getByText(/lock only on their own computer/)).toBeInTheDocument();
   });
 
   it("hides SMB when it is off", async () => {

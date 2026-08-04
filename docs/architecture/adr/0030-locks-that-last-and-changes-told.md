@@ -3,7 +3,10 @@
 **Status:** Accepted — 2026-11-28. Amends ADR-0028, which kept locks in
 memory, left NFS clients' locks on each client (`nolock`), and could not
 make Explorer refresh for files made, renamed or changed over other
-protocols.
+protocols. Amended by ADR-0031: NFSv4 clients lock in the protocol, their
+locks saved as "nfs4" records and reclaimed in a grace period; lock
+records are kept and restored whenever NFS is on, and `TD_NFS_LOCKS`
+governs only NFSv3's lock manager and the port mapper.
 
 ## Context
 
