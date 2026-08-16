@@ -148,6 +148,17 @@ var migrations = []string{
 		data     BLOB NOT NULL,
 		PRIMARY KEY (protocol, key)
 	) WITHOUT ROWID;`,
+
+	// 7: users' S3 access keys (ADR-0032), secrets sealed.
+	`CREATE TABLE s3_keys (
+		access_key TEXT    PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		name       TEXT    NOT NULL,
+		secret     BLOB    NOT NULL,
+		created    INTEGER NOT NULL,
+		last_used  INTEGER NOT NULL DEFAULT 0
+	) WITHOUT ROWID;
+	CREATE UNIQUE INDEX s3_keys_by_user ON s3_keys (user_id, name);`,
 }
 
 // Store is the SQLite system store.
@@ -169,8 +180,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	}
 	// Every request checks its session, and share sign-ins look users and
 	// grants up: prepare those once (ADR-0016).
-	// NFS and SMB requests look up their grants and users the same way.
-	if err := db.Prepare(ctx, true, sessionQuery, userByNameQuery, grantsQuery, nfsGrantsQuery, userByUIDQuery, groupsOfQuery); err != nil {
+	// NFS, SMB and S3 requests look up their grants, users and keys the
+	// same way.
+	if err := db.Prepare(ctx, true, sessionQuery, userByNameQuery, grantsQuery, nfsGrantsQuery, userByUIDQuery, groupsOfQuery, s3KeyQuery); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -251,7 +263,8 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			JOIN shares s ON s.name = os.name JOIN users u ON u.name = ou.name`); err != nil {
 			return err
 		}
-		// SMB passwords stay behind: making a new one takes a click.
+		// SMB passwords and S3 keys stay behind: making new ones takes a
+		// click.
 		if version >= 4 {
 			// Groups as users: a group here holding an imported id gives it
 			// up, marked for a new one by a negative id.
@@ -372,6 +385,8 @@ const (
 	userByUIDQuery = `SELECT ` + userCols + ` FROM users u WHERE u.uid = ?`
 	groupsOfQuery  = `SELECT g.id, g.name, g.gid, g.created FROM user_groups g
 		JOIN group_members m ON m.group_id = g.id JOIN users u ON u.id = m.user_id WHERE u.name = ? ORDER BY g.name`
+	s3KeyCols  = `k.access_key, k.user_id, u.name, k.name, k.secret, k.created, k.last_used`
+	s3KeyQuery = `SELECT ` + s3KeyCols + ` FROM s3_keys k JOIN users u ON u.id = k.user_id WHERE k.access_key = ?`
 )
 
 // ---- Settings ---------------------------------------------------------------------
@@ -673,6 +688,66 @@ func (t *txn) SetUserAdmin(id int64, admin bool) error {
 func (t *txn) DeleteUser(id int64) error {
 	res, err := t.exec(`DELETE FROM users WHERE id = ?`, id)
 	return mustAffect(res, err, "user %d", id)
+}
+
+// ---- S3 keys ----------------------------------------------------------------------
+
+func scanS3Key(sc scanner) (systemstore.S3Key, error) {
+	var k systemstore.S3Key
+	var created, used int64
+	err := sc.Scan(&k.AccessKey, &k.UserID, &k.User, &k.Name, &k.Secret, &created, &used)
+	k.Created, k.LastUsed = fromNS(created), fromNS(used)
+	return k, err
+}
+
+func (t *txn) S3Keys(userID int64) ([]systemstore.S3Key, error) {
+	q := `SELECT ` + s3KeyCols + ` FROM s3_keys k JOIN users u ON u.id = k.user_id`
+	args := []any{}
+	if userID != 0 {
+		q += ` WHERE k.user_id = ?`
+		args = append(args, userID)
+	}
+	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY k.created, k.access_key`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.S3Key
+	for rows.Next() {
+		k, err := scanS3Key(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) S3Key(accessKey string) (systemstore.S3Key, error) {
+	k, err := scanS3Key(t.row(s3KeyQuery, accessKey))
+	return k, notFound(err, "S3 key %s", accessKey)
+}
+
+func (t *txn) CreateS3Key(k systemstore.S3Key) error {
+	_, err := t.exec(`INSERT INTO s3_keys (access_key, user_id, name, secret, created) VALUES (?, ?, ?, ?, ?)`,
+		k.AccessKey, k.UserID, k.Name, k.Secret, ns(k.Created))
+	if isUnique(err) {
+		return fmt.Errorf("%w: S3 key %s", systemstore.ErrExists, k.Name)
+	}
+	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
+		return fmt.Errorf("%w: user %d", systemstore.ErrNotFound, k.UserID)
+	}
+	return err
+}
+
+func (t *txn) TouchS3Key(accessKey string, used time.Time) error {
+	res, err := t.exec(`UPDATE s3_keys SET last_used = ? WHERE access_key = ?`, ns(used), accessKey)
+	return mustAffect(res, err, "S3 key %s", accessKey)
+}
+
+func (t *txn) DeleteS3Key(accessKey string) error {
+	res, err := t.exec(`DELETE FROM s3_keys WHERE access_key = ?`, accessKey)
+	return mustAffect(res, err, "S3 key %s", accessKey)
 }
 
 // ---- Sessions ---------------------------------------------------------------------

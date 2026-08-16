@@ -93,6 +93,11 @@ type Config struct {
 	NFSPort int
 	SMB     bool
 
+	// S3URL is the S3 endpoint shown with shares, whose buckets are the
+	// shares (ADR-0032); empty when S3 is off, which hides it and refuses
+	// new S3 keys.
+	S3URL string
+
 	// CacheBytes sizes the local block cache; 0 runs without one.
 	CacheBytes int64
 
@@ -167,6 +172,7 @@ type Server struct {
 
 	authMu    sync.Mutex
 	authCache map[string]authEntry
+	s3        s3Keys // S3 keys' secrets, for the S3 adapter (ADR-0032)
 
 	busyMu sync.Mutex
 	jobs   map[string]*Job // background pool jobs by name

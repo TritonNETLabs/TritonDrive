@@ -163,6 +163,19 @@ type SSOState struct {
 	Created, Expires       time.Time
 }
 
+// S3Key is one of a user's S3 access keys (ADR-0032): an access key id,
+// which is public, and its secret, which S3 clients sign requests with and
+// the server needs whole to check them.
+type S3Key struct {
+	AccessKey string // the access key id
+	UserID    int64
+	User      string // the user's name, filled in on reads
+	Name      string // what the user called it: the tool or machine
+	Secret    []byte // sealed by the caller
+	Created   time.Time
+	LastUsed  time.Time // zero if never used
+}
+
 // LoginLink is a one-time sign-in link.
 type LoginLink struct {
 	TokenHash []byte
@@ -199,9 +212,21 @@ type Tx interface {
 	// UserByUID returns the user with a user id.
 	UserByUID(uid int64) (User, error)
 	// DeleteUser removes a user with their sessions, share access, group
-	// memberships and login links; NFS access acting as them acts as
-	// nobody.
+	// memberships, login links and S3 keys; NFS access acting as them acts
+	// as nobody.
 	DeleteUser(id int64) error
+
+	// S3 access keys (ADR-0032).
+	// S3Keys lists a user's keys, oldest first; userID 0 lists everyone's.
+	S3Keys(userID int64) ([]S3Key, error)
+	// S3Key returns a key by its access key id.
+	S3Key(accessKey string) (S3Key, error)
+	// CreateS3Key adds a key; ErrExists if the access key id is taken or
+	// the user has a key of that name.
+	CreateS3Key(k S3Key) error
+	// TouchS3Key records when a key was last used.
+	TouchS3Key(accessKey string, used time.Time) error
+	DeleteS3Key(accessKey string) error
 
 	// Groups.
 	Groups() ([]Group, error) // by name, with members

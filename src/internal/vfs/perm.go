@@ -262,7 +262,7 @@ func (v *Volume) SetACLTree(ctx context.Context, p string, a *acl.ACL) error {
 		if err != nil {
 			return pathErr("setacl", d.p, err)
 		}
-		kids, err := v.fs.meta.Children(ctx, d.n.ID)
+		kids, err := v.children(ctx, d.n.ID)
 		if err != nil {
 			return pathErr("setacl", d.p, err)
 		}

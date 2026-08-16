@@ -10,6 +10,12 @@
 //	                 NFSv3 and MOUNT, on one port),
 //	                 e.g. :2049
 //	TD_NFS_PUBLIC_PORT   NFS port shown to people    the listening port
+//	TD_S3_LISTEN     S3 address, or "off"            :9000
+//	                 (shares are buckets, ADR-0032)
+//	TD_S3_PUBLIC_URL S3 endpoint shown to people     the public URL's host,
+//	                                                 the S3 port
+//	TD_S3_REGION     region S3 clients sign for      us-east-1
+//	TD_S3_DOMAIN     also serve <bucket>.<domain>    (path-style only)
 //	TD_NFS_LOCKS     NFSv3 clients' locks: the lock  on
 //	                 manager over TCP and UDP on the
 //	                 NFS port, and a port mapper on 111
@@ -82,6 +88,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/s3"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/sftp"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/smb"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/webdav"
@@ -128,6 +135,7 @@ func main() {
 type options struct {
 	dataDir, listen, sftpListen, publicURL, kek string
 	nfsListen, smbRunDir                        string
+	s3Listen, s3PublicURL, s3Region, s3Domain   string // s3Listen "" or "off": no S3
 	smb, pack, nfsLocks                         bool
 	cacheBytes                                  int64
 	sftpPublicPort, nfsPublicPort, smbPort      int
@@ -153,6 +161,10 @@ func loadOptions(env func(string) string) (options, error) {
 		listen:      get("TD_LISTEN", ":8080"),
 		sftpListen:  get("TD_SFTP_LISTEN", ":2222"),
 		nfsListen:   get("TD_NFS_LISTEN", "off"),
+		s3Listen:    get("TD_S3_LISTEN", ":9000"),
+		s3PublicURL: strings.TrimRight(get("TD_S3_PUBLIC_URL", ""), "/"),
+		s3Region:    get("TD_S3_REGION", "us-east-1"),
+		s3Domain:    get("TD_S3_DOMAIN", ""),
 		smbRunDir:   get("TD_SMB_RUN_DIR", "/run/tritondrive"),
 		publicURL:   strings.TrimRight(get("TD_PUBLIC_URL", ""), "/"),
 		kek:         get("TD_KEK", ""),
@@ -198,10 +210,13 @@ func loadOptions(env func(string) string) (options, error) {
 	if err := o.logLevel.UnmarshalText([]byte(get("TD_LOG_LEVEL", "info"))); err != nil {
 		return o, fmt.Errorf("TD_LOG_LEVEL: %w", err)
 	}
-	if o.publicURL != "" {
-		u, err := url.Parse(o.publicURL)
+	for name, v := range map[string]string{"TD_PUBLIC_URL": o.publicURL, "TD_S3_PUBLIC_URL": o.s3PublicURL} {
+		if v == "" {
+			continue
+		}
+		u, err := url.Parse(v)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return o, fmt.Errorf("TD_PUBLIC_URL %q: want an http or https URL", o.publicURL)
+			return o, fmt.Errorf("%s %q: want an http or https URL", name, v)
 		}
 	}
 	if (o.tlsCert == "") != (o.tlsKey == "") {
@@ -407,7 +422,34 @@ func healthcheck(env func(string) string) error {
 
 // listening is where a started daemon listens; empty for what is off.
 type listening struct {
-	http, sftp, nfs, portmap string
+	http, sftp, nfs, portmap, s3 string
+}
+
+// s3On reports whether the daemon serves S3.
+func (o options) s3On() bool { return o.s3Listen != "" && o.s3Listen != "off" }
+
+// s3URL is the S3 endpoint shown with shares: TD_S3_PUBLIC_URL, or the
+// public URL's host with the S3 port; "" with S3 off.
+func (o options) s3URL() string {
+	switch {
+	case !o.s3On():
+		return ""
+	case o.s3PublicURL != "":
+		return o.s3PublicURL
+	}
+	host := "localhost"
+	if u, err := url.Parse(o.publicURL); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
+	}
+	_, port, err := net.SplitHostPort(o.s3Listen)
+	if err != nil || port == "0" {
+		port = "9000"
+	}
+	scheme := "http"
+	if o.tlsCert != "" {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
 }
 
 // run serves until ctx ends. ready, if set, is told the listening addresses.
@@ -417,6 +459,30 @@ func run(ctx context.Context, env func(string) string, logOut io.Writer, ready f
 		return err
 	}
 	return serve(ctx, o, logOut, ready)
+}
+
+// allVolumes lists every volume of the pool, none before there is one.
+func allVolumes(srv *server.Server) func(context.Context) ([]*vfs.Volume, error) {
+	return func(ctx context.Context) ([]*vfs.Volume, error) {
+		f, err := srv.FS()
+		if errors.Is(err, server.ErrNoPool) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		infos, err := f.Volumes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var out []*vfs.Volume
+		for _, i := range infos {
+			if v, err := f.Volume(ctx, i.Name); err == nil {
+				out = append(out, v)
+			}
+		}
+		return out, nil
+	}
 }
 
 // portmapPort is where NFS clients ask for the lock manager.
@@ -491,7 +557,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	}
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
-		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb,
+		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
 		CacheBytes: o.cacheBytes, Pack: o.pack, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
 	})
@@ -541,7 +607,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	}
 
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
-		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", SMB: o.smb, Log: log}
+		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", SMB: o.smb, S3: o.s3URL(), Log: log}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", metrics.API(api.Handler()))
 	dav := &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Keeper: srv, Log: func(r *http.Request, err error) {
@@ -567,7 +633,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	}
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 
-	errs := make(chan error, 4)
+	errs := make(chan error, 5)
 	go func() {
 		if o.tlsCert != "" {
 			errs <- hs.ServeTLS(httpLn, o.tlsCert, o.tlsKey)
@@ -591,11 +657,45 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		go func() { errs <- ns.Serve(nfsLn) }()
 		at.nfs, at.portmap = nfsLn.Addr().String(), portmap
 	}
+	// S3 (ADR-0032) runs until it is stopped, before the shares' volumes
+	// close.
+	s3ctx, s3stop := context.WithCancel(ctx)
+	s3done := make(chan struct{})
+	if o.s3On() {
+		up := make(chan net.Addr, 1)
+		go func() {
+			defer close(s3done)
+			err := s3.Serve(s3ctx, s3.Config{Dir: srv, Listen: o.s3Listen, CertFile: o.tlsCert, KeyFile: o.tlsKey,
+				Region: o.s3Region, Domain: o.s3Domain, Observe: metrics.Shares(), Log: log,
+				Volumes:   allVolumes(srv),
+				Listening: func(a net.Addr) { up <- a }})
+			if err != nil {
+				errs <- fmt.Errorf("S3: %w", err)
+			}
+		}()
+		select {
+		case a := <-up:
+			at.s3 = a.String()
+		case <-s3done:
+		case <-time.After(30 * time.Second):
+			errs <- errors.New("S3: the gateway did not start")
+		}
+	} else {
+		close(s3done)
+	}
+	defer func() {
+		s3stop()
+		select {
+		case <-s3done:
+		case <-time.After(20 * time.Second):
+			log.Warn("S3: the gateway did not stop")
+		}
+	}()
 	signIn := "password"
 	if o.oidc != nil {
 		signIn = "oidc " + o.oidc.Issuer
 	}
-	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "portmap", at.portmap, "data", o.dataDir,
+	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "portmap", at.portmap, "s3", at.s3, "data", o.dataDir,
 		"sign_in", signIn, "metrics", o.metricsToken != "")
 	if ready != nil {
 		ready(at)

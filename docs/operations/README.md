@@ -29,6 +29,10 @@ everything else is set up in the web application and kept in the
 | `TD_NFS_LISTEN` | `off` | NFS (NFSv4.2 and 4.1, and NFSv3 with MOUNT, on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
 | `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
 | `TD_NFS_LOCKS` | `on` | NFSv3 clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)). NFSv4 clients lock in the protocol, whatever this says |
+| `TD_S3_LISTEN` | `:9000` | S3, where shares are buckets ([S3](#s3)), or `off`; HTTPS with `TD_TLS_CERT` |
+| `TD_S3_PUBLIC_URL` | the public URL's host, the S3 port | The S3 endpoint shown to people, such as `https://s3.nas.example.com` behind a proxy |
+| `TD_S3_REGION` | `us-east-1` | The region S3 clients sign for; requests signed for another are refused |
+| `TD_S3_DOMAIN` | none | Also serve `<bucket>.<domain>` (virtual-hosted style); each bucket's name needs a DNS entry |
 | `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
@@ -252,6 +256,54 @@ UDP) and the port mapper on 111 (TCP and UDP), and sets `TD_SMB=on` and
   ```bash
   docker run --rm -v tritondrive_data:/d alpine chown -R 65532:65532 /d
   ```
+
+## S3
+
+Shares are also S3 buckets (ADR-0032), for backup software, rclone, the
+AWS CLI and anything else written against S3. S3 is on by default, at port
+9000 (`TD_S3_LISTEN`); nobody can use it until they have a key.
+
+**Keys.** S3 tools sign every request with a secret the server has to hold
+whole, so they can't use passwords. Each person makes an access key for
+each tool or computer on their *My shares* or *Settings* page; the secret
+is shown once. An administrator can make keys for anyone from the users
+list (*S3 access keys*). Deleting a key stops it at once. A key acts as its
+user: the same shares, read-only where the share is, and the same
+permissions inside them.
+
+**Connecting.** *How to connect* on a share gives the endpoint and the
+bucket, which is the share's name. Use path-style addressing:
+
+```bash
+aws configure set default.s3.addressing_style path
+aws --endpoint-url https://nas.example.com:9000 s3 ls s3://photos/
+```
+
+In rclone, choose *Amazon S3 compliant*, provider *Other*, the endpoint,
+and the key; the region is `us-east-1` unless `TD_S3_REGION` says
+otherwise. Share names with capitals or underscores work with most tools;
+the few that check bucket names strictly refuse them, and *How to connect*
+says so.
+
+**HTTPS.** With `TD_TLS_CERT` and `TD_TLS_KEY`, S3 is served over HTTPS
+too. Behind a reverse proxy or a Kubernetes ingress that ends TLS, route a
+host name of its own to port 9000 -- S3 wants buckets at the root of the
+path -- and set `TD_S3_PUBLIC_URL` to it.
+
+**How objects are kept.** An object is a file: `photos/2026/a.jpg` in the
+share's folder `photos/2026`, readable over every protocol, and a file
+saved over SMB is an object. Uploads are written aside and put in place
+whole, so nobody sees half a file. A key ending in `/` is a folder; a key a
+file system can't hold -- `a` beside a folder `a`, or with empty parts --
+is refused. Folders an object deletion leaves empty go, as S3 tools
+expect. Snapshots are under `.tritondrive-snapshots/`, read-only.
+
+**What it doesn't do.** Versioning (snapshots keep earlier versions),
+Object Lock, lifecycle rules, bucket policies and ACLs, tagging, and
+creating or deleting buckets: shares are made on the *Shares* page.
+Multipart uploads are written twice -- the parts, then the object -- and
+unfinished ones are cleared after 7 days. Keys aren't carried over by a
+pool import; make new ones.
 
 ## Links and file attributes
 

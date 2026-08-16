@@ -19,6 +19,7 @@ services:
     ports:
       - "8080:8080" # web application, API and WebDAV shares
       - "2222:2222" # SFTP shares
+      - "9000:9000" # S3 (shares are buckets)
     environment:
       # How people reach the web application. Google sign-in returns here and
       # share addresses are shown with it. Use https:// behind a TLS proxy.

@@ -1,0 +1,333 @@
+# End-to-end test bench: plan
+
+**Status:** accepted, 2026-11-28, with the recommended decisions. S3 comes
+first. cloudsim's S3 accounts embed versitygw, the S3 gateway TritonDrive's
+own S3 server is built on (ADR-0032, decided 2026-11-29). **Phase 1 is
+built** (2026-11-29): `make e2e-smoke` runs every protocol against cloudsim
+and passes; [README.md](README.md) says how to run it. Phases 2 to 6 are
+not started.
+
+## Goal
+
+Test TritonDrive the way people use it, from the client side:
+
+- **Real clients** over every protocol it serves: the Linux kernel's SMB and
+  NFS clients, WebDAV and SFTP clients, and the web app's API.
+- **A real TritonDrive container**, built from this checkout.
+- **Simulated cloud accounts**: several of each provider at once, with
+  latency, bandwidth limits, errors, throttling and lost or damaged data,
+  changed while tests run.
+
+It measures what a person notices: how fast files go up and come back, how
+fast folders list, how long until data is safe in the clouds, and whether
+files survive what the clouds do to them.
+
+Everything for it lives in `test/e2e/`: the bench, the simulator, the clients,
+the scenarios, the runner, baselines and this plan. Reports go to
+`test/e2e/reports/`, which is not committed.
+
+## The bench
+
+```
+  client containers                    TritonDrive container               cloudsim container
+ +-------------------+  SMB, NFS,     +--------------------+  S3, Drive,  +----------------------+
+ | kernel SMB, NFS   |  WebDAV, SFTP, | tritond (Samba     |  OAuth,      | gateway: conditions  |
+ | mounts, smbclient,| ---- HTTP ---> | image), data on a  | ------------>| and faults per       |
+ | davfs2, rclone,   |                | fresh volume, key  |   (TLS)      | account              |
+ | sftp, curl, fio   |                | from a file        |              | S3 face   Drive face |
+ |                   |                +--------------------+              | OAuth     disks      |
+ | runner (Go)       |-- admin API and /metrics --^                       | object store         |
+ |                   |-- control API -------------------------------------->                      |
+ +-------------------+                                                    +----------------------+
+```
+
+- **TritonDrive** runs the Samba image (SMB and NFS) built from the
+  checkout, on a fresh data volume per run. It is set up only through its own
+  admin API: an administrator, the simulated accounts, the pool, volumes,
+  shares and users. Nothing reaches inside it.
+- **cloudsim** is one container serving every simulated account.
+- **Clients** are privileged Linux containers that mount and use the shares
+  the way a person's machine would. Several can run at once.
+- **The runner** runs in a client container. It bootstraps TritonDrive,
+  drives the clients, tells cloudsim what to do to the accounts, and writes
+  the report.
+
+## cloudsim, the cloud simulator
+
+**Accounts** come from a topology file, so one bench can have five Google
+Drives, three S3 buckets and two local disks:
+
+```yaml
+accounts:
+  - kind: drive        # Google Drive
+    count: 5
+    quota: 15GiB
+    conditions: { latency: 80ms, jitter: 20ms, up: 20Mbit, down: 100Mbit }
+  - kind: s3
+    count: 3
+    conditions: { latency: 40ms }
+  - kind: disk         # TritonDrive's folder provider, on a volume cloudsim can damage
+    count: 2
+```
+
+Each account has its own credentials, quota and conditions.
+
+**Providers it speaks:**
+
+- **S3**: an embedded [versitygw](https://github.com/versity/versitygw)
+  (ADR-0032), one gateway for every S3 account, each with its own access
+  key and bucket, over cloudsim's store.
+  - It answers everything TritonDrive's S3 client (minio-go) sends: signed
+    PUT, ranged GET, HEAD, DELETE and paged LIST, with S3's own error
+    responses (NoSuchKey, SlowDown, InternalError, AccessDenied, quota).
+  - Conditions go in as a request middleware, which writes S3's error
+    responses itself. Data faults act on the store.
+- **Google Drive**: the Drive v3 calls TritonDrive makes (`about`, `files`
+  list, get and delete; multipart and resumable uploads; the `appDataFolder`
+  space). Also Google's OAuth sign-in, token exchange and refresh (with
+  short-lived access tokens, so refresh is exercised), list pages, quota, and
+  Drive's errors (rateLimitExceeded, userRateLimitExceeded, 429,
+  storageQuotaExceeded, invalid_grant, 5xx).
+- **Disks**: folders on volumes, for TritonDrive's folder provider.
+
+No Google Drive emulator exists, so that one is written here. It starts from
+the fake Drive in TritonDrive's own provider tests.
+
+**Conditions**, per account, changeable at any moment:
+
+- **Network:** latency and jitter per request, upload and download
+  bandwidth, connection resets mid-transfer, requests that hang.
+- **Errors:** a rate of errors by kind: 5xx, timeouts, and throttling (429,
+  403 rate limits, SlowDown, with or without Retry-After).
+- **Limits:** request quotas (Drive's per-user requests per minute, its daily
+  upload cap) and storage quota.
+- **Outages:** refused or hanging connections for a while.
+- **Credentials:** revoked (Drive's invalid_grant, S3's InvalidAccessKeyId).
+
+**Data faults**, on demand:
+- delete objects: all of them, N, a percentage, or those written in a time window
+- corrupt bytes
+- truncate
+- serve an older version
+- wipe an account
+
+**Control**: an HTTP API and a `cloudsim` command, for example:
+
+```
+cloudsim set drive-2 latency=500ms jitter=100ms
+cloudsim outage s3-1 for=2m mode=hang
+cloudsim throttle drive-1 rate=0.3 retry-after=5s
+cloudsim delete drive-3 --percent 10
+cloudsim corrupt s3-2 --objects 5
+```
+
+**It also reports what happened**: requests, bytes and injected faults per
+account, from its API and as Prometheus metrics. So a report can say "the
+5,000 small files took 1,210 requests to the clouds".
+
+**Checking it against reality.** TritonDrive's own provider conformance
+suite (`backendtest`) runs against every face of cloudsim. An optional
+calibration run on real accounts records real latency and throttling, for
+the conditions to copy.
+
+## Clients
+
+One client image (Debian) with:
+
+| Protocol | Clients |
+| --- | --- |
+| SMB | kernel `mount -t cifs` (SMB3, encrypted), `smbclient` |
+| NFS | kernel `mount -t nfs` at 4.2, 4.1 and 3 (with and without `nolock`) |
+| WebDAV | `davfs2` (a mount), `rclone`, `curl` |
+| SFTP | OpenSSH `sftp`, `rclone` |
+| S3 | the AWS CLI, `rclone`, `s5cmd`, MinIO's `mc`, once TritonDrive serves S3 (ADR-0032) |
+| Web app | its HTTP API, as the web app calls it; a real browser (Playwright) later |
+
+Also `fio` for throughput and latency on mounts, `attr`, `nfs4-acl-tools`,
+and the runner. The containers are privileged for kernel mounts, with
+`/dev/fuse` for davfs2. The kernel under Docker Desktop has CIFS, NFS 4.2
+and FUSE; checked.
+
+Not covered: Windows' and macOS's own clients, which can't run in a
+container. A VM-based runner could add them later. TritonDrive serves SFTP,
+not FTP.
+
+## The runner
+
+- Written in Go, in a module of its own (`test/e2e/go.mod`), so the bench never
+  imports TritonDrive's code. It tests the product from outside.
+- **Scenarios** are Go tests, each with a literal, searchable name, grouped
+  by what they check.
+- **Bootstrap** creates a fresh administrator per run, with a generated
+  password kept only in the run's directory, then the accounts (Drive ones
+  through the OAuth flow, as a person would), the pool, volumes, shares and
+  users.
+- **Every file** written is recorded with its SHA-256, so every read, after
+  whatever faults, is checked byte for byte.
+- **Measurements:**
+  - throughput (MB/s and files/s) and per-operation latency (p50, p95,
+    p99), from the client side
+  - TritonDrive's own `/metrics`
+  - cloudsim's counters
+
+## Scenarios
+
+Each group runs over every protocol it applies to.
+
+**Uploads and downloads**
+- A large file (1 GiB) written and read back: cold (nothing cached) and warm.
+- Many small files (10,000 of 20 KiB): files per second each way, and how
+  long until all of them are on the clouds, not only acknowledged.
+- Mixed random reads and writes (`fio`).
+- All of it under latency profiles: LAN (5 ms), regional (50 ms), far
+  (200 ms), and capped bandwidth.
+
+**Browsing**
+- Listing folders of 100, 1,000 and 10,000 entries.
+- Walking a tree of 100,000 files (`find`, `ls -lR`, `rsync --dry-run`).
+- Opening the first bytes of many files, as a thumbnail view does.
+- The web app's folder listing.
+- How long a file written over one protocol takes to show over another.
+
+**Losses and recovery**
+- Shards deleted within what the profile tolerates: every file still reads
+  correctly. Measured: how long repair takes, and how much slower reads are
+  while degraded.
+- A whole account wiped: the same, then repair rebuilding it.
+- More lost than tolerated: the files affected fail with an error, every
+  other file reads, nothing is silently wrong, and the pool page says why.
+- Bytes corrupted: caught, read from the other copies, repaired.
+- An account down during uploads: writes go on, and the backlog goes up when
+  it's back.
+- Throttling storms: TritonDrive backs off and finishes. Measured: how much
+  slower.
+- An account full, and an account whose credentials were revoked.
+- TritonDrive killed mid-upload and started again: acknowledged files are
+  there, and clients reconnect (SMB) or reclaim their locks (NFSv4).
+- Disaster recovery: TritonDrive's volume destroyed; a new container with
+  the recovery key imports the pool from the clouds, and every file checks
+  out.
+
+**Across protocols**
+- A file written over each protocol is read back over every other.
+- Locks bind across protocols.
+- Snapshots show in each share's hidden folder.
+
+**Many clients**
+- Several clients at once, each with several streams.
+
+**Soak** (manual)
+- Hours of mixed work with faults now and then, watching TritonDrive's
+  memory and goroutines.
+
+## Running it
+
+```
+make e2e-smoke    # minutes: a little data, every protocol, a few faults
+make e2e-full     # an hour or two: the scenarios above, gigabytes
+make e2e-soak     # hours; manual
+```
+
+- Each run writes `test/e2e/reports/<time>/`:
+  - `results.json`
+  - `summary.md`
+  - the logs of TritonDrive, cloudsim and the clients
+- A failed check fails the run: a wrong byte, a lost file, an error where
+  none should be.
+- Speeds are compared with a committed baseline per profile
+  (`test/e2e/baselines/`), with a tolerance. Falling below it is reported, and
+  can be made to fail the run once the numbers have settled.
+
+## Layout
+
+```
+test/e2e/
+  PLAN.md             this plan
+  README.md           how to run it
+  go.mod              the bench's own module
+  compose.yaml        tritond, cloudsim, clients
+  run.sh              one run, from a fresh bench to the report
+  topologies/         account topologies (smoke.yaml, ...)
+  cloudsim/           the simulator: store, S3, Drive, OAuth, disks,
+                      conditions, faults, control API
+  cmd/cloudsim/       its server and command
+  client/             the client image (Dockerfile)
+  runner/             bootstrap, protocol drivers, measurement, reports
+  scenarios/          the scenarios, as Go tests
+  baselines/          committed speed baselines
+  reports/            run output (not committed)
+```
+
+## Phases
+
+Each phase ends with something that runs.
+
+1. **The bench, S3 first** (medium).
+   - The module, compose file, client image and runner bootstrap.
+   - cloudsim with S3 (embedded versitygw) and disks, conditions limited
+     to latency.
+   - One smoke scenario per protocol (write, read, compare), with a report.
+
+   TritonDrive's own S3 server (ADR-0032) is a separate piece, on the same
+   gateway. Its S3 clients join the smoke scenarios when it lands.
+
+   **Built** (2026-11-29). cloudsim serves the S3 accounts on versitygw's
+   own file-system backend, so every object is a plain file the data faults
+   of phase 2 can act on, and its control API and `cloudsim set` change
+   latency. The smoke scenarios cover the web app's API, WebDAV (curl),
+   SFTP (OpenSSH), SMB (the kernel and smbclient), NFS 4.2, 4.1 and 3 (the
+   kernel), and S3 (the AWS CLI and rclone), and check the data reached
+   every cloud account. Each also measures how long its files take to read
+   whole through the web app. The first runs found that the kernel's SMB
+   client makes TritonDrive wait about a second after it closes a file,
+   while every other client takes milliseconds: Linux's deferred close
+   keeps the file open on the server.
+   Left for later phases: davfs2, rclone over WebDAV and SFTP, s5cmd and
+   mc, and NFSv3 with locks (the client container runs no rpc.statd).
+2. **cloudsim complete** (large).
+   - Google Drive and OAuth.
+   - The topology file.
+   - Every condition and data fault, the counters and the command.
+   - `backendtest` passing against it.
+3. **Speed** (medium). The upload, download, browsing and many-client
+   scenarios, with `fio` jobs and the first baselines.
+4. **Losses and recovery** (medium to large). Every loss, outage, crash and
+   disaster-recovery scenario, with integrity checks.
+5. **Reports and running** (small to medium).
+   - Baseline comparison and the `make` targets.
+   - Docs: `test/e2e/README.md`, and entries in `test/README.md` and AGENTS.md.
+6. **Later, if wanted:**
+   - the soak test
+   - a smoke run in CI
+   - a calibration run on real accounts
+   - a real browser for the web app
+   - a Kubernetes variant of the bench
+   - Windows and macOS clients on VMs
+
+Altogether this is large, one of the biggest pieces so far. Phases 1 and 2
+are most of it.
+
+## Decisions
+
+| # | Decision | Recommended | Alternative |
+| --- | --- | --- | --- |
+| 1 | **S3 in cloudsim** | **Decided 2026-11-29:** an embedded versitygw over cloudsim's own store, the gateway TritonDrive's S3 server uses (ADR-0032). Real S3 behaviour, faults by middleware and on the store, nothing to install, checked with `backendtest` and minio-go | A separate S3 server (MinIO, SeaweedFS) behind cloudsim's gateway: faults inside the data are harder, and MinIO's community builds have changed hands and terms |
+| 2 | **Pointing TritonDrive's Google Drive at cloudsim** | Interception: inside the bench, Google's hostnames resolve to cloudsim, which holds certificates from a test CA that the TritonDrive container trusts (`SSL_CERT_FILE`). No change to TritonDrive, and its real code path, TLS included, is what's tested | Settings for Google's endpoints (`TD_GOOGLE_*`). The server already supports them in its config, but the daemon would gain test-only settings |
+| 3 | **The runner** | Go, a module of its own in `test/e2e/`, scenarios as Go tests with literal names, run inside a client container | Python and pytest |
+| 4 | **Clients** | Linux clients in containers now; Windows and macOS later on VMs | — |
+| 5 | **Speed checks** | Measure and compare with baselines first; fail a run only on correctness until the numbers settle | Hard speed thresholds from the start |
+| 6 | **Where it runs** | Docker Compose locally first. Kubernetes later, beside the deployment work | Kubernetes from the start |
+
+## What it can't tell
+
+- **A simulator is not the cloud.** It behaves as the APIs are documented,
+  as TritonDrive's client expects, and as a calibration run measured. Real
+  providers will still surprise.
+- **One gateway on both sides of S3.** cloudsim's S3 accounts and
+  TritonDrive's own S3 server both run versitygw, so a quirk in it could
+  show on both. The clients that test each side are independent code, and
+  the calibration run against real S3 checks the simulator.
+- **The numbers are relative.** Docker Desktop's kernel, and containers on
+  one machine, make the figures right for comparing runs, not as absolute
+  speeds of a production deployment.
+- **Clients it doesn't run:** Windows' and macOS's own clients.

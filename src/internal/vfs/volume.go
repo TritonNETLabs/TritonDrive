@@ -107,6 +107,8 @@ type Volume struct {
 	rec  meta.Volume
 	at   *meta.View // nil: the live volume
 	snap Snapshot
+	// uploads marks the upload area's view, rooted at the area (ADR-0032).
+	uploads bool
 }
 
 // Name returns the volume's name.
@@ -120,6 +122,7 @@ func (v *Volume) ReadOnly() bool { return v.at != nil }
 func (v *Volume) SnapshotInfo() (Snapshot, bool) { return v.snap, v.at != nil }
 
 // get, child and children read the live namespace or the snapshot's view.
+// child and children never show the upload area (uploads.go).
 func (v *Volume) get(ctx context.Context, id int64) (meta.Inode, error) {
 	if v.at != nil {
 		return v.fs.meta.GetAt(ctx, *v.at, id)
@@ -128,6 +131,9 @@ func (v *Volume) get(ctx context.Context, id int64) (meta.Inode, error) {
 }
 
 func (v *Volume) child(ctx context.Context, parent int64, name string) (meta.Inode, error) {
+	if v.hides(parent, name) {
+		return meta.Inode{}, fs.ErrNotExist
+	}
 	if v.at != nil {
 		return v.fs.meta.LookupAt(ctx, *v.at, parent, name)
 	}
@@ -135,10 +141,14 @@ func (v *Volume) child(ctx context.Context, parent int64, name string) (meta.Ino
 }
 
 func (v *Volume) children(ctx context.Context, parent int64) ([]meta.Inode, error) {
+	var kids []meta.Inode
+	var err error
 	if v.at != nil {
-		return v.fs.meta.ChildrenAt(ctx, *v.at, parent)
+		kids, err = v.fs.meta.ChildrenAt(ctx, *v.at, parent)
+	} else {
+		kids, err = v.fs.meta.Children(ctx, parent)
 	}
-	return v.fs.meta.Children(ctx, parent)
+	return v.withoutArea(parent, kids), err
 }
 
 // writable fails on a snapshot's view.
@@ -219,6 +229,9 @@ func (v *Volume) parent(ctx context.Context, p string) (meta.Inode, string, erro
 	}
 	if n.Kind != meta.Dir {
 		return meta.Inode{}, "", ErrNotDir
+	}
+	if v.hides(n.ID, name) {
+		return meta.Inode{}, "", fs.ErrPermission
 	}
 	return n, name, nil
 }
@@ -335,6 +348,9 @@ func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error
 		if !validName(name) {
 			return pathErr("mkdir", c, fs.ErrInvalid)
 		}
+		if v.hides(n.ID, name) {
+			return pathErr("mkdir", c, fs.ErrPermission)
+		}
 		next, err := v.fs.meta.Lookup(ctx, n.ID, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			var nw meta.New
@@ -414,7 +430,7 @@ func (v *Volume) mayDeleteTree(ctx context.Context, n meta.Inode) error {
 	for len(queue) > 0 {
 		d := queue[0]
 		queue = queue[1:]
-		kids, err := v.fs.meta.Children(ctx, d.ID)
+		kids, err := v.children(ctx, d.ID)
 		if err != nil {
 			return err
 		}
@@ -461,7 +477,7 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	}
 	names, gone := []meta.Name{nameOf(n)}, []meta.Inode{n}
 	if c == "/" {
-		kids, err := v.fs.meta.Children(ctx, n.ID)
+		kids, err := v.children(ctx, n.ID)
 		if err != nil {
 			return pathErr("removeall", c, err)
 		}

@@ -1,0 +1,8 @@
+# The smoke bench: three S3 accounts and two disks, five failure domains,
+# answering at LAN speed.
+accounts:
+  - kind: s3
+    count: 3
+    conditions: { latency: 5ms, jitter: 2ms }
+  - kind: disk
+    count: 2

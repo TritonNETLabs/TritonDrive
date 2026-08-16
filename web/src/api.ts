@@ -109,7 +109,23 @@ export interface State {
   nfs_locks?: boolean;
   /** Whether SMB shares are on. */
   smb?: boolean;
+  /** The S3 endpoint, where shares are buckets; absent when S3 is off (ADR-0032). */
+  s3?: string;
   sign_in: SignIn;
+}
+
+/** One of a user's S3 access keys (ADR-0032): one per tool or computer.
+ * Its secret is shown once, when it is made. */
+export interface S3Key {
+  access_key: string;
+  user: string;
+  name: string;
+  created: string;
+  last_used?: string;
+}
+
+export interface NewS3Key extends S3Key {
+  secret: string;
 }
 
 export interface Field {
@@ -309,6 +325,8 @@ export interface Share {
   smb?: string;
   /** nfs://host:port/share, when NFS is on. */
   nfs?: string;
+  /** The S3 endpoint, when S3 is on: the share is the bucket of its name. */
+  s3?: string;
 }
 
 export interface ShareRequest {
@@ -478,6 +496,9 @@ export const api = {
   updateShare: (name: string, s: ShareRequest) => request<Share>("PUT", `/api/shares/${enc(name)}`, s),
   userSMBPassword: (name: string) => request<{ password: string }>("POST", `/api/users/${enc(name)}/smb-password`),
   clearUserSMBPassword: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}/smb-password`),
+  userS3Keys: (name: string) => request<S3Key[]>("GET", `/api/users/${enc(name)}/s3-keys`),
+  createUserS3Key: (name: string, keyName: string) => request<NewS3Key>("POST", `/api/users/${enc(name)}/s3-keys`, { name: keyName }),
+  deleteUserS3Key: (name: string, key: string) => request<void>("DELETE", `/api/users/${enc(name)}/s3-keys/${enc(key)}`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
 
   /** list and downloadURL read a snapshot's view when given its id. */
@@ -516,6 +537,9 @@ export const api = {
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
   smbPassword: () => request<{ password: string }>("POST", "/api/me/smb-password"),
   clearSMBPassword: () => request<void>("DELETE", "/api/me/smb-password"),
+  myS3Keys: () => request<S3Key[]>("GET", "/api/me/s3-keys"),
+  createS3Key: (name: string) => request<NewS3Key>("POST", "/api/me/s3-keys", { name }),
+  deleteS3Key: (key: string) => request<void>("DELETE", `/api/me/s3-keys/${enc(key)}`),
 };
 
 /** browser leaves the app for another address; tests replace go. */

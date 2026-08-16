@@ -23,6 +23,7 @@ its REST API, and the React web application served from it.
 | L4-R14 | **Locks across protocols** (ADR-0028). The file browser is held to other protocols' locks and says a file is in use (423, `in_use`); a share can turn SMB client caching off for files edited over several protocols at once. |
 | L4-R15 | **Files in use** (ADR-0030). Administrators see every lock held, over every protocol -- the file, who holds it, the kind and range, since when, until when -- and release one a WebDAV or NFS client left behind, after confirming; SMB locks are shown but not releasable. Other users see none of it. *How to connect* drops `nolock` from NFS mount commands when NFS clients can lock. |
 | L4-R16 | **NFSv4.2** (ADR-0031). *How to connect* gives Linux `mount -t nfs -o vers=4.2,port=…` and keeps the NFSv3 command for macOS and older systems, with `nolock` when the server cannot take NFSv3 locks. The NFS port serves NFSv4 whatever `TD_NFS_LOCKS` says, and NFSv4 clients' locks are saved and restored whenever NFS is on. Files in use lists them, held by "*client* over NFSv4", and releases them. |
+| L4-R17 | **S3** (ADR-0032). The daemon serves S3 on `TD_S3_LISTEN` (`:9000` by default; `off` turns it off), with the web server's certificate, at the endpoint `TD_S3_PUBLIC_URL` names or one made from the public URL's host and the S3 port; `/api/state` and every share show it. People make and delete their own S3 access keys -- named for the tool or computer, secret shown once, last use shown -- on My shares and Settings, and administrators do the same for any user from the users list. *How to connect* gives the endpoint, the bucket, an AWS CLI command and rclone's settings, and warns of share names strict S3 tools refuse as bucket names. |
 
 ## Design
 
@@ -97,11 +98,12 @@ its REST API, and the React web application served from it.
 | Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` (`quota`, `snapshots` schedule; either alone) |
 | Snapshots | `GET /api/volumes/{name}/snapshots?held=true` (newest first; `held` reads every file record, so only when asked), `POST /api/volumes/{name}/snapshots`, `DELETE /api/volumes/{name}/snapshots/{id}` (409 `locked`), `POST /api/files/{volume}/restore`; `?snapshot=<id>` on the file listing and download reads that snapshot |
-| Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `POST/DELETE /api/users/{name}/smb-password`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` (with `nfs_clients`, `smb_no_caching`) |
+| Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `POST/DELETE /api/users/{name}/smb-password`, `GET/POST /api/users/{name}/s3-keys`, `DELETE /api/users/{name}/s3-keys/{key}`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` (with `nfs_clients`, `smb_no_caching`) |
+| S3 keys | `GET/POST /api/me/s3-keys`, `DELETE /api/me/s3-keys/{key}`: a person's own; a new key's secret is in the reply to its POST alone |
 | Files | `GET/DELETE /api/files/{volume}?path=`, `GET/PUT /api/files/{volume}/content?path=`, `POST /api/files/{volume}/mkdir`, `POST /api/files/{volume}/move` |
 | Speed | `GET /api/performance` (every account's recent speed, history and latest speed test; the pool's traffic; the cache), `POST /api/accounts/{name}/speedtest` |
 | Recovery | `POST /api/recovery-key` |
-| Shares | `/dav/<share>/` (WebDAV); SFTP, NFS (`TD_NFS_LISTEN`) and SMB (Samba, port 445 in the `runtime-smb` image) on their own ports |
+| Shares | `/dav/<share>/` (WebDAV); SFTP, NFS (`TD_NFS_LISTEN`), S3 (`TD_S3_LISTEN`) and SMB (Samba, port 445 in the `runtime-smb` image) on their own ports |
 | Monitoring | `GET /metrics` (Prometheus, `Authorization: Bearer <TD_METRICS_TOKEN>`); `/debug/pprof/` and `/metrics` on `TD_DEBUG_LISTEN` |
 
 ### Redundancy profiles
@@ -158,4 +160,7 @@ its REST API, and the React web application served from it.
 | Share metrics: WebDAV and SFTP requests by outcome, file bytes in and out, nothing for requests that find no share | `webdav.TestShareMetrics`, `sftp.TestShareMetrics` |
 | `/metrics` needs the token (off without one); pprof and metrics on the debug address; token options | `tritond.TestMetricsEndpoints`, `TestMetricsOptions`, `TestNASEndToEnd` |
 | The whole NAS: setup → accounts → pool → volume → users → share → WebDAV and SFTP → restart | `tritond.TestNASEndToEnd` |
+| S3 keys (ADR-0032): named, the access key id AWS-shaped and the secret 40 letters and digits, sealed at rest; names checked; looked up for the gateway, last use recorded once a minute; another user's key not theirs to delete; a deleted key, or a deleted user's, refused at once; refused with S3 off. Through the API: the endpoint in the state and on shares, keys by people and administrators, lists without secrets. The store: keys by user and by id, names unique per user, gone with their user, left behind by a merge | `server.TestS3Keys`, `httpapi.TestS3Keys`, `sqlitesystem.TestConformance` (`systemtest` S3Keys) |
+| The daemon serving S3: a user's key made by an administrator, buckets, writes read over WebDAV and back, listings, a deleted key refused; the endpoint shown, from options; S3 on at `:9000` by default | `tritond.TestS3EndToEnd`, `TestOptions` |
+| The web app's S3: keys made with the secret shown once, listed with their last use, deleted after asking; none with S3 off; *How to connect* with the endpoint, the bucket and the AWS CLI, and the warning for strict bucket names; an administrator managing a user's keys | web `s3.test.tsx` |
 | Web app: formatting, routing, API client (CSRF header, errors), setup and sign-in (password or provider), share users' own page, every page's main flow, speed figures and speed tests, NFS networks, SMB and NFS addresses, SMB passwords, snapshots (schedule, list, lock, browsing a snapshot, restoring) | `web/src/*.test.ts(x)` (vitest) |

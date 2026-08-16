@@ -38,7 +38,10 @@ type API struct {
 	// NFSLocks reports that NFS clients can lock: the port mapper is
 	// served (ADR-0030).
 	NFSLocks bool
-	Log      *slog.Logger
+	// S3 is the S3 endpoint, reported by /api/state; "" when S3 is off
+	// (ADR-0032).
+	S3  string
+	Log *slog.Logger
 }
 
 type ctxKey struct{}
@@ -71,6 +74,9 @@ func (a *API) Handler() http.Handler {
 	user("POST /api/me/share-password", a.sharePassword)
 	user("POST /api/me/smb-password", a.mySMBPassword)
 	user("DELETE /api/me/smb-password", a.clearMySMBPassword)
+	user("GET /api/me/s3-keys", a.myS3Keys)
+	user("POST /api/me/s3-keys", a.createMyS3Key)
+	user("DELETE /api/me/s3-keys/{key}", a.deleteMyS3Key)
 
 	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
 	auth("GET /api/accounts", a.accounts)
@@ -111,6 +117,9 @@ func (a *API) Handler() http.Handler {
 	auth("DELETE /api/users/{name}", a.deleteUser)
 	auth("POST /api/users/{name}/smb-password", a.userSMBPassword)
 	auth("DELETE /api/users/{name}/smb-password", a.clearUserSMBPassword)
+	auth("GET /api/users/{name}/s3-keys", a.userS3Keys)
+	auth("POST /api/users/{name}/s3-keys", a.createUserS3Key)
+	auth("DELETE /api/users/{name}/s3-keys/{key}", a.deleteUserS3Key)
 
 	auth("GET /api/shares", a.shares)
 	auth("POST /api/shares", a.createShare)
@@ -295,6 +304,7 @@ type stateReply struct {
 	NFSPort     int           `json:"nfs_port"`
 	NFSLocks    bool          `json:"nfs_locks"`
 	SMB         bool          `json:"smb"`
+	S3          string        `json:"s3,omitempty"`
 	SignIn      server.SignIn `json:"sign_in"`
 }
 
@@ -304,7 +314,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, NFSLocks: a.NFSLocks, SMB: a.SMB, SignIn: a.S.SignIn()}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, NFSLocks: a.NFSLocks, SMB: a.SMB, S3: a.S3, SignIn: a.S.SignIn()}
 	if c, err := r.Cookie(CookieName); err == nil {
 		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
 			st.User = &u
@@ -502,6 +512,48 @@ func (a *API) userSMBPassword(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) clearUserSMBPassword(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.ClearSMBPassword(r.Context(), r.PathValue("name")))
+}
+
+// S3 access keys (ADR-0032) are made by the person, or by an administrator
+// for a user who does not sign in here; a key's secret is shown once.
+type s3KeyRequest struct {
+	Name string `json:"name"`
+}
+
+func (a *API) myS3Keys(w http.ResponseWriter, r *http.Request) {
+	keys, err := a.S.S3Keys(r.Context(), userOf(r).Name)
+	a.respond(w, r, http.StatusOK, keys, err)
+}
+
+func (a *API) createMyS3Key(w http.ResponseWriter, r *http.Request) {
+	var req s3KeyRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	k, err := a.S.CreateS3Key(r.Context(), userOf(r).Name, req.Name)
+	a.respond(w, r, http.StatusCreated, k, err)
+}
+
+func (a *API) deleteMyS3Key(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteS3Key(r.Context(), userOf(r).Name, r.PathValue("key")))
+}
+
+func (a *API) userS3Keys(w http.ResponseWriter, r *http.Request) {
+	keys, err := a.S.S3Keys(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, keys, err)
+}
+
+func (a *API) createUserS3Key(w http.ResponseWriter, r *http.Request) {
+	var req s3KeyRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	k, err := a.S.CreateS3Key(r.Context(), r.PathValue("name"), req.Name)
+	a.respond(w, r, http.StatusCreated, k, err)
+}
+
+func (a *API) deleteUserS3Key(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteS3Key(r.Context(), r.PathValue("name"), r.PathValue("key")))
 }
 
 // ---- Accounts ---------------------------------------------------------------------

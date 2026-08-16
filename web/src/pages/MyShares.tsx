@@ -2,11 +2,12 @@ import { useState } from "react";
 import { FolderOpen, KeyRound, Plug, Share2, Trash2 } from "lucide-react";
 import { api, type Share, type User } from "../api";
 import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, Loading, PageHeader, useAction, useLoad } from "../components";
+import { S3Keys } from "./S3Keys";
 import { Connect, absolute, uncPath } from "./Shares";
 
 /** MyShares is the home page of someone who is not an administrator: the
  * shares they can use, how to connect, and their share password. */
-export function MyShares({ user, sftpPort, smb = false, nfsLocks = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; nfsLocks?: boolean; ssoName?: string }) {
+export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; s3?: string; nfsLocks?: boolean; ssoName?: string }) {
   const shares = useLoad(() => api.myShares());
   const [connecting, setConnecting] = useState<Share | null>(null);
   return (
@@ -15,6 +16,7 @@ export function MyShares({ user, sftpPort, smb = false, nfsLocks = false, ssoNam
       <div className="stack">
         {user.sso && <SharePassword user={user} ssoName={ssoName} />}
         {smb && <SMBPassword user={user} />}
+        {s3 && <S3Keys endpoint={s3} />}
         <ErrorBanner error={shares.error} />
         {!shares.data && !shares.error && <Loading rows={2} />}
         {shares.data?.length === 0 && (

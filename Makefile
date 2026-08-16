@@ -78,6 +78,10 @@ docker-web: ## Type-check, test and build the web application in the Node contai
 run: ## Build and run a node at http://localhost:8080 (docker compose)
 	docker compose -f deployments/compose.yaml up --build
 
+.PHONY: e2e-smoke
+e2e-smoke: ## End-to-end bench, smoke run: every protocol against cloudsim (test/e2e)
+	sh test/e2e/run.sh smoke
+
 .PHONY: docker-image
 docker-image: ## Build the runtime image
 	docker build -f build/docker/Dockerfile --target runtime \

@@ -4,6 +4,7 @@ import { ApiError, api, browser, type SignIn, ssoURL, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
 import { SMBPassword, SharePassword } from "./MyShares";
+import { S3Keys } from "./S3Keys";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -31,6 +32,7 @@ export function Settings({
   user,
   signIn = { password: true },
   smb = false,
+  s3,
   query,
   onSignOut,
   theme,
@@ -39,6 +41,7 @@ export function Settings({
   user: User;
   signIn?: SignIn;
   smb?: boolean;
+  s3?: string;
   query?: URLSearchParams;
   onSignOut: () => void;
   theme?: Theme;
@@ -68,6 +71,7 @@ export function Settings({
         )}
         {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}
         {smb && <SMBPassword user={user} />}
+        {s3 && <S3Keys endpoint={s3} />}
         {user.admin && <GoogleClient />}
         {user.admin && <RecoveryKey user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />}
         <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}${user.sso && signIn.sso ? ` through ${signIn.sso}` : ""}.`}>

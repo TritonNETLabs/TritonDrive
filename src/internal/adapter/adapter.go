@@ -14,8 +14,9 @@
 //	nfs      a fork of willscott/go-nfs  NFSv3 straight onto the VFS
 //	fuse     hanwen/go-fuse             the shares as a local filesystem
 //	smb      Samba                      serving the FUSE mount
+//	s3       versitygw (embedded)       its storage backend and account lookup
 //
-// NFS and SMB are ADR-0020. S3 needs SigV4 and object semantics of its own.
+// NFS and SMB are ADR-0020; S3 is ADR-0032.
 package adapter
 
 import (
@@ -84,6 +85,16 @@ type Directory interface {
 type HostDirectory interface {
 	// HostGrants lists the shares a client address may access over NFS.
 	HostGrants(ctx context.Context, addr netip.Addr) ([]Grant, error)
+}
+
+// S3Directory is what the S3 adapter asks (ADR-0032). S3 clients sign
+// requests with a secret the server must hold whole, so they use access
+// keys of their own, not passwords.
+type S3Directory interface {
+	Directory
+	// S3Key returns the user an access key acts as and its secret;
+	// ErrDenied if there is no such key.
+	S3Key(ctx context.Context, accessKey string) (user, secret string, err error)
 }
 
 // SnapshotDir is the hidden directory at the top of each share, over every

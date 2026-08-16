@@ -32,8 +32,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs; cloud KMS drivers are not written.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R18: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
-  `adapter/nfs`, `adapter/fuse`, `adapter/smb`.
+  L3-R1–R19: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
   network, file handles from never-reused inode ids, unstable writes held
@@ -48,7 +48,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Tests needing root and `/dev/fuse` run in the `shares` compose service
   and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R16: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R17: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -158,6 +158,17 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `nfs/locks4.go` keeps its locks in the lock table as protocol "nfs",
   saves them ("nfs4" records), and releases those not reclaimed when the
   grace period ends. Kernel tests use nfs4-acl-tools (shares image).
+- **S3** (ADR-0032): `adapter/s3` embeds versitygw (`embedgw`, pinned in
+  `go.mod`), which does the protocol; this package is its account lookup
+  (`keys.go`, users' S3 access keys from `server/s3keys.go`, secrets
+  sealed) and storage backend (shares as buckets, keys as paths). Writes go
+  to the volume's hidden upload area (`vfs.UploadArea`, reached only by
+  `Volume.Uploads`) and are put in place by `Volume.Place`; multipart
+  uploads keep their parts there. Only one gateway runs per process.
+  versitygw compiles in integrations nothing uses (Azure, Kafka, NATS,
+  Vault, LDAP and more); its interface uses the AWS SDK's types, so an
+  upgrade can need small fixes. `user.tritondrive.*` attribute names are
+  the VFS's own, so S3's metadata is `user.tritondrive-s3`.
 - Not done yet, in rough priority order:
   - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
     macOS's NFSv4.1 client is untested.
@@ -167,9 +178,10 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     beyond it: shared per-file locks, cache coherence, one maintenance
     leader (ADR-0016). Prepared statements cover autocommit queries and the
     hot reads inside transactions; write transactions still parse theirs.
-  - An S3 server adapter (`adapter/s3` is a placeholder), `tritonctl`,
-    tracing, provider logout (RP-initiated). `config` is unused: the daemon
-    reads `TD_*` environment variables.
+  - S3: copies that share the source's blocks, multipart parts written in
+    place, keeping uploads' checksums to return later (ADR-0032).
+  - `tritonctl`, tracing, provider logout (RP-initiated). `config` is
+    unused: the daemon reads `TD_*` environment variables.
   - Measuring against real providers as people will use them: the memory
     provider now models latency and a shared download line (ADR-0023), but
     not upload bandwidth, throttling or the variance of a real account.
@@ -185,7 +197,17 @@ docker compose -f build/docker/compose.test.yaml run --rm web            # web a
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
+sh test/e2e/run.sh smoke                                                 # the end-to-end bench (make e2e-smoke)
 ```
+
+The end-to-end bench (`test/e2e/`, its README and PLAN.md) is a Go module
+of its own: TritonDrive from the outside, a container built from the
+checkout, cloudsim's simulated accounts (S3 on an embedded versitygw over
+its file-system backend, disks as folders), and a privileged client
+container running the scenarios with real clients. Keep it free of
+TritonDrive's imports. Its unit tests and a build run without a bench:
+`docker compose -f build/docker/compose.test.yaml run --rm -w /src/test/e2e
+test sh -c 'go vet ./... && go test -race ./cloudsim/'`.
 
 CI (`.github/workflows/ci.yml`) runs the three test services, then builds the
 runtime images (`runtime`, and `runtime-smb` with tags ending in `-smb`) for

@@ -44,6 +44,9 @@ func TestOptions(t *testing.T) {
 	if !o.nfsLocks {
 		t.Fatal("NFS clients' locks are on by default (ADR-0030)")
 	}
+	if !o.s3On() || o.s3Listen != ":9000" || o.s3Region != "us-east-1" || o.s3URL() != "http://localhost:9000" {
+		t.Fatalf("S3 is on at :9000 by default (ADR-0032): %+v, %s", o, o.s3URL())
+	}
 	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222",
 		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_NFS_LOCKS": "off", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td", "TD_PACK": "off"}))
 	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 ||
@@ -63,6 +66,7 @@ func TestOptions(t *testing.T) {
 		"pack maybe":   {"TD_PACK": "maybe"},
 		"nfs locks?":   {"TD_NFS_LOCKS": "yes"},
 		"sqlite url":   {"TD_DATABASE_URL": "postgres://db/tritondrive"},
+		"bad s3 url":   {"TD_S3_PUBLIC_URL": "s3.example.com"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -210,6 +214,7 @@ type daemon struct {
 	t                        *testing.T
 	o                        options
 	http, sftp, nfs, portmap string
+	s3                       string
 	cancel                   context.CancelFunc
 	done                     chan error
 }
@@ -230,7 +235,7 @@ func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	go func() { d.done <- serve(ctx, o, io.Discard, func(a listening) { addrs <- a }) }()
 	select {
 	case a := <-addrs:
-		d.http, d.sftp, d.nfs, d.portmap = "http://"+a.http, a.sftp, a.nfs, a.portmap
+		d.http, d.sftp, d.nfs, d.portmap, d.s3 = "http://"+a.http, a.sftp, a.nfs, a.portmap, a.s3
 	case err := <-d.done:
 		t.Fatalf("daemon did not start: %v", err)
 	case <-time.After(30 * time.Second):

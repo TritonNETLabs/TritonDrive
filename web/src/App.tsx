@@ -99,10 +99,11 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
   const smb = state.smb ?? false;
   const nfsPort = state.nfs_port ?? 0;
   const nfsLocks = state.nfs_locks ?? false;
-  const settings = <Settings user={user} signIn={state.sign_in} smb={smb} query={route.query} onSignOut={onChange} theme={theme} setTheme={setTheme} />;
+  const s3 = state.s3 || undefined;
+  const settings = <Settings user={user} signIn={state.sign_in} smb={smb} s3={s3} query={route.query} onSignOut={onChange} theme={theme} setTheme={setTheme} />;
   let page;
   if (!user.admin) {
-    page = route.page === "settings" ? settings : <MyShares user={user} sftpPort={state.sftp_port} smb={smb} nfsLocks={nfsLocks} ssoName={state.sign_in.sso} />;
+    page = route.page === "settings" ? settings : <MyShares user={user} sftpPort={state.sftp_port} smb={smb} s3={s3} nfsLocks={nfsLocks} ssoName={state.sign_in.sso} />;
   } else switch (route.page) {
     case "accounts":
       page = <Accounts query={route.query} />;
@@ -117,7 +118,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       page = <Files volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} snapshot={Number(route.query.get("snapshot")) || undefined} />;
       break;
     case "shares":
-      page = <Shares sftpPort={state.sftp_port} nfsPort={nfsPort} nfsLocks={nfsLocks} smb={smb} signIn={state.sign_in} />;
+      page = <Shares sftpPort={state.sftp_port} nfsPort={nfsPort} nfsLocks={nfsLocks} smb={smb} s3={s3} signIn={state.sign_in} />;
       break;
     case "settings":
       page = settings;

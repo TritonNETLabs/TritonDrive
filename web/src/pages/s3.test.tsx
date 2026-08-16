@@ -1,0 +1,104 @@
+import { describe, expect, it } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { S3Key, User } from "../api";
+import { fakeServer } from "../test/fakeServer";
+import { MyShares } from "./MyShares";
+import { Shares, strictBucketName } from "./Shares";
+
+const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
+const endpoint = "https://nas.example.com:9000";
+
+describe("S3 (ADR-0032)", () => {
+  it("makes a key whose secret is shown once, lists keys, and deletes one after asking", async () => {
+    let keys: S3Key[] = [{ access_key: "TDOLDKEY", user: "bob", name: "laptop", created: "", last_used: new Date().toISOString() }];
+    const calls = fakeServer({
+      "GET /api/me/shares": [],
+      "GET /api/me/s3-keys": () => keys,
+      "POST /api/me/s3-keys": (b: unknown) => {
+        const made = { access_key: "TDNEWKEY", user: "bob", name: (b as { name: string }).name, created: "", secret: "the-secret-shown-once" };
+        keys = [...keys, made];
+        return made;
+      },
+      "DELETE /api/me/s3-keys/TDOLDKEY": () => {
+        keys = keys.filter((k) => k.access_key !== "TDOLDKEY");
+        return undefined;
+      },
+    });
+    render(<MyShares user={bob} sftpPort={0} s3={endpoint} />);
+    const table = await screen.findByRole("table", { name: "S3 access keys" });
+    expect(within(table).getByText("TDOLDKEY")).toBeInTheDocument();
+    expect(within(table).getByText(/^Used /)).toBeInTheDocument();
+    expect(screen.getByText(endpoint)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    const make = screen.getByRole("button", { name: "Make a key" });
+    expect(make).toBeDisabled();
+    await user.type(screen.getByLabelText("Key name"), "backups");
+    await user.click(make);
+    expect(await screen.findByText("the-secret-shown-once")).toBeInTheDocument();
+    expect(screen.getByText("New key: backups")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "backups" });
+    expect(await within(screen.getByRole("table", { name: "S3 access keys" })).findByText("Never used")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Delete key laptop" }));
+    const confirm = screen.getByRole("dialog", { name: "Delete the key laptop?" });
+    expect(within(confirm).getByText(/stop working at once/)).toBeInTheDocument();
+    await user.click(within(confirm).getByRole("button", { name: "Delete key" }));
+    await waitFor(() => expect(screen.queryByText("TDOLDKEY")).not.toBeInTheDocument());
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toContain("DELETE /api/me/s3-keys/TDOLDKEY");
+  });
+
+  it("hides S3 keys when S3 is off", async () => {
+    fakeServer({ "GET /api/me/shares": [] });
+    render(<MyShares user={bob} sftpPort={0} />);
+    expect(await screen.findByText("Nothing is shared with you yet")).toBeInTheDocument();
+    expect(screen.queryByText("S3 access keys")).not.toBeInTheDocument();
+  });
+
+  it("shows the endpoint and bucket in How to connect, and warns of names strict tools refuse", async () => {
+    fakeServer({
+      "GET /api/me/shares": [
+        { name: "films", volume: "", path: "", access: [], created: "", webdav: "/dav/films/", s3: endpoint },
+        { name: "Old_Photos", volume: "", path: "", access: [], created: "", webdav: "/dav/Old_Photos/", s3: endpoint },
+      ],
+      "GET /api/me/s3-keys": [],
+    });
+    render(<MyShares user={bob} sftpPort={0} s3={endpoint} />);
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByRole("article", { name: "films" })).getByRole("button", { name: "How to connect" }));
+    let connect = screen.getByRole("dialog", { name: "Connect to films" });
+    expect(within(connect).getByText(`aws --endpoint-url ${endpoint} s3 ls s3://films/`)).toBeInTheDocument();
+    expect(within(connect).queryByText(/Some tools refuse/)).not.toBeInTheDocument();
+    await user.click(within(connect).getByRole("button", { name: "Close" }));
+    await user.click(within(screen.getByRole("article", { name: "Old_Photos" })).getByRole("button", { name: "How to connect" }));
+    connect = screen.getByRole("dialog", { name: "Connect to Old_Photos" });
+    expect(within(connect).getByText(/Some tools refuse/)).toBeInTheDocument();
+  });
+
+  it("lets an administrator manage a user's keys", async () => {
+    const calls = fakeServer({
+      "GET /api/shares": [],
+      "GET /api/users": [bob],
+      "GET /api/volumes": [],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "GET /api/users/bob/s3-keys": [],
+      "POST /api/users/bob/s3-keys": { access_key: "TDBOBKEY", user: "bob", name: "nas-backup", created: "", secret: "bobs-secret" },
+    });
+    render(<Shares sftpPort={0} s3={endpoint} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Actions for bob" }));
+    await user.click(screen.getByRole("menuitem", { name: "S3 access keys" }));
+    const dialog = screen.getByRole("dialog", { name: "S3 access keys of bob" });
+    await user.type(within(dialog).getByLabelText("Key name"), "nas-backup");
+    await user.click(within(dialog).getByRole("button", { name: "Make a key" }));
+    expect(await within(dialog).findByText("bobs-secret")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "POST")?.path).toBe("/api/users/bob/s3-keys");
+  });
+
+  it("knows which share names strict S3 tools accept as buckets", () => {
+    for (const ok of ["films", "my-photos", "a.b.c", "abc"]) expect(strictBucketName(ok)).toBe(true);
+    for (const bad of ["ab", "Films", "old_photos", "-x-", "x".repeat(64)]) expect(strictBucketName(bad)).toBe(false);
+  });
+});

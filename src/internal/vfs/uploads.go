@@ -1,0 +1,134 @@
+package vfs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"slices"
+
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+)
+
+// UploadArea names the hidden folder at the top of every volume where files
+// are written until they are complete, then put in place with Place: S3's
+// uploads (ADR-0032). No path reaches it, over any protocol. The volume
+// leaves it out of listings and lookups and refuses the name for anything
+// new, so no adapter has to filter it; Uploads is the only way in.
+const UploadArea = ".tritondrive-uploads"
+
+// hides reports whether name in the directory parent is the upload area,
+// which this view does not show.
+func (v *Volume) hides(parent int64, name string) bool {
+	return !v.uploads && parent == v.rec.Root && name == UploadArea
+}
+
+// withoutArea leaves the upload area out of the entries of parent.
+func (v *Volume) withoutArea(parent int64, kids []meta.Inode) []meta.Inode {
+	if v.uploads || parent != v.rec.Root {
+		return kids
+	}
+	return slices.DeleteFunc(kids, func(k meta.Inode) bool { return k.Name == UploadArea })
+}
+
+// Uploads returns the volume's upload area as a volume of its own, whose
+// root is the area, made on first use. The area is the server's: act in it
+// as the System actor, with the user as the owner of what is made. Files
+// leave it with Place. A snapshot's view has none.
+func (v *Volume) Uploads(ctx context.Context) (*Volume, error) {
+	if err := v.writable(); err != nil {
+		return nil, err
+	}
+	if v.uploads {
+		return v, nil
+	}
+	n, err := v.fs.meta.Lookup(ctx, v.rec.Root, UploadArea)
+	if errors.Is(err, fs.ErrNotExist) {
+		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, v.rec.Root, UploadArea, meta.New{Kind: meta.Dir, Mode: 0o700})
+		if errors.Is(err, fs.ErrExist) { // made concurrently
+			n, err = v.fs.meta.Lookup(ctx, v.rec.Root, UploadArea)
+		}
+	}
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	if n.Kind != meta.Dir {
+		return nil, fmt.Errorf("vfs: the upload area of volume %s is not a folder", v.rec.Name)
+	}
+	u := *v
+	u.rec.Root, u.uploads = n.ID, true
+	return &u, nil
+}
+
+// Place moves the file at upload -- a path in the upload area, as Uploads
+// shows it -- to p, replacing a file there, in one step: readers see the
+// old file or the new one. The file is placed as if ctx's actor made it at
+// p: owned by them, with the group and the ACL a new file in p's folder
+// takes. It needs the rights making a file in that folder needs, and, to
+// replace one, the rights deleting it needs, with other protocols' locks on
+// it binding (ADR-0028). With exclusive, a file already at p fails it with
+// fs.ErrExist.
+func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) error {
+	uc, err := clean(upload)
+	if err != nil {
+		return pathErr("place", upload, err)
+	}
+	nc, err := clean(p)
+	if err == nil {
+		err = v.writable()
+	}
+	if err == nil && (nc == "/" || uc == "/") {
+		err = fs.ErrInvalid
+	}
+	if err != nil {
+		return pathErr("place", p, err)
+	}
+	area, err := v.Uploads(ctx)
+	if err != nil {
+		return pathErr("place", nc, err)
+	}
+	src, err := area.lookup(ctx, uc)
+	if err == nil && src.Kind != meta.File {
+		err = ErrIsDir
+	}
+	if err != nil {
+		return pathErr("place", uc, err)
+	}
+	dir, name, err := v.parent(ctx, nc)
+	if err != nil {
+		return pathErr("place", nc, err)
+	}
+	made, err := v.newInode(ctx, dir, meta.File, src.Mode)
+	if err != nil {
+		return pathErr("place", nc, err)
+	}
+	ch := meta.Change{Volume: v.rec.ID, Rename: &meta.RenameUpdate{Inode: src.ID, OldParent: src.Parent, OldName: src.Name, NewParent: dir.ID, NewName: name}}
+	dst, err := v.fs.meta.Lookup(ctx, dir.ID, name)
+	switch {
+	case err == nil && exclusive:
+		return pathErr("place", nc, fs.ErrExist)
+	case err == nil && dst.Kind == meta.Dir:
+		return pathErr("place", nc, ErrIsDir)
+	case err == nil:
+		ch.Unlink, ch.RequireEmpty = []meta.Name{nameOf(dst)}, true
+		if err := v.mayDelete(ctx, dir, dst); err != nil {
+			return pathErr("place", nc, err)
+		}
+		if err := v.mayRemove(ctx, dst, nc); err != nil {
+			return pathErr("place", nc, err)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return pathErr("place", nc, err)
+	}
+	if err := v.fs.meta.SetOwner(ctx, src.ID, made.Owner, made.Group); err != nil {
+		return pathErr("place", nc, err)
+	}
+	if _, err := v.fs.meta.SetACL(ctx, src.ID, made.ACL); err != nil {
+		return pathErr("place", nc, err)
+	}
+	if err := v.fs.meta.Apply(ctx, ch); err != nil {
+		return pathErr("place", nc, err)
+	}
+	v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID, OldDir: src.Parent, OldName: src.Name})
+	return nil
+}

@@ -26,13 +26,15 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R16 | **Locks and changes across protocols** (ADR-0028): a lock taken over one protocol binds the others -- an exclusive byte-range lock refuses their reads and writes over its range, a shared lock or a WebDAV lock their writes, any lock their renames and deletes of its file or a folder it is in -- while each protocol's own server decides among its own clients. SMB byte-range locks (through the FUSE mount) and WebDAV locks take part; NFS and SFTP clients and the web app are held to them. Another protocol's change shows over SMB at once; a share edited over several protocols can turn SMB client caching off. | Byte-range locks, oplocks and leases across protocols |
 | L3-R17 | **Locks that last, NFS locks, changes told** (ADR-0030): WebDAV and NFS clients' locks are saved and held again after a restart; NFS clients lock through the server (NLM 4 and NSM 1 on the NFS port, a port mapper on 111), POSIX locks among themselves that bind every other protocol, with a waiting lock granted by calling the client back and a rebooted client's locks freed; every lock held can be listed with its holder, and WebDAV and NFS ones released. Other protocols' changes reach SMB clients watching a folder -- Explorer -- as change notifications. | NFS locking, lock persistence, directory change notifications |
 | L3-R18 | **NFSv4.2 and 4.1** (ADR-0031), on the NFS port beside NFSv3, for the same shares, by client address, with the same handles: a pseudo-root of the shares the client's network may use; files and folders made, written, renamed, linked and removed, with change attributes that follow every change; extended attributes (user.*, over 4.2) and ACLs (acl, dacl) in the volume's model; byte-range locks in the shared lock table, binding and bound by every protocol and NFSv3, saved and reclaimed after a restart in a grace period that ends when every client has; leases; share reservations among NFSv4 clients. | NFSv4, extended attributes over NFS, NFSv4 ACLs |
+| L3-R19 | **S3** (ADR-0032), on an embedded versitygw: each share a bucket for the users it lets in, keys its paths, signed with users' own access keys (several each, secrets sealed, deleted keys refused at once); objects written whole and put in place atomically, held to other protocols' locks and ACLs; ranges, conditions, checksums and S3's metadata; listings in S3's order; multipart uploads that survive a restart; copies, between shares and out of snapshots; the snapshots folder read-only; unfinished uploads cleared. | Object storage access (MinIO/S3 gateways) |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
 
 Out of scope for now: POSIX ACLs, audit entries, per-user quotas, extended
 attributes over SFTP and WebDAV, NFSv4 delegations, NFSv4.0 and Kerberos,
-and restoring in place over a protocol.
+restoring in place over a protocol, and S3's versioning, Object Lock,
+lifecycle rules, policies and tagging.
 
 ## Design
 
@@ -332,6 +334,36 @@ NFSv4 locks in the lock table under owners hashed from the client's and
 lock owner's names, saves them as "nfs4" records, holds them again at
 start, and releases those not reclaimed when the grace period ends.
 
+### S3 (ADR-0032)
+
+`adapter/s3` embeds versitygw (`embedgw`), which does the protocol:
+signatures in every form, chunked uploads and trailing checksums, XML and
+S3's errors. TritonDrive supplies its account lookup (`keys.go`: access
+keys from the server's `S3Directory`, not cached by the gateway) and its
+storage backend:
+
+- **Buckets and access.** The caller comes from the gateway's per-request
+  account; their grants are asked for on every request, as the other
+  adapters do. The bucket ACL the gateway checks is made from the grant:
+  read for a read-only share; the caller's own for a writable one, as the
+  gateway lets only owners list and abort multipart uploads. The volume's
+  ACLs apply below, as the backend acts as the user.
+- **Writes** go to the volume's upload area (`vfs.UploadArea`), hidden by
+  the VFS on every path, with the MD5 and any checksum header checked as
+  the body arrives; the S3 metadata is set there as the server; then
+  `Volume.Place` moves the file where it belongs in one step, as if made
+  there (that folder's group and inherited ACL, the rights making or
+  replacing a file needs, other protocols' locks). A lock per path holds
+  S3's If-Match and If-None-Match until the file lands.
+- **Reads** follow links within the share, route the snapshots folder
+  (`adapter.Route`), check other protocols' locks over the range, and
+  stream the file as the client takes it.
+- **Listings** are versitygw's walk over an `fs.FS` view of the share.
+- **Multipart uploads** are a folder each in the upload area: a record and
+  the parts, joined into one file at Complete.
+- **The sweep** clears, hourly, multipart uploads after 7 days and single
+  uploads an interruption left behind after a day.
+
 ## Scenario-to-test matrix
 
 | Scenario | Test |
@@ -418,3 +450,9 @@ start, and releases those not reclaimed when the grace period ends.
 | Changes told through the mount: files and folders made, renamed, moved away and here, changed (known to the kernel or not), deleted (known or not), links made and dropped, each once; the mount's own not again; nothing changed by replaying; a replay's answers for its own thread only | `fuse.TestOtherProtocolsChangesAreTold`, `TestReplayAnswersOnlyItsThread` |
 | Change notifications through Samba: an SMB client watching a folder told of files made, changed, renamed and deleted, folders made, over another protocol | `smb.TestChangeNotifications` |
 | Lock holders: SMB locks named for their user | `fuse.TestLocksThroughTheMount` |
+| The upload area: no path reaches it over any operation, in the live volume or snapshots; removing everything and restoring the whole volume leave it; Place puts a file where it belongs with that folder's group and inherited ACL, needs the rights making or replacing a file needs, exclusively when asked, and is held to other protocols' locks | `vfs.TestUploadAreaHidden`, `TestPlace`, `TestPlaceHeldToLocks` |
+| S3 with the AWS SDK over HTTPS, its trailing checksums included: objects as files owned by the user; ranges, HEAD, If-Match and If-None-Match on reads and writes; a wrong checksum refused and nothing stored; rclone's mtime; keys a file system can't hold; folders; listings in S3's order, with delimiters, pages and version 1; copies keeping or replacing metadata; deletes pruning emptied folders; batch deletes; share metrics | `s3.TestObjects` |
+| S3 access: buckets per user, read-only grants, another user's share, ACLs inside a share, wrong and unknown keys, a key deleted and access revoked at once | `s3.TestAccess` |
+| S3 multipart: minio-go's chunk-signed streamed upload; parts by the AWS SDK, a part sent again, ListParts and ListMultipartUploads, order, ETag and size checks, a part copied from an object, abort, a read-only user refused; unfinished uploads swept | `s3.TestMultipart` |
+| S3 and other protocols: files written over SMB read with opaque ETags, an S3 object changed over SMB loses its ETag, SMB's lock refusing S3's writes, reads and deletes, links within the share only, the upload area hidden | `s3.TestAcrossProtocols` |
+| S3 and snapshots: hidden from root listings, listed and read by prefix, writes and deletes refused, a file copied out | `s3.TestSnapshots` |

@@ -1,0 +1,87 @@
+# The end-to-end bench (PLAN.md): TritonDrive built from this checkout,
+# cloudsim's simulated cloud accounts, and a client that runs the
+# scenarios. Run it with ./run.sh, or `make e2e-smoke` from the repository
+# root; run.sh starts each run on fresh volumes.
+
+name: tritondrive-e2e
+
+services:
+  cloudsim:
+    build:
+      context: .
+      dockerfile: cloudsim/Dockerfile
+    image: tritondrive-e2e-cloudsim
+    command: ["serve", "--topology", "/topologies/${E2E_TOPOLOGY:-smoke}.yaml"]
+    volumes:
+      - ./topologies:/topologies:ro
+      - cloud:/data
+      - disks:/disks
+    networks: [bench]
+
+  # The Samba image: SMB, NFS, WebDAV, SFTP, S3 and the web app.
+  tritond:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: runtime-smb
+    image: tritondrive-e2e-tritond
+    depends_on:
+      cloudsim:
+        condition: service_healthy
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    tmpfs:
+      - /run/tritondrive
+    environment:
+      TD_SMB: "on"
+      TD_NFS_LISTEN: ":2049"
+      TD_S3_LISTEN: ":9000"
+      TD_PUBLIC_URL: http://tritond:8080
+      TD_LOG_LEVEL: info
+    volumes:
+      - data:/var/lib/tritondrive
+      - disks:/disks
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/tritond", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    networks: [bench]
+
+  # Runs the scenarios: docker compose run --rm client go test ./scenarios/
+  client:
+    build:
+      context: .
+      dockerfile: client/Dockerfile
+    image: tritondrive-e2e-client
+    profiles: [client]
+    privileged: true
+    working_dir: /e2e
+    environment:
+      E2E_TRITOND: http://tritond:8080
+      E2E_CLOUDSIM: http://cloudsim:9101
+      E2E_SUBNET: ${E2E_SUBNET:-172.30.231.0/24}
+      E2E_REPORT: /e2e/reports/${E2E_RUN:-latest}
+      GOFLAGS: -buildvcs=false
+    volumes:
+      - .:/e2e
+      - gomod:/go/pkg/mod
+      - gobuild:/root/.cache/go-build
+    networks: [bench]
+
+networks:
+  bench:
+    ipam:
+      config:
+        - subnet: ${E2E_SUBNET:-172.30.231.0/24}
+
+volumes:
+  data:
+  disks:
+  cloud:
+  gomod:
+  gobuild:

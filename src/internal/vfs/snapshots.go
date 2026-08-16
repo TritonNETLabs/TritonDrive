@@ -285,7 +285,7 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 		if err := v.mayRemove(ctx, meta.Inode{ID: v.rec.Root, Kind: meta.Dir}, c); err != nil {
 			return err
 		}
-		live, err := v.fs.meta.Children(ctx, v.rec.Root)
+		live, err := v.children(ctx, v.rec.Root)
 		if err != nil {
 			return err
 		}

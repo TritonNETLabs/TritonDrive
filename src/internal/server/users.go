@@ -249,6 +249,7 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 		return err
 	}
 	s.forget(name)
+	s.s3.forget()
 	s.changes.notify()
 	return nil
 }

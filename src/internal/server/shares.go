@@ -51,11 +51,13 @@ type Share struct {
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
 	// serve that protocol; WebDAV is relative when the public URL is
-	// unknown.
+	// unknown. S3 is the S3 endpoint, where the share is the bucket of its
+	// name (ADR-0032).
 	WebDAV string `json:"webdav"`
 	SFTP   string `json:"sftp,omitempty"`
 	SMB    string `json:"smb,omitempty"`
 	NFS    string `json:"nfs,omitempty"`
+	S3     string `json:"s3,omitempty"`
 }
 
 // ShareRequest creates or changes a share.
@@ -90,6 +92,7 @@ func (s *Server) addresses(sh *Share) {
 	if s.cfg.NFSPort > 0 {
 		sh.NFS = fmt.Sprintf("nfs://%s:%d/%s", s.host(), s.cfg.NFSPort, sh.Name)
 	}
+	sh.S3 = s.cfg.S3URL
 }
 
 // Shares lists every share.

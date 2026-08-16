@@ -79,7 +79,7 @@ ENV TD_DATA_DIR=/var/lib/tritondrive TD_SMB=on
 VOLUME ["/var/lib/tritondrive"]
 # Web application, API and WebDAV; SFTP; SMB; NFS (when TD_NFS_LISTEN=:2049),
 # its lock manager over UDP too, and the port mapper that finds it.
-EXPOSE 8080 2222 445 2049 2049/udp 111 111/udp
+EXPOSE 8080 2222 9000 445 2049 2049/udp 111 111/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["/usr/local/bin/tritond", "healthcheck"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/tritond"]
 
@@ -91,6 +91,6 @@ COPY --from=build --chown=65532:65532 /out/data /var/lib/tritondrive
 ENV TD_DATA_DIR=/var/lib/tritondrive
 VOLUME ["/var/lib/tritondrive"]
 # Web application, API and WebDAV; SFTP.
-EXPOSE 8080 2222
+EXPOSE 8080 2222 9000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["/usr/local/bin/tritond", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/tritond"]

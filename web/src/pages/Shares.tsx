@@ -24,6 +24,7 @@ import {
   useLoad,
   useToast,
 } from "../components";
+import { S3Keys } from "./S3Keys";
 
 /** absolute turns a server-relative address into one for this browser. */
 export function absolute(addr: string) {
@@ -48,7 +49,7 @@ function protocols(s: Share, sftpPort: number) {
 }
 
 /** Shares manages share users and the shares they can reach. */
-export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, signIn = { password: true } }: { sftpPort: number; nfsPort?: number; nfsLocks?: boolean; smb?: boolean; signIn?: SignIn }) {
+export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s3, signIn = { password: true } }: { sftpPort: number; nfsPort?: number; nfsLocks?: boolean; smb?: boolean; s3?: string; signIn?: SignIn }) {
   const shares = useLoad(() => api.shares());
   const users = useLoad(() => api.users());
   const volumes = useLoad(() => api.volumes());
@@ -139,7 +140,7 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
         </div>
       )}
       <div style={{ marginTop: 24 }}>
-        <UsersSection users={users} signIn={signIn} smb={smb} />
+        <UsersSection users={users} signIn={signIn} smb={smb} s3={s3} />
         <GroupsSection users={users.data ?? []} />
         <FilesInUse />
       </div>
@@ -257,6 +258,17 @@ export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share:
             </p>
           </div>
         )}
+        {share.s3 && (
+          <div>
+            <div className="copy-label">S3 — backup tools, rclone, the AWS CLI</div>
+            <CopyField value={share.s3} label="S3 endpoint" />
+            <p className="muted small" style={{ marginTop: 8 }}>
+              The bucket is <code>{share.name}</code>, with path-style addressing. Tools sign in with an S3 access key, not your password: make one on your My shares or Settings page. In rclone choose S3, provider <em>Other</em>, and this endpoint.
+              {!strictBucketName(share.name) && " Some tools refuse this share's name as a bucket name: theirs are 3 to 63 lowercase letters, digits, dots and hyphens."}
+            </p>
+            <CopyField value={`aws --endpoint-url ${share.s3} s3 ls s3://${share.name}/`} label="AWS CLI command" />
+          </div>
+        )}
         <div>
           <div className="copy-label">Earlier versions</div>
           <CopyField value={`${dav.replace(/\/?$/, "/")}${SNAPSHOT_DIR}/`} label="Snapshots address" />
@@ -267,6 +279,12 @@ export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share:
       </div>
     </Modal>
   );
+}
+
+/** strictBucketName reports whether S3 tools that check bucket names
+ * strictly accept a share's name. */
+export function strictBucketName(name: string): boolean {
+  return /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(name);
 }
 
 function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: User[]; nfs?: boolean; smb?: boolean; onClose: () => void; onSaved: (name: string, created: boolean) => void }) {
@@ -614,9 +632,10 @@ function GroupDialog({ group, users, onClose, onSaved }: { group: Group | null; 
   );
 }
 
-function UsersSection({ users, signIn, smb = false }: { users: ReturnType<typeof useLoad<User[]>>; signIn: SignIn; smb?: boolean }) {
+function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<typeof useLoad<User[]>>; signIn: SignIn; smb?: boolean; s3?: string }) {
   const sso = signIn.sso;
   const [adding, setAdding] = useState(false);
+  const [s3For, setS3For] = useState<User | null>(null);
   const [password, setPassword] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
   const [smbMade, setSMBMade] = useState<{ user: string; password: string } | null>(null);
@@ -699,6 +718,7 @@ function UsersSection({ users, signIn, smb = false }: { users: ReturnType<typeof
                     { label: sso ? "Set share password" : "Set password", icon: KeyRound, onSelect: () => setPassword(u) },
                     smb && { label: u.smb_password ? "Make a new SMB password" : "Make an SMB password", icon: KeyRound, onSelect: () => makeSMB(u) },
                     smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
+                    !!s3 && { label: "S3 access keys", icon: KeyRound, onSelect: () => setS3For(u) },
                     !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
                     { label: "Delete user", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
                   ]}
@@ -719,6 +739,13 @@ function UsersSection({ users, signIn, smb = false }: { users: ReturnType<typeof
         />
       )}
       {password && <UserDialog user={password} onClose={() => setPassword(null)} onSaved={users.reload} />}
+      {s3For && s3 && (
+        <Modal title={`S3 access keys of ${s3For.name}`} icon={KeyRound} wide onClose={() => setS3For(null)}>
+          <div className="modal-body">
+            <S3Keys endpoint={s3} forUser={s3For.name} />
+          </div>
+        </Modal>
+      )}
       {smbMade && (
         <Modal title={`SMB password for ${smbMade.user}`} icon={KeyRound} onClose={() => setSMBMade(null)}>
           <div className="modal-body">

@@ -39,6 +39,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
 	t.Run("Locks", func(t *testing.T) { locks(t, store(t)) })
+	t.Run("S3Keys", func(t *testing.T) { s3Keys(t, store(t)) })
 	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
 	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
 	t.Run("ExportAndMerge", func(t *testing.T) { exportAndMerge(t, store(t), store(t)) })
@@ -651,6 +652,71 @@ func groups(t *testing.T, s systemstore.Store) {
 	}
 }
 
+func s3Keys(t *testing.T, s systemstore.Store) {
+	alice := mustUser(t, s, systemstore.User{Name: "alice", Hash: []byte("h"), Created: t0})
+	bob := mustUser(t, s, systemstore.User{Name: "bob", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		for i, k := range []systemstore.S3Key{
+			{AccessKey: "TDKALICE1", UserID: alice, Name: "laptop", Secret: []byte("sealed-1"), Created: t0},
+			{AccessKey: "TDKALICE2", UserID: alice, Name: "backups", Secret: []byte("sealed-2"), Created: t0.Add(time.Minute)},
+			{AccessKey: "TDKBOB1", UserID: bob, Name: "laptop", Secret: []byte("sealed-3"), Created: t0.Add(2 * time.Minute)},
+		} {
+			if err := tx.CreateS3Key(k); err != nil {
+				return fmt.Errorf("key %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKALICE1", UserID: bob, Name: "other", Secret: []byte("x"), Created: t0}); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("a taken access key id: %v", err)
+		}
+		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKALICE3", UserID: alice, Name: "laptop", Secret: []byte("x"), Created: t0}); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("a name alice already has: %v", err)
+		}
+		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKNOBODY", UserID: 9999, Name: "x", Secret: []byte("x"), Created: t0}); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a key for no user: %v", err)
+		}
+		return tx.TouchS3Key("TDKALICE2", t0.Add(time.Hour))
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		k, err := tx.S3Key("TDKALICE2")
+		if err != nil || k.User != "alice" || k.UserID != alice || k.Name != "backups" || string(k.Secret) != "sealed-2" ||
+			!k.Created.Equal(t0.Add(time.Minute)) || !k.LastUsed.Equal(t0.Add(time.Hour)) {
+			t.Errorf("S3Key = %+v, %v", k, err)
+		}
+		if _, err := tx.S3Key("TDKNONE"); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a missing key: %v", err)
+		}
+		mine, _ := tx.S3Keys(alice)
+		if len(mine) != 2 || mine[0].AccessKey != "TDKALICE1" || mine[1].AccessKey != "TDKALICE2" || !mine[0].LastUsed.IsZero() {
+			t.Errorf("alice's keys = %+v", mine)
+		}
+		if all, _ := tx.S3Keys(0); len(all) != 3 || all[2].User != "bob" {
+			t.Errorf("everyone's keys = %+v", all)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.DeleteS3Key("TDKALICE1"); err != nil {
+			return err
+		}
+		if err := tx.DeleteS3Key("TDKALICE1"); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("deleting a deleted key: %v", err)
+		}
+		if err := tx.TouchS3Key("TDKALICE1", t0); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("touching a deleted key: %v", err)
+		}
+		return tx.DeleteUser(bob)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if all, _ := tx.S3Keys(0); len(all) != 1 || all[0].AccessKey != "TDKALICE2" {
+			t.Errorf("after deleting a key and bob, the keys = %+v", all)
+		}
+		return nil
+	})
+}
+
 func locks(t *testing.T, s systemstore.Store) {
 	update(t, s, func(tx systemstore.Tx) error {
 		for _, l := range []struct{ p, k, d string }{{"webdav", "t1", "one"}, {"webdav", "t2", "two"}, {"nfs", "t1", "nfs's"}} {
@@ -844,6 +910,9 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if err := tx.SetUserSMB(bob, []byte("sealed-nt")); err != nil {
 			return err
 		}
+		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKBOB", UserID: bob, Name: "laptop", Secret: []byte("sealed"), Created: t0}); err != nil {
+			return err
+		}
 		for name, uid := range map[string]int64{"alice": 100001, "bob": 100002, "carol": 100003} {
 			u, _ := tx.UserByName(name)
 			if err := tx.SetUserUID(u.ID, uid); err != nil {
@@ -896,6 +965,9 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		if b, _ := tx.UserByName("bob"); len(b.SMB) != 0 || b.UID != 100002 {
 			t.Errorf("merged bob = %+v; want the imported id and no SMB password", b)
+		}
+		if k, _ := tx.S3Keys(0); len(k) != 0 {
+			t.Errorf("merged S3 keys = %+v; they stay behind", k)
 		}
 		if a, _ := tx.UserByName("alice"); a.UID != 100001 {
 			t.Errorf("merged alice's id = %d", a.UID)
