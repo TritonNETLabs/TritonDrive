@@ -1,0 +1,1348 @@
+{
+  "commit": "fec1bb5-dirty",
+  "taken": "2026-11-28T22:39:28.447062215Z",
+  "scale": 1,
+  "machine": {
+    "cpus": 16,
+    "memory_bytes": 33367965696,
+    "kernel": "6.6.87.2-microsoft-standard-WSL2"
+  },
+  "figures": {
+    "TestBrowseAcrossFromNFS42Kernel/changed file, read whole over s3 curl": {
+      "seconds": 0.009577
+    },
+    "TestBrowseAcrossFromNFS42Kernel/changed file, read whole over sftp openssh": {
+      "seconds": 0.06501
+    },
+    "TestBrowseAcrossFromNFS42Kernel/changed file, read whole over smb kernel": {
+      "seconds": 0.01199
+    },
+    "TestBrowseAcrossFromNFS42Kernel/changed file, read whole over webapp api": {
+      "seconds": 0.005066
+    },
+    "TestBrowseAcrossFromNFS42Kernel/changed file, read whole over webdav curl": {
+      "seconds": 0.008659
+    },
+    "TestBrowseAcrossFromNFS42Kernel/changed file, written": {
+      "seconds": 0.105,
+      "mib_per_second": 9.519
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, read whole over s3 curl": {
+      "seconds": 0.01156
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, read whole over sftp openssh": {
+      "seconds": 0.06374
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, read whole over smb kernel": {
+      "seconds": 0.01688
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, read whole over webapp api": {
+      "seconds": 0.004191
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, read whole over webdav curl": {
+      "seconds": 0.01129
+    },
+    "TestBrowseAcrossFromNFS42Kernel/new file, written": {
+      "seconds": 0.09779,
+      "mib_per_second": 10.23
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, read whole over nfs kernel-4.2": {
+      "seconds": 0.007293
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, read whole over sftp openssh": {
+      "seconds": 0.05987
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, read whole over smb kernel": {
+      "seconds": 0.01815
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, read whole over webapp api": {
+      "seconds": 0.003268
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, read whole over webdav curl": {
+      "seconds": 0.008633
+    },
+    "TestBrowseAcrossFromS3Curl/changed file, written": {
+      "seconds": 0.04146,
+      "mib_per_second": 24.12
+    },
+    "TestBrowseAcrossFromS3Curl/new file, read whole over nfs kernel-4.2": {
+      "seconds": 0.01176
+    },
+    "TestBrowseAcrossFromS3Curl/new file, read whole over sftp openssh": {
+      "seconds": 0.06179
+    },
+    "TestBrowseAcrossFromS3Curl/new file, read whole over smb kernel": {
+      "seconds": 0.01613
+    },
+    "TestBrowseAcrossFromS3Curl/new file, read whole over webapp api": {
+      "seconds": 0.003106
+    },
+    "TestBrowseAcrossFromS3Curl/new file, read whole over webdav curl": {
+      "seconds": 0.01107
+    },
+    "TestBrowseAcrossFromS3Curl/new file, written": {
+      "seconds": 0.03834,
+      "mib_per_second": 26.09
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, read whole over nfs kernel-4.2": {
+      "seconds": 0.008867
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, read whole over s3 curl": {
+      "seconds": 0.01014
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, read whole over smb kernel": {
+      "seconds": 0.01337
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, read whole over webapp api": {
+      "seconds": 0.00412
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, read whole over webdav curl": {
+      "seconds": 0.01083
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/changed file, written": {
+      "seconds": 0.08195,
+      "mib_per_second": 12.2
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, read whole over nfs kernel-4.2": {
+      "seconds": 0.05312
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, read whole over s3 curl": {
+      "seconds": 0.05442
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, read whole over smb kernel": {
+      "seconds": 0.05696
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, read whole over webapp api": {
+      "seconds": 0.002688
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, read whole over webdav curl": {
+      "seconds": 0.05457
+    },
+    "TestBrowseAcrossFromSFTPOpenSSH/new file, written": {
+      "seconds": 0.08782,
+      "mib_per_second": 11.39
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, read whole over nfs kernel-4.2": {
+      "seconds": 0.009702
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, read whole over s3 curl": {
+      "seconds": 0.01043
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, read whole over sftp openssh": {
+      "seconds": 0.06334
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, read whole over webapp api": {
+      "seconds": 0.003644
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, read whole over webdav curl": {
+      "seconds": 0.01028
+    },
+    "TestBrowseAcrossFromSMBKernel/changed file, written": {
+      "seconds": 0.1152,
+      "mib_per_second": 8.681
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, read whole over nfs kernel-4.2": {
+      "seconds": 0.01086
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, read whole over s3 curl": {
+      "seconds": 0.01183
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, read whole over sftp openssh": {
+      "seconds": 0.06114
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, read whole over webapp api": {
+      "seconds": 0.004558
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, read whole over webdav curl": {
+      "seconds": 0.01201
+    },
+    "TestBrowseAcrossFromSMBKernel/new file, written": {
+      "seconds": 0.1266,
+      "mib_per_second": 7.9
+    },
+    "TestBrowseAcrossFromWebApp/changed file, read whole over nfs kernel-4.2": {
+      "seconds": 0.01045
+    },
+    "TestBrowseAcrossFromWebApp/changed file, read whole over s3 curl": {
+      "seconds": 0.01134
+    },
+    "TestBrowseAcrossFromWebApp/changed file, read whole over sftp openssh": {
+      "seconds": 0.06303
+    },
+    "TestBrowseAcrossFromWebApp/changed file, read whole over smb kernel": {
+      "seconds": 0.0163
+    },
+    "TestBrowseAcrossFromWebApp/changed file, read whole over webdav curl": {
+      "seconds": 0.01321
+    },
+    "TestBrowseAcrossFromWebApp/changed file, written": {
+      "seconds": 0.02677,
+      "mib_per_second": 37.35
+    },
+    "TestBrowseAcrossFromWebApp/new file, read whole over nfs kernel-4.2": {
+      "seconds": 0.00982
+    },
+    "TestBrowseAcrossFromWebApp/new file, read whole over s3 curl": {
+      "seconds": 0.01393
+    },
+    "TestBrowseAcrossFromWebApp/new file, read whole over sftp openssh": {
+      "seconds": 0.06494
+    },
+    "TestBrowseAcrossFromWebApp/new file, read whole over smb kernel": {
+      "seconds": 0.0159
+    },
+    "TestBrowseAcrossFromWebApp/new file, read whole over webdav curl": {
+      "seconds": 0.05389
+    },
+    "TestBrowseAcrossFromWebApp/new file, written": {
+      "seconds": 0.0294,
+      "mib_per_second": 34.02
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, read whole over nfs kernel-4.2": {
+      "seconds": 0.009984
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, read whole over s3 curl": {
+      "seconds": 0.0124
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, read whole over sftp openssh": {
+      "seconds": 0.07371
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, read whole over smb kernel": {
+      "seconds": 0.01703
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, read whole over webapp api": {
+      "seconds": 0.006656
+    },
+    "TestBrowseAcrossFromWebDAVCurl/changed file, written": {
+      "seconds": 0.05483,
+      "mib_per_second": 18.24
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, read whole over nfs kernel-4.2": {
+      "seconds": 0.01126
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, read whole over s3 curl": {
+      "seconds": 0.0106
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, read whole over sftp openssh": {
+      "seconds": 0.06276
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, read whole over smb kernel": {
+      "seconds": 0.01987
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, read whole over webapp api": {
+      "seconds": 0.006927
+    },
+    "TestBrowseAcrossFromWebDAVCurl/new file, written": {
+      "seconds": 0.04703,
+      "mib_per_second": 21.26
+    },
+    "TestBrowseListingsNFS3Kernel/list 1,000 files": {
+      "seconds": 0.3459,
+      "files_per_second": 2891
+    },
+    "TestBrowseListingsNFS3Kernel/list 10,000 files": {
+      "seconds": 13.4,
+      "files_per_second": 746.1
+    },
+    "TestBrowseListingsNFS3Kernel/list 100 files": {
+      "seconds": 0.01001,
+      "files_per_second": 9986
+    },
+    "TestBrowseListingsNFS41Kernel/list 1,000 files": {
+      "seconds": 0.2281,
+      "files_per_second": 4384
+    },
+    "TestBrowseListingsNFS41Kernel/list 10,000 files": {
+      "seconds": 1.834,
+      "files_per_second": 5453
+    },
+    "TestBrowseListingsNFS41Kernel/list 100 files": {
+      "seconds": 0.04162,
+      "files_per_second": 2403
+    },
+    "TestBrowseListingsNFS42Kernel/list 1,000 files": {
+      "seconds": 0.2478,
+      "files_per_second": 4035
+    },
+    "TestBrowseListingsNFS42Kernel/list 10,000 files": {
+      "seconds": 1.814,
+      "files_per_second": 5514
+    },
+    "TestBrowseListingsNFS42Kernel/list 100 files": {
+      "seconds": 0.04488,
+      "files_per_second": 2228
+    },
+    "TestBrowseListingsS3AWSCLI/list 1,000 files": {
+      "seconds": 0.4355,
+      "files_per_second": 2296
+    },
+    "TestBrowseListingsS3AWSCLI/list 10,000 files": {
+      "seconds": 1.365,
+      "files_per_second": 7324
+    },
+    "TestBrowseListingsS3AWSCLI/list 100 files": {
+      "seconds": 0.4928,
+      "files_per_second": 202.9
+    },
+    "TestBrowseListingsS3Rclone/list 1,000 files": {
+      "seconds": 0.09214,
+      "files_per_second": 10850
+    },
+    "TestBrowseListingsS3Rclone/list 10,000 files": {
+      "seconds": 0.7175,
+      "files_per_second": 13940
+    },
+    "TestBrowseListingsS3Rclone/list 100 files": {
+      "seconds": 0.04997,
+      "files_per_second": 2001
+    },
+    "TestBrowseListingsSFTPOpenSSH/list 1,000 files": {
+      "seconds": 0.061,
+      "files_per_second": 16390
+    },
+    "TestBrowseListingsSFTPOpenSSH/list 10,000 files": {
+      "seconds": 0.1159,
+      "files_per_second": 86250
+    },
+    "TestBrowseListingsSFTPOpenSSH/list 100 files": {
+      "seconds": 0.06682,
+      "files_per_second": 1497
+    },
+    "TestBrowseListingsSFTPRclone/list 1,000 files": {
+      "seconds": 0.04358,
+      "files_per_second": 22950
+    },
+    "TestBrowseListingsSFTPRclone/list 10,000 files": {
+      "seconds": 0.08667,
+      "files_per_second": 115400
+    },
+    "TestBrowseListingsSFTPRclone/list 100 files": {
+      "seconds": 0.04113,
+      "files_per_second": 2431
+    },
+    "TestBrowseListingsSMBClient/list 1,000 files": {
+      "seconds": 0.8671,
+      "files_per_second": 1153
+    },
+    "TestBrowseListingsSMBClient/list 10,000 files": {
+      "seconds": 8.008,
+      "files_per_second": 1249
+    },
+    "TestBrowseListingsSMBClient/list 100 files": {
+      "seconds": 0.2047,
+      "files_per_second": 488.6
+    },
+    "TestBrowseListingsSMBKernel/list 1,000 files": {
+      "seconds": 0.8302,
+      "files_per_second": 1204
+    },
+    "TestBrowseListingsSMBKernel/list 10,000 files": {
+      "seconds": 26.2,
+      "files_per_second": 381.6
+    },
+    "TestBrowseListingsSMBKernel/list 100 files": {
+      "seconds": 0.09508,
+      "files_per_second": 1052
+    },
+    "TestBrowseListingsWebApp/list 1,000 files": {
+      "seconds": 0.003289,
+      "files_per_second": 304000
+    },
+    "TestBrowseListingsWebApp/list 10,000 files": {
+      "seconds": 0.03215,
+      "files_per_second": 311100
+    },
+    "TestBrowseListingsWebApp/list 100 files": {
+      "seconds": 0.001071,
+      "files_per_second": 93360
+    },
+    "TestBrowseListingsWebDAVCurl/list 1,000 files": {
+      "seconds": 0.2892,
+      "files_per_second": 3458
+    },
+    "TestBrowseListingsWebDAVCurl/list 10,000 files": {
+      "seconds": 2.858,
+      "files_per_second": 3499
+    },
+    "TestBrowseListingsWebDAVCurl/list 100 files": {
+      "seconds": 0.08231,
+      "files_per_second": 1215
+    },
+    "TestBrowseListingsWebDAVDavfs2/list 1,000 files": {
+      "seconds": 0.188,
+      "files_per_second": 5318
+    },
+    "TestBrowseListingsWebDAVDavfs2/list 10,000 files": {
+      "seconds": 2.006,
+      "files_per_second": 4986
+    },
+    "TestBrowseListingsWebDAVDavfs2/list 100 files": {
+      "seconds": 0.02225,
+      "files_per_second": 4493
+    },
+    "TestBrowseListingsWebDAVRclone/list 1,000 files": {
+      "seconds": 0.6237,
+      "files_per_second": 1603
+    },
+    "TestBrowseListingsWebDAVRclone/list 10,000 files": {
+      "seconds": 5.776,
+      "files_per_second": 1731
+    },
+    "TestBrowseListingsWebDAVRclone/list 100 files": {
+      "seconds": 0.09527,
+      "files_per_second": 1050
+    },
+    "TestBrowseThumbnailsNFS42Kernel/first 64 KiB, cold": {
+      "seconds": 6.363,
+      "mib_per_second": 9.823,
+      "files_per_second": 157.2,
+      "p50": 0.003713,
+      "p95": 0.02375,
+      "p99": 0.0315
+    },
+    "TestBrowseThumbnailsNFS42Kernel/first 64 KiB, warm": {
+      "seconds": 3.608,
+      "mib_per_second": 17.32,
+      "files_per_second": 277.2,
+      "p50": 0.003453,
+      "p95": 0.004243,
+      "p99": 0.005058
+    },
+    "TestBrowseThumbnailsS3Curl/first 64 KiB, cold": {
+      "seconds": 3.48,
+      "mib_per_second": 17.96,
+      "files_per_second": 287.4,
+      "p50": 0.000908,
+      "p95": 0.02262,
+      "p99": 0.02966
+    },
+    "TestBrowseThumbnailsS3Curl/first 64 KiB, warm": {
+      "seconds": 0.8838,
+      "mib_per_second": 70.71,
+      "files_per_second": 1131,
+      "p50": 0.000745,
+      "p95": 0.001281,
+      "p99": 0.001579
+    },
+    "TestBrowseThumbnailsSMBKernel/first 64 KiB, cold": {
+      "seconds": 8.652,
+      "mib_per_second": 7.224,
+      "files_per_second": 115.6,
+      "p50": 0.006023,
+      "p95": 0.02543,
+      "p99": 0.03384
+    },
+    "TestBrowseThumbnailsSMBKernel/first 64 KiB, warm": {
+      "seconds": 6.213,
+      "mib_per_second": 10.06,
+      "files_per_second": 160.9,
+      "p50": 0.00572,
+      "p95": 0.008941,
+      "p99": 0.01058
+    },
+    "TestBrowseThumbnailsWebApp/first 64 KiB, cold": {
+      "seconds": 3.381,
+      "mib_per_second": 18.49,
+      "files_per_second": 295.8,
+      "p50": 0.0009545,
+      "p95": 0.02165,
+      "p99": 0.02895
+    },
+    "TestBrowseThumbnailsWebApp/first 64 KiB, warm": {
+      "seconds": 0.9409,
+      "mib_per_second": 66.43,
+      "files_per_second": 1063,
+      "p50": 0.0008397,
+      "p95": 0.001531,
+      "p99": 0.001998
+    },
+    "TestBrowseThumbnailsWebDAVCurl/first 64 KiB, cold": {
+      "seconds": 3.286,
+      "mib_per_second": 19.02,
+      "files_per_second": 304.3,
+      "p50": 0.000794,
+      "p95": 0.02101,
+      "p99": 0.02899
+    },
+    "TestBrowseThumbnailsWebDAVCurl/first 64 KiB, warm": {
+      "seconds": 0.721,
+      "mib_per_second": 86.68,
+      "files_per_second": 1387,
+      "p50": 0.0006,
+      "p95": 0.001059,
+      "p99": 0.001259
+    },
+    "TestBrowseTreeWalkNFS3Kernel/find": {
+      "seconds": 17.25,
+      "files_per_second": 5798
+    },
+    "TestBrowseTreeWalkNFS3Kernel/ls -lR": {
+      "seconds": 17.25,
+      "files_per_second": 5797
+    },
+    "TestBrowseTreeWalkNFS3Kernel/rsync --dry-run": {
+      "seconds": 17.23,
+      "files_per_second": 5805
+    },
+    "TestBrowseTreeWalkNFS42Kernel/find": {
+      "seconds": 55.02,
+      "files_per_second": 1818
+    },
+    "TestBrowseTreeWalkNFS42Kernel/ls -lR": {
+      "seconds": 2.198,
+      "files_per_second": 45490
+    },
+    "TestBrowseTreeWalkNFS42Kernel/rsync --dry-run": {
+      "seconds": 2.121,
+      "files_per_second": 47140
+    },
+    "TestBrowseTreeWalkSMBKernel/find": {
+      "seconds": 88.33,
+      "files_per_second": 1132
+    },
+    "TestBrowseTreeWalkSMBKernel/ls -lR": {
+      "seconds": 89.77,
+      "files_per_second": 1114
+    },
+    "TestBrowseTreeWalkSMBKernel/rsync --dry-run": {
+      "seconds": 88.25,
+      "files_per_second": 1133
+    },
+    "TestSpeedCappedNFS42Kernel/large file, all in the clouds after": {
+      "seconds": 5.1
+    },
+    "TestSpeedCappedNFS42Kernel/large file, read cold": {
+      "seconds": 22.04,
+      "mib_per_second": 46.46
+    },
+    "TestSpeedCappedNFS42Kernel/large file, read warm": {
+      "seconds": 5.751,
+      "mib_per_second": 178.1
+    },
+    "TestSpeedCappedNFS42Kernel/large file, write": {
+      "seconds": 496.9,
+      "mib_per_second": 2.061
+    },
+    "TestSpeedCappedNFS42Kernel/small files, all in the clouds after": {
+      "seconds": 4.4
+    },
+    "TestSpeedCappedNFS42Kernel/small files, read cold": {
+      "seconds": 8.473,
+      "mib_per_second": 4.61,
+      "files_per_second": 236.1,
+      "p50": 0.002718,
+      "p95": 0.003764,
+      "p99": 0.016
+    },
+    "TestSpeedCappedNFS42Kernel/small files, read warm": {
+      "seconds": 5.38,
+      "mib_per_second": 7.261,
+      "files_per_second": 371.8,
+      "p50": 0.002518,
+      "p95": 0.003273,
+      "p99": 0.004104
+    },
+    "TestSpeedCappedNFS42Kernel/small files, write": {
+      "seconds": 29.14,
+      "mib_per_second": 1.34,
+      "files_per_second": 68.63,
+      "p50": 0.01399,
+      "p95": 0.01837,
+      "p99": 0.02106
+    },
+    "TestSpeedFarNFS42Kernel/large file, all in the clouds after": {
+      "seconds": 3.736
+    },
+    "TestSpeedFarNFS42Kernel/large file, read cold": {
+      "seconds": 26.73,
+      "mib_per_second": 38.31
+    },
+    "TestSpeedFarNFS42Kernel/large file, read warm": {
+      "seconds": 5.757,
+      "mib_per_second": 177.9
+    },
+    "TestSpeedFarNFS42Kernel/large file, write": {
+      "seconds": 264.2,
+      "mib_per_second": 3.875
+    },
+    "TestSpeedFarNFS42Kernel/small files, all in the clouds after": {
+      "seconds": 3.051
+    },
+    "TestSpeedFarNFS42Kernel/small files, read cold": {
+      "seconds": 12.33,
+      "mib_per_second": 3.169,
+      "files_per_second": 162.3,
+      "p50": 0.002701,
+      "p95": 0.003673,
+      "p99": 0.005273
+    },
+    "TestSpeedFarNFS42Kernel/small files, read warm": {
+      "seconds": 5.329,
+      "mib_per_second": 7.331,
+      "files_per_second": 375.3,
+      "p50": 0.002533,
+      "p95": 0.003357,
+      "p99": 0.003958
+    },
+    "TestSpeedFarNFS42Kernel/small files, write": {
+      "seconds": 29.11,
+      "mib_per_second": 1.342,
+      "files_per_second": 68.7,
+      "p50": 0.01411,
+      "p95": 0.01876,
+      "p99": 0.02187
+    },
+    "TestSpeedFioNFS3Kernel/random 70/30, 4 KiB reads": {
+      "seconds": 31.52,
+      "mib_per_second": 0.1575,
+      "iops": 40.32,
+      "p50": 1.019,
+      "p95": 1.703,
+      "p99": 1.887
+    },
+    "TestSpeedFioNFS3Kernel/random 70/30, 4 KiB writes": {
+      "seconds": 31.52,
+      "mib_per_second": 0.06965,
+      "iops": 17.83,
+      "p50": 1.099,
+      "p95": 1.703,
+      "p99": 1.887
+    },
+    "TestSpeedFioNFS3Kernel/random, 4 KiB reads": {
+      "seconds": 30.02,
+      "mib_per_second": 9.41,
+      "iops": 2409,
+      "p50": 0.02582,
+      "p95": 0.03237,
+      "p99": 0.03696
+    },
+    "TestSpeedFioNFS3Kernel/sequential, 1 MiB reads": {
+      "seconds": 30.01,
+      "mib_per_second": 484.8,
+      "iops": 484.8,
+      "p50": 0.007963,
+      "p95": 0.01108,
+      "p99": 0.01317
+    },
+    "TestSpeedFioNFS3Kernel/sequential, 1 MiB writes": {
+      "seconds": 30.3,
+      "mib_per_second": 11.32,
+      "iops": 11.32,
+      "p50": 0.4006,
+      "p95": 0.5138,
+      "p99": 0.7256
+    },
+    "TestSpeedFioNFS41Kernel/random 70/30, 4 KiB reads": {
+      "seconds": 30.55,
+      "mib_per_second": 0.2124,
+      "iops": 54.37,
+      "p50": 0.7843,
+      "p95": 1.233,
+      "p99": 1.418
+    },
+    "TestSpeedFioNFS41Kernel/random 70/30, 4 KiB writes": {
+      "seconds": 30.55,
+      "mib_per_second": 0.09295,
+      "iops": 23.8,
+      "p50": 0.8179,
+      "p95": 1.267,
+      "p99": 1.401
+    },
+    "TestSpeedFioNFS41Kernel/random, 4 KiB reads": {
+      "seconds": 30.01,
+      "mib_per_second": 15.24,
+      "iops": 3902,
+      "p50": 0.01606,
+      "p95": 0.02241,
+      "p99": 0.02582
+    },
+    "TestSpeedFioNFS41Kernel/sequential, 1 MiB reads": {
+      "seconds": 30.01,
+      "mib_per_second": 777,
+      "iops": 777,
+      "p50": 0.004751,
+      "p95": 0.007635,
+      "p99": 0.009503
+    },
+    "TestSpeedFioNFS41Kernel/sequential, 1 MiB writes": {
+      "seconds": 30.19,
+      "mib_per_second": 15.47,
+      "iops": 15.47,
+      "p50": 0.238,
+      "p95": 0.3754,
+      "p99": 0.6417
+    },
+    "TestSpeedFioNFS42Kernel/random 70/30, 4 KiB reads": {
+      "seconds": 31.74,
+      "mib_per_second": 0.1313,
+      "iops": 33.61,
+      "p50": 1.267,
+      "p95": 1.904,
+      "p99": 2.533
+    },
+    "TestSpeedFioNFS42Kernel/random 70/30, 4 KiB writes": {
+      "seconds": 31.74,
+      "mib_per_second": 0.05697,
+      "iops": 14.59,
+      "p50": 1.317,
+      "p95": 2.022,
+      "p99": 2.668
+    },
+    "TestSpeedFioNFS42Kernel/random, 4 KiB reads": {
+      "seconds": 30.03,
+      "mib_per_second": 14.81,
+      "iops": 3791,
+      "p50": 0.01645,
+      "p95": 0.02346,
+      "p99": 0.02766
+    },
+    "TestSpeedFioNFS42Kernel/sequential, 1 MiB reads": {
+      "seconds": 30,
+      "mib_per_second": 757,
+      "iops": 757,
+      "p50": 0.004882,
+      "p95": 0.007832,
+      "p99": 0.009765
+    },
+    "TestSpeedFioNFS42Kernel/sequential, 1 MiB writes": {
+      "seconds": 30.32,
+      "mib_per_second": 11.94,
+      "iops": 11.94,
+      "p50": 0.3083,
+      "p95": 0.5054,
+      "p99": 1.216
+    },
+    "TestSpeedFioSMBKernel/random 70/30, 4 KiB reads": {
+      "seconds": 32.43,
+      "mib_per_second": 0.2368,
+      "iops": 60.62,
+      "p50": 0.001106,
+      "p95": 0.0137,
+      "p99": 0.2873
+    },
+    "TestSpeedFioSMBKernel/random 70/30, 4 KiB writes": {
+      "seconds": 32.43,
+      "mib_per_second": 0.1047,
+      "iops": 26.8,
+      "p50": 2.5,
+      "p95": 3.305,
+      "p99": 4.329
+    },
+    "TestSpeedFioSMBKernel/random, 4 KiB reads": {
+      "seconds": 30,
+      "mib_per_second": 188.5,
+      "iops": 48250,
+      "p50": 0.001204,
+      "p95": 0.002089,
+      "p99": 0.002933
+    },
+    "TestSpeedFioSMBKernel/sequential, 1 MiB reads": {
+      "seconds": 30,
+      "mib_per_second": 2340,
+      "iops": 2340,
+      "p50": 0.001499,
+      "p95": 0.00254,
+      "p99": 0.006849
+    },
+    "TestSpeedFioSMBKernel/sequential, 1 MiB writes": {
+      "seconds": 30.1,
+      "mib_per_second": 67.74,
+      "iops": 67.74,
+      "p50": 0.00829,
+      "p95": 0.3796,
+      "p99": 0.4886
+    },
+    "TestSpeedLargeFileNFS3Kernel/all in the clouds after": {
+      "seconds": 0.7922
+    },
+    "TestSpeedLargeFileNFS3Kernel/read cold": {
+      "seconds": 5.832,
+      "mib_per_second": 175.6
+    },
+    "TestSpeedLargeFileNFS3Kernel/read warm": {
+      "seconds": 5.012,
+      "mib_per_second": 204.3
+    },
+    "TestSpeedLargeFileNFS3Kernel/write": {
+      "seconds": 18.04,
+      "mib_per_second": 56.75
+    },
+    "TestSpeedLargeFileNFS41Kernel/all in the clouds after": {
+      "seconds": 4.451
+    },
+    "TestSpeedLargeFileNFS41Kernel/read cold": {
+      "seconds": 6.29,
+      "mib_per_second": 162.8
+    },
+    "TestSpeedLargeFileNFS41Kernel/read warm": {
+      "seconds": 5.665,
+      "mib_per_second": 180.8
+    },
+    "TestSpeedLargeFileNFS41Kernel/write": {
+      "seconds": 33.16,
+      "mib_per_second": 30.88
+    },
+    "TestSpeedLargeFileNFS42Kernel/all in the clouds after": {
+      "seconds": 5.009
+    },
+    "TestSpeedLargeFileNFS42Kernel/read cold": {
+      "seconds": 6.422,
+      "mib_per_second": 159.4
+    },
+    "TestSpeedLargeFileNFS42Kernel/read warm": {
+      "seconds": 5.759,
+      "mib_per_second": 177.8
+    },
+    "TestSpeedLargeFileNFS42Kernel/write": {
+      "seconds": 31.18,
+      "mib_per_second": 32.84
+    },
+    "TestSpeedLargeFileS3AWSCLI/all in the clouds after": {
+      "seconds": 1.806
+    },
+    "TestSpeedLargeFileS3AWSCLI/read cold": {
+      "seconds": 3.062,
+      "mib_per_second": 334.4
+    },
+    "TestSpeedLargeFileS3AWSCLI/read warm": {
+      "seconds": 1.613,
+      "mib_per_second": 634.8
+    },
+    "TestSpeedLargeFileS3AWSCLI/write": {
+      "seconds": 28.26,
+      "mib_per_second": 36.23
+    },
+    "TestSpeedLargeFileS3Rclone/all in the clouds after": {
+      "seconds": 4.691
+    },
+    "TestSpeedLargeFileS3Rclone/read cold": {
+      "seconds": 2.818,
+      "mib_per_second": 363.4
+    },
+    "TestSpeedLargeFileS3Rclone/read warm": {
+      "seconds": 1.964,
+      "mib_per_second": 521.3
+    },
+    "TestSpeedLargeFileS3Rclone/write": {
+      "seconds": 32.53,
+      "mib_per_second": 31.48
+    },
+    "TestSpeedLargeFileSFTPOpenSSH/all in the clouds after": {
+      "seconds": 1.796
+    },
+    "TestSpeedLargeFileSFTPOpenSSH/read cold": {
+      "seconds": 3.701,
+      "mib_per_second": 276.7
+    },
+    "TestSpeedLargeFileSFTPOpenSSH/read warm": {
+      "seconds": 3.028,
+      "mib_per_second": 338.2
+    },
+    "TestSpeedLargeFileSFTPOpenSSH/write": {
+      "seconds": 16.08,
+      "mib_per_second": 63.68
+    },
+    "TestSpeedLargeFileSFTPRclone/all in the clouds after": {
+      "seconds": 5.294
+    },
+    "TestSpeedLargeFileSFTPRclone/read cold": {
+      "seconds": 1.925,
+      "mib_per_second": 531.9
+    },
+    "TestSpeedLargeFileSFTPRclone/read warm": {
+      "seconds": 1.379,
+      "mib_per_second": 742.4
+    },
+    "TestSpeedLargeFileSFTPRclone/write": {
+      "seconds": 12.65,
+      "mib_per_second": 80.93
+    },
+    "TestSpeedLargeFileSMBClient/all in the clouds after": {
+      "seconds": 4.307
+    },
+    "TestSpeedLargeFileSMBClient/read cold": {
+      "seconds": 4.085,
+      "mib_per_second": 250.7
+    },
+    "TestSpeedLargeFileSMBClient/read warm": {
+      "seconds": 2.578,
+      "mib_per_second": 397.2
+    },
+    "TestSpeedLargeFileSMBClient/write": {
+      "seconds": 13.77,
+      "mib_per_second": 74.38
+    },
+    "TestSpeedLargeFileSMBKernel/all in the clouds after": {
+      "seconds": 0.00545
+    },
+    "TestSpeedLargeFileSMBKernel/read cold": {
+      "seconds": 4.386,
+      "mib_per_second": 233.5
+    },
+    "TestSpeedLargeFileSMBKernel/read warm": {
+      "seconds": 0.4552,
+      "mib_per_second": 2250
+    },
+    "TestSpeedLargeFileSMBKernel/write": {
+      "seconds": 17.74,
+      "mib_per_second": 57.73
+    },
+    "TestSpeedLargeFileWebApp/all in the clouds after": {
+      "seconds": 0.31
+    },
+    "TestSpeedLargeFileWebApp/read cold": {
+      "seconds": 2.031,
+      "mib_per_second": 504.2
+    },
+    "TestSpeedLargeFileWebApp/read warm": {
+      "seconds": 1.07,
+      "mib_per_second": 956.9
+    },
+    "TestSpeedLargeFileWebApp/write": {
+      "seconds": 12.08,
+      "mib_per_second": 84.79
+    },
+    "TestSpeedLargeFileWebDAVCurl/all in the clouds after": {
+      "seconds": 2.381
+    },
+    "TestSpeedLargeFileWebDAVCurl/read cold": {
+      "seconds": 2.152,
+      "mib_per_second": 475.8
+    },
+    "TestSpeedLargeFileWebDAVCurl/read warm": {
+      "seconds": 1.065,
+      "mib_per_second": 961.4
+    },
+    "TestSpeedLargeFileWebDAVCurl/write": {
+      "seconds": 9.45,
+      "mib_per_second": 108.4
+    },
+    "TestSpeedLargeFileWebDAVDavfs2/all in the clouds after": {
+      "seconds": 0.003632
+    },
+    "TestSpeedLargeFileWebDAVDavfs2/read cold": {
+      "seconds": 9.391,
+      "mib_per_second": 109
+    },
+    "TestSpeedLargeFileWebDAVDavfs2/read warm": {
+      "seconds": 8.357,
+      "mib_per_second": 122.5
+    },
+    "TestSpeedLargeFileWebDAVDavfs2/write": {
+      "seconds": 19.21,
+      "mib_per_second": 53.29
+    },
+    "TestSpeedLargeFileWebDAVRclone/all in the clouds after": {
+      "seconds": 2.523
+    },
+    "TestSpeedLargeFileWebDAVRclone/read cold": {
+      "seconds": 1.406,
+      "mib_per_second": 728.3
+    },
+    "TestSpeedLargeFileWebDAVRclone/read warm": {
+      "seconds": 0.5999,
+      "mib_per_second": 1707
+    },
+    "TestSpeedLargeFileWebDAVRclone/write": {
+      "seconds": 9.54,
+      "mib_per_second": 107.3
+    },
+    "TestSpeedManyClients/all in the clouds after": {
+      "seconds": 0.2271
+    },
+    "TestSpeedManyClients/read cold, all together": {
+      "seconds": 5.994,
+      "mib_per_second": 256.3,
+      "files_per_second": 16.02
+    },
+    "TestSpeedManyClients/read cold, nfs kernel-3": {
+      "seconds": 3.123,
+      "mib_per_second": 81.97,
+      "files_per_second": 5.123,
+      "p50": 0.4039,
+      "p95": 1.41,
+      "p99": 1.41
+    },
+    "TestSpeedManyClients/read cold, nfs kernel-4.2": {
+      "seconds": 2.228,
+      "mib_per_second": 114.9,
+      "files_per_second": 7.18,
+      "p50": 0.4332,
+      "p95": 0.7824,
+      "p99": 0.7824
+    },
+    "TestSpeedManyClients/read cold, s3 rclone": {
+      "seconds": 1.466,
+      "mib_per_second": 174.6,
+      "files_per_second": 10.91
+    },
+    "TestSpeedManyClients/read cold, smb kernel": {
+      "seconds": 2.146,
+      "mib_per_second": 119.3,
+      "files_per_second": 7.454,
+      "p50": 0.4028,
+      "p95": 0.9938,
+      "p99": 0.9938
+    },
+    "TestSpeedManyClients/read cold, webapp api": {
+      "seconds": 1.572,
+      "mib_per_second": 162.8,
+      "files_per_second": 10.18,
+      "p50": 0.3421,
+      "p95": 0.6849,
+      "p99": 0.6849
+    },
+    "TestSpeedManyClients/read cold, webdav davfs2": {
+      "seconds": 5.994,
+      "mib_per_second": 42.71,
+      "files_per_second": 2.669,
+      "p50": 0.3949,
+      "p95": 1.916,
+      "p99": 1.916
+    },
+    "TestSpeedManyClients/write, all together": {
+      "seconds": 8.237,
+      "mib_per_second": 186.5,
+      "files_per_second": 11.65
+    },
+    "TestSpeedManyClients/write, nfs kernel-3": {
+      "seconds": 4.923,
+      "mib_per_second": 52,
+      "files_per_second": 3.25,
+      "p50": 0.7586,
+      "p95": 2.485,
+      "p99": 2.485
+    },
+    "TestSpeedManyClients/write, nfs kernel-4.2": {
+      "seconds": 2.728,
+      "mib_per_second": 93.84,
+      "files_per_second": 5.865,
+      "p50": 0.5862,
+      "p95": 0.9277,
+      "p99": 0.9277
+    },
+    "TestSpeedManyClients/write, s3 rclone": {
+      "seconds": 3.029,
+      "mib_per_second": 84.52,
+      "files_per_second": 5.282
+    },
+    "TestSpeedManyClients/write, smb kernel": {
+      "seconds": 4.473,
+      "mib_per_second": 57.24,
+      "files_per_second": 3.577,
+      "p50": 0.5216,
+      "p95": 2.808,
+      "p99": 2.808
+    },
+    "TestSpeedManyClients/write, webapp api": {
+      "seconds": 2.518,
+      "mib_per_second": 101.7,
+      "files_per_second": 6.354,
+      "p50": 0.5112,
+      "p95": 0.9072,
+      "p99": 0.9072
+    },
+    "TestSpeedManyClients/write, webdav davfs2": {
+      "seconds": 8.236,
+      "mib_per_second": 31.08,
+      "files_per_second": 1.943,
+      "p50": 0.8739,
+      "p95": 2.405,
+      "p99": 2.405
+    },
+    "TestSpeedRegionalNFS42Kernel/large file, all in the clouds after": {
+      "seconds": 0.9638
+    },
+    "TestSpeedRegionalNFS42Kernel/large file, read cold": {
+      "seconds": 8.604,
+      "mib_per_second": 119
+    },
+    "TestSpeedRegionalNFS42Kernel/large file, read warm": {
+      "seconds": 5.895,
+      "mib_per_second": 173.7
+    },
+    "TestSpeedRegionalNFS42Kernel/large file, write": {
+      "seconds": 72.79,
+      "mib_per_second": 14.07
+    },
+    "TestSpeedRegionalNFS42Kernel/small files, all in the clouds after": {
+      "seconds": 2.958
+    },
+    "TestSpeedRegionalNFS42Kernel/small files, read cold": {
+      "seconds": 7.683,
+      "mib_per_second": 5.084,
+      "files_per_second": 260.3,
+      "p50": 0.002828,
+      "p95": 0.003847,
+      "p99": 0.005087
+    },
+    "TestSpeedRegionalNFS42Kernel/small files, read warm": {
+      "seconds": 5.465,
+      "mib_per_second": 7.147,
+      "files_per_second": 366,
+      "p50": 0.002562,
+      "p95": 0.003462,
+      "p99": 0.004238
+    },
+    "TestSpeedRegionalNFS42Kernel/small files, write": {
+      "seconds": 28.29,
+      "mib_per_second": 1.381,
+      "files_per_second": 70.69,
+      "p50": 0.01366,
+      "p95": 0.01816,
+      "p99": 0.02097
+    },
+    "TestSpeedSmallFilesNFS3Kernel/all in the clouds after": {
+      "seconds": 5.711
+    },
+    "TestSpeedSmallFilesNFS3Kernel/read cold": {
+      "seconds": 21.77,
+      "mib_per_second": 8.973,
+      "files_per_second": 459.4,
+      "p50": 0.001848,
+      "p95": 0.002657,
+      "p99": 0.004583
+    },
+    "TestSpeedSmallFilesNFS3Kernel/read warm": {
+      "seconds": 19.25,
+      "mib_per_second": 10.14,
+      "files_per_second": 519.4,
+      "p50": 0.001814,
+      "p95": 0.002577,
+      "p99": 0.003102
+    },
+    "TestSpeedSmallFilesNFS3Kernel/write": {
+      "seconds": 128.3,
+      "mib_per_second": 1.522,
+      "files_per_second": 77.94,
+      "p50": 0.01245,
+      "p95": 0.01684,
+      "p99": 0.01932
+    },
+    "TestSpeedSmallFilesNFS41Kernel/all in the clouds after": {
+      "seconds": 4.221
+    },
+    "TestSpeedSmallFilesNFS41Kernel/read cold": {
+      "seconds": 31.16,
+      "mib_per_second": 6.267,
+      "files_per_second": 320.9,
+      "p50": 0.002751,
+      "p95": 0.003703,
+      "p99": 0.01249
+    },
+    "TestSpeedSmallFilesNFS41Kernel/read warm": {
+      "seconds": 27.75,
+      "mib_per_second": 7.037,
+      "files_per_second": 360.3,
+      "p50": 0.002679,
+      "p95": 0.003488,
+      "p99": 0.004081
+    },
+    "TestSpeedSmallFilesNFS41Kernel/write": {
+      "seconds": 175,
+      "mib_per_second": 1.116,
+      "files_per_second": 57.15,
+      "p50": 0.01546,
+      "p95": 0.03118,
+      "p99": 0.03501
+    },
+    "TestSpeedSmallFilesNFS42Kernel/all in the clouds after": {
+      "seconds": 4.745
+    },
+    "TestSpeedSmallFilesNFS42Kernel/read cold": {
+      "seconds": 30.17,
+      "mib_per_second": 6.473,
+      "files_per_second": 331.4,
+      "p50": 0.0026,
+      "p95": 0.003618,
+      "p99": 0.01353
+    },
+    "TestSpeedSmallFilesNFS42Kernel/read warm": {
+      "seconds": 27.59,
+      "mib_per_second": 7.079,
+      "files_per_second": 362.4,
+      "p50": 0.00265,
+      "p95": 0.003493,
+      "p99": 0.004165
+    },
+    "TestSpeedSmallFilesNFS42Kernel/write": {
+      "seconds": 225.7,
+      "mib_per_second": 0.8653,
+      "files_per_second": 44.3,
+      "p50": 0.02537,
+      "p95": 0.03183,
+      "p99": 0.03606
+    },
+    "TestSpeedSmallFilesS3AWSCLI/all in the clouds after": {
+      "seconds": 4.984
+    },
+    "TestSpeedSmallFilesS3AWSCLI/read cold": {
+      "seconds": 20.95,
+      "mib_per_second": 9.321,
+      "files_per_second": 477.2
+    },
+    "TestSpeedSmallFilesS3AWSCLI/read warm": {
+      "seconds": 18.75,
+      "mib_per_second": 10.42,
+      "files_per_second": 533.3
+    },
+    "TestSpeedSmallFilesS3AWSCLI/write": {
+      "seconds": 100.9,
+      "mib_per_second": 1.936,
+      "files_per_second": 99.11
+    },
+    "TestSpeedSmallFilesS3Rclone/all in the clouds after": {
+      "seconds": 3.603
+    },
+    "TestSpeedSmallFilesS3Rclone/read cold": {
+      "seconds": 6.817,
+      "mib_per_second": 28.65,
+      "files_per_second": 1467
+    },
+    "TestSpeedSmallFilesS3Rclone/read warm": {
+      "seconds": 3.819,
+      "mib_per_second": 51.14,
+      "files_per_second": 2619
+    },
+    "TestSpeedSmallFilesS3Rclone/write": {
+      "seconds": 213.5,
+      "mib_per_second": 0.9146,
+      "files_per_second": 46.83
+    },
+    "TestSpeedSmallFilesSFTPOpenSSH/all in the clouds after": {
+      "seconds": 5.997
+    },
+    "TestSpeedSmallFilesSFTPOpenSSH/read cold": {
+      "seconds": 19.75,
+      "mib_per_second": 9.891,
+      "files_per_second": 506.4
+    },
+    "TestSpeedSmallFilesSFTPOpenSSH/read warm": {
+      "seconds": 16.63,
+      "mib_per_second": 11.75,
+      "files_per_second": 601.4
+    },
+    "TestSpeedSmallFilesSFTPOpenSSH/write": {
+      "seconds": 106.5,
+      "mib_per_second": 1.834,
+      "files_per_second": 93.93
+    },
+    "TestSpeedSmallFilesSFTPRclone/all in the clouds after": {
+      "seconds": 5.566
+    },
+    "TestSpeedSmallFilesSFTPRclone/read cold": {
+      "seconds": 5.743,
+      "mib_per_second": 34.01,
+      "files_per_second": 1741
+    },
+    "TestSpeedSmallFilesSFTPRclone/read warm": {
+      "seconds": 3.814,
+      "mib_per_second": 51.21,
+      "files_per_second": 2622
+    },
+    "TestSpeedSmallFilesSFTPRclone/write": {
+      "seconds": 66.05,
+      "mib_per_second": 2.957,
+      "files_per_second": 151.4
+    },
+    "TestSpeedSmallFilesWebApp/all in the clouds after": {
+      "seconds": 3.829
+    },
+    "TestSpeedSmallFilesWebApp/read cold": {
+      "seconds": 10.34,
+      "mib_per_second": 18.88,
+      "files_per_second": 966.8,
+      "p50": 0.0006728,
+      "p95": 0.001202,
+      "p99": 0.01136
+    },
+    "TestSpeedSmallFilesWebApp/read warm": {
+      "seconds": 7.013,
+      "mib_per_second": 27.85,
+      "files_per_second": 1426,
+      "p50": 0.0006375,
+      "p95": 0.001108,
+      "p99": 0.001351
+    },
+    "TestSpeedSmallFilesWebApp/write": {
+      "seconds": 230.1,
+      "mib_per_second": 0.8489,
+      "files_per_second": 43.46,
+      "p50": 0.0238,
+      "p95": 0.0296,
+      "p99": 0.03461
+    },
+    "TestSpeedSmallFilesWebDAVCurl/all in the clouds after": {
+      "seconds": 5.742
+    },
+    "TestSpeedSmallFilesWebDAVCurl/read cold": {
+      "seconds": 8.723,
+      "mib_per_second": 22.39,
+      "files_per_second": 1146,
+      "p50": 0.000503,
+      "p95": 0.000857,
+      "p99": 0.002397
+    },
+    "TestSpeedSmallFilesWebDAVCurl/read warm": {
+      "seconds": 5.74,
+      "mib_per_second": 34.03,
+      "files_per_second": 1742,
+      "p50": 0.000495,
+      "p95": 0.000748,
+      "p99": 0.001123
+    },
+    "TestSpeedSmallFilesWebDAVCurl/write": {
+      "seconds": 110.8,
+      "mib_per_second": 1.763,
+      "files_per_second": 90.26,
+      "p50": 0.009462,
+      "p95": 0.02163,
+      "p99": 0.02786
+    },
+    "TestSpeedSmallFilesWebDAVDavfs2/all in the clouds after": {
+      "seconds": 0.2579
+    },
+    "TestSpeedSmallFilesWebDAVDavfs2/read cold": {
+      "seconds": 20.06,
+      "mib_per_second": 9.735,
+      "files_per_second": 498.4,
+      "p50": 0.001211,
+      "p95": 0.00201,
+      "p99": 0.003993
+    },
+    "TestSpeedSmallFilesWebDAVDavfs2/read warm": {
+      "seconds": 17.58,
+      "mib_per_second": 11.11,
+      "files_per_second": 568.8,
+      "p50": 0.001201,
+      "p95": 0.001938,
+      "p99": 0.002421
+    },
+    "TestSpeedSmallFilesWebDAVDavfs2/write": {
+      "seconds": 213.5,
+      "mib_per_second": 0.915,
+      "files_per_second": 46.85,
+      "p50": 0.01149,
+      "p95": 0.02628,
+      "p99": 0.04397
+    },
+    "TestSpeedSmallFilesWebDAVRclone/all in the clouds after": {
+      "seconds": 4.19
+    },
+    "TestSpeedSmallFilesWebDAVRclone/read cold": {
+      "seconds": 114.9,
+      "mib_per_second": 1.699,
+      "files_per_second": 87
+    },
+    "TestSpeedSmallFilesWebDAVRclone/read warm": {
+      "seconds": 115.4,
+      "mib_per_second": 1.692,
+      "files_per_second": 86.65
+    },
+    "TestSpeedSmallFilesWebDAVRclone/write": {
+      "seconds": 318.9,
+      "mib_per_second": 0.6125,
+      "files_per_second": 31.36
+    }
+  }
+}

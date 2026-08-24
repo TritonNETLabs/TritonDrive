@@ -34,8 +34,8 @@ func TestSmokeS3AWSCLI(t *testing.T) { bench.Smoke(t, bench.S3AWSCLI(t)) }
 func TestSmokeS3Rclone(t *testing.T) { bench.Smoke(t, bench.S3Rclone(t)) }
 
 // TestSmokeDataReachesTheClouds: once nothing waits to go up, every cloud
-// account holds some of the data, and cloudsim answered TritonDrive's
-// requests to every S3 account.
+// account holds some of the data, by TritonDrive's count and by cloudsim's,
+// and cloudsim answered TritonDrive's requests to every S3 and Drive account.
 func TestSmokeDataReachesTheClouds(t *testing.T) {
 	ctx := context.Background()
 	res := runner.Result{Scenario: t.Name(), Protocol: "clouds", Client: "tritond"}
@@ -81,10 +81,17 @@ func TestSmokeDataReachesTheClouds(t *testing.T) {
 		res.Error = err.Error()
 		t.Fatal(err)
 	}
+	// cloudsim's own view: every account stores objects, and every one
+	// TritonDrive reaches through cloudsim answered it.
 	for _, c := range clouds {
-		if c.Kind == "s3" && c.Requests == 0 {
+		switch {
+		case c.Objects == 0:
+			res.Error = "cloudsim's " + c.Name + " stores nothing"
+		case c.Kind != "disk" && c.Counters.Requests == 0:
 			res.Error = "cloudsim's " + c.Name + " answered no requests"
-			t.Error(res.Error)
+		default:
+			continue
 		}
+		t.Error(res.Error)
 	}
 }

@@ -198,14 +198,24 @@ docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 sh test/e2e/run.sh smoke                                                 # the end-to-end bench (make e2e-smoke)
+E2E_SCALE=0.05 sh test/e2e/run.sh speed                                  # speed and browsing, quick (make e2e-speed: under two hours)
+sh test/e2e/run.sh conformance                                           # the S3 and Drive drivers against cloudsim
 ```
 
 The end-to-end bench (`test/e2e/`, its README and PLAN.md) is a Go module
 of its own: TritonDrive from the outside, a container built from the
 checkout, cloudsim's simulated accounts (S3 on an embedded versitygw over
-its file-system backend, disks as folders), and a privileged client
-container running the scenarios with real clients. Keep it free of
-TritonDrive's imports. Its unit tests and a build run without a bench:
+its file-system backend; Google Drive and Google's OAuth, served for
+Google's own host names from a test CA; disks as folders; every condition,
+outage and data fault through its control API and `cloudsim` command), and
+a privileged client container running the scenarios with real clients. Keep
+it free of TritonDrive's imports. The client has Docker's socket so the
+runner can restart TritonDrive with an empty cache for cold reads; it
+touches only the bench project's containers. Speed figures are measured,
+not asserted: only a wrong byte or an error fails a scenario. The drivers' `TestCloudsim` tests are the
+other direction: TritonDrive's tests against cloudsim, through
+`backendtest.Cloudsim`, skipped without `TD_CLOUDSIM`. Its unit tests and a
+build run without a bench:
 `docker compose -f build/docker/compose.test.yaml run --rm -w /src/test/e2e
 test sh -c 'go vet ./... && go test -race ./cloudsim/'`.
 

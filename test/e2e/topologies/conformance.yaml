@@ -1,0 +1,9 @@
+# The conformance suite: one account of each kind TritonDrive reaches
+# through cloudsim, for its drivers' contract suite and fault checks. Drive
+# tokens last two minutes, so a run refreshes them.
+accounts:
+  - kind: s3
+    count: 1
+  - kind: drive
+    count: 1
+    token_lifetime: 2m

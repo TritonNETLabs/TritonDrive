@@ -1,0 +1,11 @@
+# The speed bench: four S3 accounts and three Google Drive accounts --
+# seven failure domains, every one in the clouds, so what the clouds do
+# shows in every read and write -- at LAN latency. The cloud-profile
+# scenarios put them all further away (runner.Profiles).
+accounts:
+  - kind: s3
+    count: 4
+    conditions: { latency: 5ms, jitter: 1ms }
+  - kind: drive
+    count: 3
+    conditions: { latency: 5ms, jitter: 1ms }

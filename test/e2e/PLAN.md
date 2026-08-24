@@ -2,10 +2,12 @@
 
 **Status:** accepted, 2026-11-28, with the recommended decisions. S3 comes
 first. cloudsim's S3 accounts embed versitygw, the S3 gateway TritonDrive's
-own S3 server is built on (ADR-0032, decided 2026-11-29). **Phase 1 is
-built** (2026-11-29): `make e2e-smoke` runs every protocol against cloudsim
-and passes; [README.md](README.md) says how to run it. Phases 2 to 6 are
-not started.
+own S3 server is built on (ADR-0032, decided 2026-11-29). **Phases 1 to 3
+are built** (2026-11-29): `make e2e-smoke` runs every protocol against
+cloudsim's S3, Drive and disk accounts, `make e2e-conformance` runs
+TritonDrive's drivers against it, and `make e2e-speed` measures every
+client, with the first baseline in `baselines/speed.json`; all pass.
+[README.md](README.md) says how to run them. Phases 4 to 6 are not started.
 
 ## Goal
 
@@ -115,10 +117,10 @@ the fake Drive in TritonDrive's own provider tests.
 
 ```
 cloudsim set drive-2 latency=500ms jitter=100ms
-cloudsim outage s3-1 for=2m mode=hang
-cloudsim throttle drive-1 rate=0.3 retry-after=5s
-cloudsim delete drive-3 --percent 10
-cloudsim corrupt s3-2 --objects 5
+cloudsim outage s3-1 2m hang
+cloudsim set drive-1 throttle=0.3 retry_after=5s
+cloudsim delete drive-3 10%
+cloudsim corrupt s3-2 5
 ```
 
 **It also reports what happened**: requests, bytes and injected faults per
@@ -289,8 +291,59 @@ Each phase ends with something that runs.
    - The topology file.
    - Every condition and data fault, the counters and the command.
    - `backendtest` passing against it.
+
+   **Built** (2026-11-29). Every account's requests pass one fault layer,
+   whatever the provider, which answers in the provider's own words; S3
+   goes through it as a proxy in front of versitygw. Google Drive and its
+   OAuth are written here and served over TLS for Google's own host names,
+   which the compose file points at cloudsim, from a test CA TritonDrive and
+   the client trust: TritonDrive reaches it as it reaches Google, and the
+   runner adds Drive accounts through TritonDrive's real sign-in. Every
+   condition above is in, plus Drive's daily upload cap; data faults act
+   silently on the stored files; requests, bytes and faults are counted per
+   account and served as Prometheus metrics; `cloudsim` drives it all. The
+   conformance suite (`make e2e-conformance`) runs TritonDrive's S3 and
+   Drive drivers against it: `backendtest`, the sign-in, and the error each
+   fault becomes. Google's token endpoint takes only an account's latency
+   and state, not the error and throttle rates: the Drive driver reports a
+   4xx from it, a 429 included, as refused credentials, so a throttled
+   token endpoint would look like a revoked account (a finding for phase 4).
+   The daily upload cap counts a UTC day, not Google's own window.
 3. **Speed** (medium). The upload, download, browsing and many-client
    scenarios, with `fio` jobs and the first baselines.
+
+   **Built** (2026-11-29). 59 scenarios over thirteen clients -- davfs2
+   and rclone over WebDAV and SFTP joined -- on a topology of seven cloud
+   accounts and no disks, so the clouds show in every read. Cold reads
+   restart TritonDrive with an emptied cache, through Docker's socket in
+   the client container, which phase 4 can use to kill it and to destroy
+   its volume. Each measure records the clouds' requests and bytes, so a
+   cold read is seen to come from the clouds. The cross-protocol scenarios
+   use a second share with SMB caching off; on a share that allows it,
+   Linux's SMB client never sees another protocol's change while it reads
+   the file again within a second. The first full run took 1 h 44 min and
+   is the baseline. It found, for TritonDrive:
+   - **Writes that are not one sequential stream cost far more upload.**
+     Blocks go to the clouds before a write is acknowledged, so a block
+     written in pieces goes up more than once. A 1 GiB file sent 1.5 GiB
+     to the clouds from sequential clients, but 3.2 GiB from NFS 4.1 and
+     4.2 (at half the speed), 2.3 GiB and 252 MiB read back from the SMB
+     kernel client, and 3.0 GiB and 1 GiB read back from the AWS CLI's
+     multipart upload. Random 4 KiB writes managed 15 to 27 a second, 1 to
+     2.5 s each, uploading 6 to 8.5 GiB in 30 s.
+   - **Creating a file over SMB lists its folder** (Samba's search for a
+     name differing only in case): at 4,400 files, 1.4 files a second.
+     The SMB small-file scenarios are skipped by default until that is
+     settled.
+   - **Concurrent cold reads of small files fetch packs repeatedly.** The
+     AWS CLI downloaded 1.2 GiB to read 196 MiB of small files; readers
+     taking one file at a time downloaded 196 MiB.
+   - **A thumbnail costs the whole file:** the first 64 KiB of 1,000 files
+     of 256 KiB downloaded 267 MiB.
+   - Smaller: SMB lists 10,000 files in 26 s against NFS 4's 1.8 s;
+     random 4 KiB reads reach 2,400 to 3,900 IOPS over NFS and 48,000
+     over SMB; nothing is in the clouds sooner than about 5 s after the
+     last write, the time small blocks wait for their pack.
 4. **Losses and recovery** (medium to large). Every loss, outage, crash and
    disaster-recovery scenario, with integrity checks.
 5. **Reports and running** (small to medium).

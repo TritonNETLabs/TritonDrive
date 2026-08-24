@@ -82,6 +82,14 @@ run: ## Build and run a node at http://localhost:8080 (docker compose)
 e2e-smoke: ## End-to-end bench, smoke run: every protocol against cloudsim (test/e2e)
 	sh test/e2e/run.sh smoke
 
+.PHONY: e2e-speed
+e2e-speed: ## End-to-end bench, speed run: every client, cold and warm, cloud profiles, fio, browsing (under two hours)
+	sh test/e2e/run.sh speed
+
+.PHONY: e2e-conformance
+e2e-conformance: ## End-to-end bench: the S3 and Drive drivers against cloudsim
+	sh test/e2e/run.sh conformance
+
 .PHONY: docker-image
 docker-image: ## Build the runtime image
 	docker build -f build/docker/Dockerfile --target runtime \

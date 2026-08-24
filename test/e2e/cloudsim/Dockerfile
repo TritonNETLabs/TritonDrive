@@ -15,8 +15,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM debian:bookworm-slim
 COPY --from=build /out/cloudsim /usr/local/bin/cloudsim
-# S3; the control API.
-EXPOSE 9100 9101
+# S3; the control API; Google, over TLS.
+EXPOSE 9100 9101 443
 HEALTHCHECK --interval=2s --timeout=3s --retries=30 CMD ["cloudsim", "healthcheck"]
 ENTRYPOINT ["cloudsim"]
 CMD ["serve"]

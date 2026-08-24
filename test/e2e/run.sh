@@ -1,12 +1,20 @@
 #!/bin/sh
-# Runs the end-to-end bench (PLAN.md): builds TritonDrive from this
-# checkout, starts cloudsim and TritonDrive on fresh volumes, runs the
-# scenarios from the client container, and writes the report to
-# reports/<time>-<suite>/: summary.md, results.json, and every container's
-# log.
+# Runs the end-to-end bench (PLAN.md) on fresh volumes and writes the
+# report to reports/<time>-<suite>/: summary.md, results.json, and every
+# container's log.
 #
-#   ./run.sh [smoke]                  the smoke scenarios (the default)
+#   ./run.sh [smoke]                  TritonDrive from this checkout, its
+#                                     shares through every client (the default)
+#   ./run.sh speed                    how fast: large and small files through
+#                                     every client, cold and warm, under
+#                                     cloud profiles; fio; browsing; many
+#                                     clients at once (under two hours)
+#   ./run.sh conformance              TritonDrive's S3 and Drive drivers
+#                                     against cloudsim: the backend contract
+#                                     suite and each fault's report
 #   E2E_PATTERN=NFS ./run.sh          only scenarios matching a pattern
+#   E2E_SKIP=SMB ./run.sh             not those matching one
+#   E2E_SCALE=0.05 ./run.sh speed     smaller files and fewer, for a quick run
 #   E2E_KEEP=1 ./run.sh               leave the bench running afterwards
 #   E2E_SUBNET=10.99.0.0/24 ./run.sh  another network, if 172.30.231.0/24 is taken
 set -eu
@@ -16,38 +24,80 @@ export MSYS_NO_PATHCONV=1 # Git Bash on Windows: leave container paths alone
 suite=${1:-smoke}
 case $suite in
 smoke) pattern=${E2E_PATTERN:-Smoke} ;;
+speed)
+	pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'}
+	# 10,000 new files over SMB take hours: Samba lists the folder for
+	# every name it creates (test/e2e/README.md). E2E_SKIP='^$' runs them.
+	E2E_SKIP=${E2E_SKIP-'^TestSpeedSmallFilesSMB'}
+	;;
+conformance) ;;
 *)
-	echo "run.sh: unknown suite $suite (smoke)" >&2
+	echo "run.sh: unknown suite $suite (smoke, speed, conformance)" >&2
 	exit 2
 	;;
 esac
 export E2E_TOPOLOGY=${E2E_TOPOLOGY:-$suite}
 E2E_RUN=$(date -u +%Y%m%d-%H%M%S)-$suite
 export E2E_RUN
+# A token for TritonDrive's /metrics, this run's only.
+E2E_METRICS_TOKEN=$(od -An -tx1 -N18 /dev/urandom | tr -d ' \n')
+export E2E_METRICS_TOKEN
+E2E_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || true)
+if [ -n "$E2E_COMMIT" ] && [ -n "$(git status --porcelain 2>/dev/null | head -1)" ]; then
+	E2E_COMMIT=$E2E_COMMIT-dirty
+fi
+export E2E_COMMIT
 report=reports/$E2E_RUN
 mkdir -p "$report/logs"
 
 dc="docker compose"
+profiles="--profile client --profile conformance"
 echo "== a fresh bench"
-$dc --profile client down --remove-orphans >/dev/null 2>&1 || true
-for v in data disks cloud; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
-$dc --profile client build
-$dc up -d --wait cloudsim tritond
+$dc $profiles down --remove-orphans >/dev/null 2>&1 || true
+for v in data disks cloud certs; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
 
-echo "== the scenarios ($pattern)"
+case $suite in
+smoke | speed)
+	$dc --profile client build
+	$dc up -d --wait cloudsim tritond
+	services="tritond cloudsim"
+	echo "== the scenarios ($pattern)"
+	run() { $dc run --rm client go test -count=1 -timeout 240m -v -run "$pattern" -skip "${E2E_SKIP:-^$}" ./scenarios/; }
+	;;
+conformance)
+	$dc --profile conformance build cloudsim conformance
+	$dc up -d --wait cloudsim
+	services="cloudsim"
+	echo "== TritonDrive's drivers against cloudsim"
+	run() { $dc --profile conformance run --rm conformance; }
+	;;
+esac
+
 {
 	status=0
-	$dc run --rm client go test -count=1 -timeout 60m -v -run "$pattern" ./scenarios/ || status=$?
+	run || status=$?
 	echo $status >"$report/.status"
 } 2>&1 | tee "$report/logs/runner.log"
 status=$(cat "$report/.status")
 rm -f "$report/.status"
 
-for s in tritond cloudsim; do
+for s in $services; do
 	$dc logs --no-color "$s" >"$report/logs/$s.log" 2>&1 || true
 done
 if [ -z "${E2E_KEEP:-}" ]; then
 	$dc down >/dev/null 2>&1 || true
+fi
+
+if [ "$suite" = conformance ]; then
+	{
+		echo "# Conformance: TritonDrive's drivers against cloudsim"
+		echo
+		if [ "$status" = 0 ]; then echo "Passed."; else echo "**Failed.**"; fi
+		echo
+		echo '```'
+		grep -E '^(ok|FAIL|--- FAIL|    --- FAIL|        --- FAIL|--- SKIP)' "$report/logs/runner.log" || true
+		echo '```'
+	} >"$report/summary.md"
 fi
 
 echo

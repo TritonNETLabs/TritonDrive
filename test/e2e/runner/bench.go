@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,14 @@ type Bench struct {
 	Subnet string
 	// Report is this run's report directory.
 	Report string
+	// MetricsToken reads TritonDrive's /metrics; run.sh makes one a run.
+	MetricsToken string
+	// Project is the bench's compose project, whose containers the runner
+	// may stop and start.
+	Project string
+	// Scale shrinks or grows the speed scenarios' files and counts: 1 is
+	// as PLAN.md has them, 0.05 a quick run.
+	Scale float64
 
 	// Creds are the run's accounts and secrets, made at bootstrap and kept
 	// only in the report directory.
@@ -40,6 +49,7 @@ type Bench struct {
 
 	Results *Results
 	api     *http.Client
+	docker  *docker
 }
 
 // Creds are what the bench made in TritonDrive: an administrator, a share
@@ -57,6 +67,18 @@ type Creds struct {
 	Share         string `json:"share"`
 	// Folder is the share's folder in the volume.
 	Folder string `json:"folder"`
+	// Crossed is a second share, of the folder of its name, set up as an
+	// administrator sets up one edited over several protocols at once: SMB
+	// clients cache nothing of it (ADR-0028).
+	Crossed string `json:"crossed_share"`
+}
+
+// Crossed is the bench as its clients see the crossed share: clients made
+// from it use that share.
+func (b *Bench) Crossed() *Bench {
+	c := *b
+	c.Creds.Share, c.Creds.Folder = b.Creds.Crossed, "/"+b.Creds.Crossed
+	return &c
 }
 
 // Open finds the bench from the environment the compose file sets.
@@ -68,12 +90,21 @@ func Open() (*Bench, error) {
 		return def
 	}
 	b := &Bench{
-		URL:      strings.TrimRight(get("E2E_TRITOND", "http://tritond:8080"), "/"),
-		Cloudsim: strings.TrimRight(get("E2E_CLOUDSIM", "http://cloudsim:9101"), "/"),
-		Subnet:   get("E2E_SUBNET", "172.30.231.0/24"),
-		Report:   get("E2E_REPORT", "reports/latest"),
-		Results:  &Results{Started: time.Now().UTC()},
+		URL:          strings.TrimRight(get("E2E_TRITOND", "http://tritond:8080"), "/"),
+		Cloudsim:     strings.TrimRight(get("E2E_CLOUDSIM", "http://cloudsim:9101"), "/"),
+		Subnet:       get("E2E_SUBNET", "172.30.231.0/24"),
+		Report:       get("E2E_REPORT", "reports/latest"),
+		MetricsToken: os.Getenv("E2E_METRICS_TOKEN"),
+		Project:      get("E2E_PROJECT", "tritondrive-e2e"),
+		Results:      &Results{Started: time.Now().UTC(), Commit: os.Getenv("E2E_COMMIT"), dir: get("E2E_REPORT", "reports/latest")},
 	}
+	scale, err := strconv.ParseFloat(get("E2E_SCALE", "1"), 64)
+	if err != nil || scale <= 0 {
+		return nil, fmt.Errorf("E2E_SCALE %q: a number above 0, such as 0.05", os.Getenv("E2E_SCALE"))
+	}
+	b.Scale = scale
+	b.Results.Scale = scale
+	b.Results.Machine = machine()
 	u, err := url.Parse(b.URL)
 	if err != nil {
 		return nil, err
@@ -144,19 +175,31 @@ func call(ctx context.Context, c *http.Client, base, method, path string, body, 
 
 // CloudAccount is a simulated account, as cloudsim's control API reports it.
 type CloudAccount struct {
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	Endpoint   string `json:"endpoint"`
-	Region     string `json:"region"`
-	Bucket     string `json:"bucket"`
-	AccessKey  string `json:"access_key"`
-	SecretKey  string `json:"secret_key"`
-	Path       string `json:"path"`
-	Requests   int64  `json:"requests"`
-	Conditions struct {
-		Latency string `json:"latency"`
-		Jitter  string `json:"jitter"`
-	} `json:"conditions"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Endpoint  string `json:"endpoint"`
+	Region    string `json:"region"`
+	Bucket    string `json:"bucket"`
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	Email     string `json:"email"`
+	Path      string `json:"path"`
+	// Conditions are cloudsim's: durations as "40ms", sizes in bytes,
+	// rates from 0 to 1.
+	Conditions map[string]any `json:"conditions"`
+	Revoked    bool           `json:"revoked"`
+	Outage     *struct {
+		Until time.Time `json:"until"`
+		Mode  string    `json:"mode"`
+	} `json:"outage"`
+	Stored   int64 `json:"stored"`
+	Objects  int   `json:"objects"`
+	Counters struct {
+		Requests int64            `json:"requests"`
+		BytesIn  int64            `json:"bytes_in"`
+		BytesOut int64            `json:"bytes_out"`
+		Faults   map[string]int64 `json:"faults"`
+	} `json:"counters"`
 }
 
 // CloudAccounts lists cloudsim's accounts.
@@ -166,20 +209,93 @@ func (b *Bench) CloudAccounts(ctx context.Context) ([]CloudAccount, error) {
 	return out, err
 }
 
-// SetConditions sets every cloud account's conditions, such as
-// {"latency": "50ms", "jitter": "10ms"}.
-func (b *Bench) SetConditions(ctx context.Context, latency, jitter string) error {
-	return call(ctx, http.DefaultClient, b.Cloudsim, "PUT", "/conditions", map[string]string{"latency": latency, "jitter": jitter}, nil, false)
+// SetConditions changes the conditions given, such as {"latency": "50ms",
+// "errors": 0.02}, for a target: an account, a kind (s3, drive, disk) or
+// all.
+func (b *Bench) SetConditions(ctx context.Context, target string, conditions map[string]any) error {
+	return call(ctx, http.DefaultClient, b.Cloudsim, "PATCH", "/accounts/"+target+"/conditions", conditions, nil, false)
+}
+
+// ReplaceConditions sets a target's conditions to exactly these.
+func (b *Bench) ReplaceConditions(ctx context.Context, target string, conditions map[string]any) error {
+	return call(ctx, http.DefaultClient, b.Cloudsim, "PUT", "/accounts/"+target+"/conditions", conditions, nil, false)
+}
+
+// ClearConditions puts a target's conditions back to the topology's.
+func (b *Bench) ClearConditions(ctx context.Context, target string) error {
+	return call(ctx, http.DefaultClient, b.Cloudsim, "DELETE", "/accounts/"+target+"/conditions", nil, nil, false)
+}
+
+// googleClient is the OAuth client cloudsim's Google accepts.
+type googleClient struct {
+	ClientID     string `json:"client_id"`
+	ClientSecret string `json:"client_secret"`
+}
+
+// signInDrive adds a Drive account as an administrator does in a browser:
+// TritonDrive sends the browser to Google's sign-in -- cloudsim, answering
+// for accounts.google.com -- which sends it back to TritonDrive with a
+// code TritonDrive exchanges for the account's tokens.
+func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
+	var start struct {
+		URL string `json:"url"`
+	}
+	if err := b.API(ctx, "POST", "/api/accounts/google", map[string]any{"name": a.Name}, &start); err != nil {
+		return err
+	}
+	u, err := url.Parse(start.URL)
+	if err != nil {
+		return fmt.Errorf("the sign-in address %q: %w", start.URL, err)
+	}
+	q := u.Query()
+	q.Set("login_hint", a.Email) // cloudsim signs in as the account hinted at
+	u.RawQuery = q.Encode()
+	browser := &http.Client{Jar: b.api.Jar, Timeout: time.Minute,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	visit := func(addr string) (string, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", addr, nil)
+		if err != nil {
+			return "", err
+		}
+		resp, err := browser.Do(req)
+		if err != nil {
+			return "", err
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if resp.StatusCode/100 != 3 {
+			return "", fmt.Errorf("GET %s: %s: %s", req.URL.Host+req.URL.Path, resp.Status, strings.TrimSpace(string(body)))
+		}
+		return resp.Header.Get("Location"), nil
+	}
+	back, err := visit(u.String())
+	if err != nil {
+		return fmt.Errorf("Google's sign-in: %w", err)
+	}
+	done, err := visit(back)
+	if err != nil {
+		return fmt.Errorf("back at TritonDrive: %w", err)
+	}
+	// TritonDrive sends the browser on to its web app, the outcome in the
+	// fragment: /#/accounts?added=name or ?error=...
+	_, frag, _ := strings.Cut(done, "#")
+	_, query, _ := strings.Cut(frag, "?")
+	outcome, _ := url.ParseQuery(query)
+	if outcome.Get("added") != a.Name {
+		return fmt.Errorf("the sign-in did not add the account: %s", outcome.Get("error"))
+	}
+	return nil
 }
 
 // Bootstrap sets TritonDrive up as an administrator would, through its API:
-// the administrator, every cloudsim account, a pool over all of them, a
-// volume, a share user with an SMB password and an S3 key, and a share
-// they may write, which NFS clients on the bench network may too. The
-// credentials go to the report directory, nowhere else.
+// the administrator, every cloudsim account -- Drive accounts through
+// Google's sign-in -- a pool over all of them, a volume, a share user with
+// an SMB password and an S3 key, and a share they may write, which NFS
+// clients on the bench network may too. The credentials go to the report
+// directory, nowhere else.
 func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 	c := Creds{Admin: "admin", AdminPassword: secret(), User: "bench", Password: secret(),
-		Volume: "bench", Share: "bench", Folder: "/bench"}
+		Volume: "bench", Share: "bench", Folder: "/bench", Crossed: "crossed"}
 	var state struct {
 		SetupNeeded bool   `json:"setup_needed"`
 		S3          string `json:"s3"`
@@ -195,15 +311,17 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 		what         string
 		method, path string
 		body, out    any
+		do           func() error // instead of a call
 	}
 	steps := []step{
-		{"make the administrator", "POST", "/api/setup", map[string]string{"username": c.Admin, "password": c.AdminPassword}, nil},
+		{what: "make the administrator", method: "POST", path: "/api/setup", body: map[string]string{"username": c.Admin, "password": c.AdminPassword}},
 	}
 	clouds, err := b.CloudAccounts(ctx)
 	if err != nil {
 		return fmt.Errorf("cloudsim's accounts: %w", err)
 	}
 	var names []string
+	google := false
 	for _, a := range clouds {
 		req := map[string]any{"name": a.Name}
 		switch a.Kind {
@@ -214,10 +332,23 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 		case "disk":
 			req["provider"] = "folder"
 			req["settings"] = map[string]string{"path": a.Path}
+		case "drive":
+			if !google {
+				var g googleClient
+				if err := call(ctx, http.DefaultClient, b.Cloudsim, "GET", "/google", nil, &g, false); err != nil {
+					return fmt.Errorf("cloudsim's Google client: %w", err)
+				}
+				steps = append(steps, step{what: "set the Google client", method: "PUT", path: "/api/settings/google",
+					body: map[string]string{"client_id": g.ClientID, "client_secret": g.ClientSecret}})
+				google = true
+			}
+			steps = append(steps, step{what: "sign in to " + a.Name, do: func() error { return b.signInDrive(ctx, a) }})
+			names = append(names, a.Name)
+			continue
 		default:
 			return fmt.Errorf("cloudsim account %s: kind %q", a.Name, a.Kind)
 		}
-		steps = append(steps, step{"add account " + a.Name, "POST", "/api/accounts", req, nil})
+		steps = append(steps, step{what: "add account " + a.Name, method: "POST", path: "/api/accounts", body: req})
 		names = append(names, a.Name)
 	}
 	var smb struct {
@@ -228,17 +359,27 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 		Secret    string `json:"secret"`
 	}
 	steps = append(steps, []step{
-		{"make the pool", "POST", "/api/pool", map[string]any{"name": "bench", "accounts": names}, nil},
-		{"make the volume", "POST", "/api/volumes", map[string]any{"name": c.Volume, "profile": profile}, nil},
-		{"make the share user", "POST", "/api/users", map[string]any{"name": c.User, "password": c.Password}, nil},
-		{"make the share", "POST", "/api/shares", map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder,
+		{what: "make the pool", method: "POST", path: "/api/pool", body: map[string]any{"name": "bench", "accounts": names}},
+		{what: "make the volume", method: "POST", path: "/api/volumes", body: map[string]any{"name": c.Volume, "profile": profile}},
+		{what: "make the share user", method: "POST", path: "/api/users", body: map[string]any{"name": c.User, "password": c.Password}},
+		{what: "make the share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder,
 			"access":      []map[string]any{{"user": c.User, "writable": true}},
-			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}, nil},
-		{"make the SMB password", "POST", "/api/users/" + c.User + "/smb-password", nil, &smb},
-		{"make the S3 key", "POST", "/api/users/" + c.User + "/s3-keys", map[string]string{"name": "bench"}, &key},
+			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
+		{what: "make the crossed share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Crossed, "volume": c.Volume,
+			"path": "/" + c.Crossed, "smb_no_caching": true,
+			"access":      []map[string]any{{"user": c.User, "writable": true}},
+			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
+		{what: "make the SMB password", method: "POST", path: "/api/users/" + c.User + "/smb-password", out: &smb},
+		{what: "make the S3 key", method: "POST", path: "/api/users/" + c.User + "/s3-keys", body: map[string]string{"name": "bench"}, out: &key},
 	}...)
 	for _, s := range steps {
-		if err := b.API(ctx, s.method, s.path, s.body, s.out); err != nil {
+		err := error(nil)
+		if s.do != nil {
+			err = s.do()
+		} else {
+			err = b.API(ctx, s.method, s.path, s.body, s.out)
+		}
+		if err != nil {
 			return fmt.Errorf("%s: %w", s.what, err)
 		}
 	}

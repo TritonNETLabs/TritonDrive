@@ -6,6 +6,10 @@
 name: tritondrive-e2e
 
 services:
+  # The simulated clouds: S3 on 9100, the control API on 9101, and Google --
+  # sign-in, tokens and Drive -- on 443 under Google's own names, with a
+  # certificate from a test CA whose certificate it publishes in the certs
+  # volume. Everything else trusts it through SSL_CERT_DIR.
   cloudsim:
     build:
       context: .
@@ -16,7 +20,10 @@ services:
       - ./topologies:/topologies:ro
       - cloud:/data
       - disks:/disks
-    networks: [bench]
+      - certs:/certs
+    networks:
+      bench:
+        aliases: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com]
 
   # The Samba image: SMB, NFS, WebDAV, SFTP, S3 and the web app.
   tritond:
@@ -42,9 +49,13 @@ services:
       TD_S3_LISTEN: ":9000"
       TD_PUBLIC_URL: http://tritond:8080
       TD_LOG_LEVEL: info
+      # /metrics for the runner: run.sh makes a token a run.
+      TD_METRICS_TOKEN: ${E2E_METRICS_TOKEN:-}
+      SSL_CERT_DIR: /etc/ssl/certs:/certs
     volumes:
       - data:/var/lib/tritondrive
       - disks:/disks
+      - certs:/certs:ro
     healthcheck:
       test: ["CMD", "/usr/local/bin/tritond", "healthcheck"]
       interval: 2s
@@ -53,6 +64,8 @@ services:
     networks: [bench]
 
   # Runs the scenarios: docker compose run --rm client go test ./scenarios/
+  # It has Docker's socket, to restart TritonDrive with an empty cache for
+  # cold reads; the runner touches only this project's containers.
   client:
     build:
       context: .
@@ -60,17 +73,51 @@ services:
     image: tritondrive-e2e-client
     profiles: [client]
     privileged: true
+    # An init reaps the processes mounts leave behind: umount.davfs waits
+    # until davfs2's daemon is gone, and a zombie never is.
+    init: true
     working_dir: /e2e
     environment:
       E2E_TRITOND: http://tritond:8080
       E2E_CLOUDSIM: http://cloudsim:9101
       E2E_SUBNET: ${E2E_SUBNET:-172.30.231.0/24}
       E2E_REPORT: /e2e/reports/${E2E_RUN:-latest}
+      E2E_METRICS_TOKEN: ${E2E_METRICS_TOKEN:-}
+      E2E_SCALE: ${E2E_SCALE:-1}
+      E2E_COMMIT: ${E2E_COMMIT:-}
+      E2E_PROJECT: tritondrive-e2e
       GOFLAGS: -buildvcs=false
+      SSL_CERT_DIR: /etc/ssl/certs:/certs
     volumes:
       - .:/e2e
       - gomod:/go/pkg/mod
       - gobuild:/root/.cache/go-build
+      - certs:/certs:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [bench]
+
+  # TritonDrive's own provider drivers against cloudsim: the backend contract
+  # suite and each fault's report (TestCloudsim in the s3 and gdrive
+  # packages). ./run.sh conformance
+  conformance:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: dev
+    image: tritondrive-e2e-dev
+    profiles: [conformance]
+    working_dir: /src
+    environment:
+      TD_CLOUDSIM: http://cloudsim:9101
+      GOFLAGS: -buildvcs=false
+      SSL_CERT_DIR: /etc/ssl/certs:/certs
+    volumes:
+      - ../..:/src:ro
+      - gomod:/go/pkg/mod
+      - gobuild:/root/.cache/go-build
+      - certs:/certs:ro
+    command: ["go", "test", "-count=1", "-timeout", "30m", "-v", "-run", "TestCloudsim",
+      "./src/internal/blockstore/backend/s3/", "./src/internal/blockstore/backend/gdrive/"]
     networks: [bench]
 
 networks:
@@ -83,5 +130,6 @@ volumes:
   data:
   disks:
   cloud:
+  certs:
   gomod:
   gobuild:

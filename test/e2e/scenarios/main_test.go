@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/TritonNET/TritonDrive/test/e2e/runner"
@@ -35,10 +36,13 @@ func run(m *testing.M) int {
 		return 1
 	}
 	b.Results.Profile = profile
-	bench = b
+	bench, crossed = b, b.Crossed()
 	code := m.Run()
 	if clouds, err := b.CloudAccounts(ctx); err == nil {
 		b.Results.Clouds = clouds
+	}
+	if err := b.SaveMetrics(ctx, filepath.Join(b.Report, "tritond-metrics.txt")); err != nil {
+		fmt.Fprintln(os.Stderr, "e2e: TritonDrive's metrics:", b.Redact(err.Error()))
 	}
 	if err := b.Results.Write(b.Report); err != nil {
 		fmt.Fprintln(os.Stderr, "e2e: writing the report:", err)

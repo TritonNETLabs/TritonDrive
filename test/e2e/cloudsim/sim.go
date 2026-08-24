@@ -1,67 +1,73 @@
 package cloudsim
 
 import (
-	"context"
-	"crypto/rand"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
-	"github.com/versity/versitygw/auth"
-	"github.com/versity/versitygw/backend/meta"
-	"github.com/versity/versitygw/backend/posix"
-	"github.com/versity/versitygw/embedgw"
-	"github.com/versity/versitygw/s3api"
-	"github.com/versity/versitygw/s3err"
+	"golang.org/x/time/rate"
 )
 
-// Sim is the simulator: its accounts and their state.
+// Sim is the simulator: its accounts, their state and their data.
 type Sim struct {
 	accounts []*account
 	byName   map[string]*account
-	byKey    map[string]*account
+	byKey    map[string]*account // S3 accounts by access key
+	byEmail  map[string]*account // Drive accounts by address
+
+	google *google // Google's OAuth and tokens, for Drive accounts
 }
 
+// account is one account: what the topology made it, and its state.
 type account struct {
 	Account
+	store store
+
+	requests, bytesIn, bytesOut atomic.Int64
+
 	mu       sync.Mutex
 	cond     Conditions
-	requests atomic.Int64
+	outage   *Outage
+	revoked  bool
+	faults   map[string]int64
+	window   time.Time // the minute the request quota counts in
+	inWindow int
+	day      time.Time // the UTC day the daily upload cap counts in
+	upToday  int64
+	up, down *rate.Limiter
 }
 
-func (a *account) conditions() Conditions {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.cond
-}
-
-func (a *account) report() Account {
-	r := a.Account
-	r.Conditions, r.Requests = a.conditions(), a.requests.Load()
-	return r
-}
-
-// New makes a simulator of the accounts.
-func New(accounts []Account) *Sim {
-	s := &Sim{byName: map[string]*account{}, byKey: map[string]*account{}}
-	for _, a := range accounts {
-		x := &account{Account: a, cond: a.Conditions}
-		s.accounts = append(s.accounts, x)
-		s.byName[a.Name] = x
-		if a.AccessKey != "" {
-			s.byKey[a.AccessKey] = x
+// New makes a simulator of the accounts, keeping their data under dir.
+func New(accounts []Account, dir string) (*Sim, error) {
+	s := &Sim{byName: map[string]*account{}, byKey: map[string]*account{}, byEmail: map[string]*account{}}
+	for _, info := range accounts {
+		a := &account{Account: info, faults: map[string]int64{}}
+		if err := a.setConditions(info.Conditions); err != nil {
+			return nil, fmt.Errorf("%s: %w", info.Name, err)
 		}
+		switch info.Kind {
+		case KindS3:
+			a.store = &dirStore{root: filepath.Join(dir, "s3", info.Bucket), versions: filepath.Join(dir, "versions", info.Name),
+				skip: map[string]bool{".sgwtmp": true}}
+			s.byKey[info.AccessKey] = a
+		case KindDrive:
+			ds, err := openDrive(filepath.Join(dir, "drive", info.Name))
+			if err != nil {
+				return nil, err
+			}
+			a.store = ds
+			s.byEmail[info.Email] = a
+		case KindDisk:
+			a.store = &dirStore{root: info.Path}
+		}
+		s.accounts = append(s.accounts, a)
+		s.byName[info.Name] = a
 	}
-	return s
+	s.google = newGoogle(s)
+	return s, nil
 }
 
 // PrepareDisks makes every disk account's folder, writable by TritonDrive
@@ -81,128 +87,94 @@ func (s *Sim) PrepareDisks() error {
 	return nil
 }
 
-// ServeS3 serves every S3 account from one versitygw gateway over its
-// file-system backend, objects as plain files under dir, until ctx ends.
-// Each account owns its bucket, made here if missing.
-func (s *Sim) ServeS3(ctx context.Context, listen, dir string, listening func(net.Addr)) error {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+// state is the account's conditions, outage and credentials now.
+func (a *account) state() (Conditions, *Outage, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cond, a.outage, a.revoked
+}
+
+func (a *account) setConditions(c Conditions) error {
+	if err := c.Validate(); err != nil {
 		return err
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return err
-	}
-	be, err := posix.New(abs, meta.XattrMeta{}, posix.PosixOpts{AbsolutePaths: true})
-	if err != nil {
-		return fmt.Errorf("cloudsim: the S3 store: %w", err)
-	}
-	defer be.Shutdown()
-	for _, a := range s.accounts {
-		if a.Kind != KindS3 {
-			continue
-		}
-		acl, _ := json.Marshal(auth.ACL{Owner: a.AccessKey})
-		err := be.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &a.Bucket, CreateBucketConfiguration: &types.CreateBucketConfiguration{}}, acl)
-		if err != nil && !errors.Is(err, s3err.GetAPIError(s3err.ErrBucketAlreadyOwnedByYou)) && !errors.Is(err, s3err.GetAPIError(s3err.ErrBucketAlreadyExists)) {
-			return fmt.Errorf("cloudsim: bucket %s: %w", a.Bucket, err)
-		}
-	}
-	opts := []s3api.Option{s3api.WithMiddleware("/", s.middleware)}
-	if listening != nil {
-		opts = append(opts, s3api.WithOnListenAddrs(func(addrs []net.Addr) {
-			if len(addrs) > 0 {
-				listening(addrs[0])
-			}
-		}))
-	}
-	return embedgw.RunVersityGW(ctx, be, &embedgw.Config{
-		RootUserAccess: "SIMROOT" + random(6), RootUserSecret: random(20), Region: "us-east-1",
-		Ports: []string{listen}, AdminPorts: []string{"@cloudsim-admin-" + random(6)},
-		MaxConnections: 65536, MaxRequests: 8192, MultipartMaxParts: 10000, AdminMaxConnections: 4, AdminMaxRequests: 4,
-		Quiet: true, KeepAlive: true, IAMService: keys{s}, S3Options: opts,
-	})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cond = c
+	a.up, a.down = limiter(c.Up), limiter(c.Down)
+	return nil
 }
 
-func random(n int) string {
-	b := make([]byte, n)
-	rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-// keys is the gateway's account lookup: the S3 accounts' keys.
-type keys struct{ s *Sim }
-
-var errFixed = errors.New("cloudsim: accounts come from the topology")
-
-func (k keys) GetUserAccount(access string) (auth.Account, error) {
-	a := k.s.byKey[access]
-	if a == nil {
-		return auth.Account{}, auth.ErrNoSuchUser
+// limiter holds a body to a bandwidth; nil for none.
+func limiter(bw Size) *rate.Limiter {
+	if bw <= 0 {
+		return nil
 	}
-	return auth.Account{Access: a.AccessKey, Secret: a.SecretKey, Role: auth.RoleUser}, nil
+	return rate.NewLimiter(rate.Limit(bw), max(int(bw)/10, chunk))
 }
-func (keys) ResolveAccounts(ids []string) ([]string, error)    { return ids, nil }
-func (keys) CreateAccount(auth.Account) error                  { return errFixed }
-func (keys) UpdateUserAccount(string, auth.MutableProps) error { return errFixed }
-func (keys) DeleteUserAccount(string) error                    { return errFixed }
-func (k keys) ListUserAccounts() ([]auth.Account, error)       { return nil, nil }
-func (keys) Shutdown() error                                   { return nil }
 
-var _ auth.IAMService = keys{}
+func (a *account) limiters() (up, down *rate.Limiter) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.up, a.down
+}
 
-// Handler is the control API:
-//
-//	GET  /healthz                      ok
-//	GET  /accounts                     every account, its conditions and counts
-//	GET  /accounts/{name}              one
-//	PUT  /accounts/{name}/conditions   set one's conditions (JSON body)
-//	PUT  /conditions                   set every account's
-func (s *Sim) Handler() http.Handler {
-	m := http.NewServeMux()
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
-	m.HandleFunc("GET /accounts", func(w http.ResponseWriter, r *http.Request) {
-		out := make([]Account, len(s.accounts))
-		for i, a := range s.accounts {
-			out[i] = a.report()
-		}
-		reply(w, http.StatusOK, out)
-	})
-	m.HandleFunc("GET /accounts/{name}", func(w http.ResponseWriter, r *http.Request) {
-		if a := s.byName[r.PathValue("name")]; a != nil {
-			reply(w, http.StatusOK, a.report())
-			return
-		}
-		reply(w, http.StatusNotFound, map[string]string{"error": "no such account"})
-	})
-	set := func(w http.ResponseWriter, r *http.Request, targets []*account) {
-		var c Conditions
-		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
-			reply(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		out := make([]Account, len(targets))
-		for i, a := range targets {
-			a.mu.Lock()
-			a.cond = c
-			a.mu.Unlock()
-			out[i] = a.report()
-		}
-		reply(w, http.StatusOK, out)
+// admit counts a request against the request quota: false once the minute
+// has had its share.
+func (a *account) admit(now time.Time, rpm int) bool {
+	if rpm <= 0 {
+		return true
 	}
-	m.HandleFunc("PUT /accounts/{name}/conditions", func(w http.ResponseWriter, r *http.Request) {
-		a := s.byName[r.PathValue("name")]
-		if a == nil {
-			reply(w, http.StatusNotFound, map[string]string{"error": "no such account"})
-			return
-		}
-		set(w, r, []*account{a})
-	})
-	m.HandleFunc("PUT /conditions", func(w http.ResponseWriter, r *http.Request) { set(w, r, s.accounts) })
-	return m
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if now.Sub(a.window) >= time.Minute {
+		a.window, a.inWindow = now, 0
+	}
+	a.inWindow++
+	return a.inWindow <= rpm
 }
 
-func reply(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(v)
+// uploaded counts n bytes uploaded now and reports the day's total.
+func (a *account) uploaded(now time.Time, n int64) int64 {
+	day := now.UTC().Truncate(24 * time.Hour)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !day.Equal(a.day) {
+		a.day, a.upToday = day, 0
+	}
+	a.upToday += n
+	return a.upToday
+}
+
+func (a *account) fault(kind string) {
+	a.mu.Lock()
+	a.faults[kind]++
+	a.mu.Unlock()
+}
+
+// report is the account as the control API shows it.
+func (a *account) report() Account {
+	r := a.Account
+	a.mu.Lock()
+	r.Conditions, r.Revoked = a.cond, a.revoked
+	if a.outage.active(time.Now()) {
+		o := *a.outage
+		r.Outage = &o
+	}
+	r.Counters.Faults = map[string]int64{}
+	for k, v := range a.faults {
+		r.Counters.Faults[k] = v
+	}
+	a.mu.Unlock()
+	r.Counters.Requests, r.Counters.BytesIn, r.Counters.BytesOut = a.requests.Load(), a.bytesIn.Load(), a.bytesOut.Load()
+	if a.store != nil {
+		r.Stored, r.Objects = a.store.usage()
+	}
+	return r
+}
+
+// account finds one by name.
+func (s *Sim) account(name string) (*account, bool) {
+	a, ok := s.byName[name]
+	return a, ok
 }

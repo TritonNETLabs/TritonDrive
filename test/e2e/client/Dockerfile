@@ -14,6 +14,6 @@ RUN apt-get update \
       curl davfs2 \
       openssh-client sshpass \
       rclone awscli \
-      fio attr jq ca-certificates \
+      fio attr jq rsync ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /e2e
