@@ -86,6 +86,10 @@ type Packer interface {
 type NeighbourReader interface {
 	BlockStore
 	GetWithNeighbours(ctx context.Context, id BlockID) (data []byte, neighbours []Block, err error)
+	// Packed reports whether id is a piece of a pack: a small block, which
+	// GetWithNeighbours fetches whole -- with its neighbours, when that is
+	// worth it -- for about what a range of it costs.
+	Packed(ctx context.Context, id BlockID) bool
 }
 
 // Prefetcher is a BlockStore that can fetch blocks ahead of their reads, in
@@ -95,4 +99,39 @@ type NeighbourReader interface {
 type Prefetcher interface {
 	BlockStore
 	Prefetch(ctx context.Context, ids []BlockID)
+}
+
+// Waiter is a BlockStore that can hold back the upload of blocks a writer
+// may soon replace (ADR-0035). A Put whose context is marked WithWait is
+// acknowledged once it is safe on local disk and goes up a little later --
+// unless Cancel says, first, that nothing needs it any more.
+type Waiter interface {
+	BlockStore
+	// Upload stores the blocks in the layer below now, if they are still
+	// waiting, and returns once they are there.
+	Upload(ctx context.Context, ids []BlockID) error
+	// Cancel says nothing refers to the blocks any more: one still waiting
+	// is never uploaded, but stays readable until it is deleted. A block
+	// stored again by another Put since it was first stored goes up all the
+	// same.
+	Cancel(ids []BlockID)
+	// HoldCancels makes Cancel take effect only once release is called. A
+	// pool snapshot holds it from copying the namespace until every waiting
+	// block is uploaded, so the copy never names a block that never went
+	// up.
+	HoldCancels() (release func())
+}
+
+type waitKey struct{}
+
+// WithWait marks the Puts of ctx as a writer's sync, not its last word: a
+// Waiter may hold their upload back (ADR-0035).
+func WithWait(ctx context.Context) context.Context {
+	return context.WithValue(ctx, waitKey{}, true)
+}
+
+// IsWait reports whether WithWait marked ctx.
+func IsWait(ctx context.Context) bool {
+	v, _ := ctx.Value(waitKey{}).(bool)
+	return v
 }

@@ -50,6 +50,18 @@ type Options struct {
 	// FlushWorkers is how many uploads run at once. Default 4.
 	FlushWorkers int
 
+	// WaitFor is how long a block stored by a writer's sync
+	// (blockstore.WithWait) waits on local disk before it goes up, so that
+	// one replaced meanwhile never does (ADR-0035). Whatever the write
+	// policy, such a block is acknowledged once journalled. Default 10s;
+	// negative uploads them as any other.
+	WaitFor time.Duration
+
+	// MaxHeldBytes caps the blocks Cancel kept from going up, which stay
+	// on local disk until they are deleted. Beyond it the oldest go up
+	// after all. Default MaxDirtyBytes/2.
+	MaxHeldBytes int64
+
 	// FlushRetryBase and FlushRetryMax bound the exponential backoff between
 	// attempts to upload a block that failed. Defaults 1s and 1m.
 	FlushRetryBase time.Duration
@@ -62,6 +74,14 @@ type Options struct {
 	// PrefetchLimit bounds the blocks Prefetch fetches at once across the
 	// cache; more are skipped. Default 16.
 	PrefetchLimit int
+
+	// FirstReadWindow: a reader's first read that misses
+	// (blockstore.WithFirstRead) fetches just its range, uncached, unless
+	// another first read missed the same block within this long -- then
+	// the whole block is fetched and cached, as for any other miss
+	// (ADR-0034). A small block of a pack is fetched whole all the same.
+	// Default 10m; negative fetches whole blocks always.
+	FirstReadWindow time.Duration
 
 	// Pack, if set, packs small blocks (ADR-0022): whatever the write
 	// policy, a block smaller than Pack.Below is acknowledged once it is
@@ -106,6 +126,12 @@ type entry struct {
 	// ahead marks a block fetched before anyone asked for it -- by
 	// Prefetch, or as a neighbour of one that was -- and not read since.
 	ahead bool
+	// A block stored by a writer's sync (ADR-0035) waits until due before
+	// it goes up. Cancel holds one nothing refers to any more: dirty, but
+	// out of the dirty budget, and not uploaded unless too many are held.
+	// claimed marks one another Put stored too, which Cancel leaves alone.
+	wait, held, claimed bool
+	due                 time.Time
 }
 
 // Cache is Layer 1c. It implements blockstore.BlockStore over the layer
@@ -143,6 +169,19 @@ type Cache struct {
 	packSignal chan struct{}
 	// prefetching holds the blocks Prefetch is fetching.
 	prefetching map[blockstore.BlockID]bool
+	// firstReads holds the blocks a first read fetched part of, and when.
+	firstReads map[blockstore.BlockID]time.Time
+	// waiting holds the blocks a sync stored, until they are due (ADR-0035);
+	// held, the order Cancel held blocks in, oldest first, some since gone;
+	// heldBytes and heldCount, those still held. While holds > 0, Cancel
+	// queues its blocks in cancels.
+	waiting    map[blockstore.BlockID]*entry
+	heldOrder  []blockstore.BlockID
+	heldBytes  int64
+	heldCount  int
+	holds      int
+	cancels    []blockstore.BlockID
+	waitSignal chan struct{}
 	// discards are evicted entries whose file and index row are still to
 	// be deleted; the discard worker does it off the hot path.
 	discards []blockstore.BlockID
@@ -187,6 +226,9 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		small:         map[blockstore.BlockID]*entry{},
 		packSignal:    make(chan struct{}, 1),
 		prefetching:   map[blockstore.BlockID]bool{},
+		firstReads:    map[blockstore.BlockID]time.Time{},
+		waiting:       map[blockstore.BlockID]*entry{},
+		waitSignal:    make(chan struct{}, 1),
 	}
 	if opts.Pack != nil {
 		p, ok := next.(blockstore.Packer)
@@ -230,6 +272,8 @@ func New(opts Options, next blockstore.BlockStore) (*Cache, error) {
 		c.wg.Add(1)
 		go c.packWorker()
 	}
+	c.wg.Add(1)
+	go c.waitWorker()
 	c.signalFlush()
 	return c, nil
 }
@@ -260,11 +304,23 @@ func (o *Options) normalise() error {
 	if o.FlushWorkers < 0 {
 		return fmt.Errorf("cache: flush workers must be positive")
 	}
+	if o.WaitFor == 0 {
+		o.WaitFor = 10 * time.Second
+	}
+	if o.MaxHeldBytes == 0 {
+		o.MaxHeldBytes = o.MaxDirtyBytes / 2
+	}
+	if o.MaxHeldBytes < 0 {
+		return fmt.Errorf("cache: max held bytes must be positive")
+	}
 	if o.PrefetchLimit == 0 {
 		o.PrefetchLimit = 16
 	}
 	if o.PrefetchLimit < 0 {
 		return fmt.Errorf("cache: prefetch limit must be positive")
+	}
+	if o.FirstReadWindow == 0 {
+		o.FirstReadWindow = 10 * time.Minute
 	}
 	if o.FlushRetryBase == 0 {
 		o.FlushRetryBase = time.Second
@@ -413,8 +469,29 @@ func (c *Cache) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 	}
 
 	c.stats.misses.Add(1)
+	nr, neighbourly := c.next.(blockstore.NeighbourReader)
+	if length >= 0 && blockstore.IsFirstRead(ctx) && !(neighbourly && nr.Packed(ctx, id)) && c.firstMiss(id) {
+		// A reader's first read, perhaps its only one: just the range,
+		// uncached, and unverified like any range read (ADR-0007); Layer 2
+		// authenticates its frames. A whole block is checked and kept. A
+		// small block of a pack is fetched whole, as any read of it is: it
+		// costs about what its range would, and a pack read whole for its
+		// second piece read serves the rest of its pieces (ADR-0023).
+		part, err := c.next.Get(ctx, id, offset, length)
+		if err != nil {
+			return nil, err
+		}
+		if offset == 0 && blockstore.Sum(part) == id {
+			if err := c.admit(context.WithoutCancel(ctx), id, part, false, ""); err != nil {
+				c.stats.admitErrors.Add(1)
+			}
+		} else {
+			c.stats.rangeFetched.Add(1)
+		}
+		return part, nil
+	}
 	var neighbours []blockstore.Block
-	if nr, ok := c.next.(blockstore.NeighbourReader); ok {
+	if neighbourly {
 		data, neighbours, err = nr.GetWithNeighbours(ctx, id)
 	} else {
 		data, err = c.next.Get(ctx, id, 0, -1)
@@ -527,16 +604,19 @@ func (c *Cache) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 	unlock := c.locks.Lock(id)
 	defer unlock()
 
+	// A writer's sync: the block may be replaced within seconds (ADR-0035).
+	wait := blockstore.IsWait(ctx) && c.opts.WaitFor > 0
 	c.mu.Lock()
 	_, present := c.entries[id]
 	c.mu.Unlock()
 	if present {
-		return nil // content-addressed: cached means stored or being stored
+		// Content-addressed: cached means stored, or being stored.
+		return c.putPresent(ctx, id, wait)
 	}
 
 	size := int64(len(data))
 	small := c.isSmall(size)
-	if !small && (c.opts.WritePolicy == WriteThrough || size > c.opts.MaxDirtyBytes) {
+	if !small && (size > c.opts.MaxDirtyBytes || !wait && c.opts.WritePolicy == WriteThrough) {
 		if err := c.next.Put(ctx, id, data); err != nil {
 			return err
 		}
@@ -565,6 +645,10 @@ func (c *Cache) Put(ctx context.Context, id blockstore.BlockID, data []byte) err
 		if full {
 			c.signalPack()
 		}
+		return nil
+	}
+	if wait {
+		c.startWait(id)
 		return nil
 	}
 	c.enqueueFlush(id)
@@ -774,7 +858,13 @@ func (c *Cache) removeLocked(e *entry) {
 	delete(c.flushPending, e.id)
 	c.used -= e.size
 	c.segBytes[e.seg] -= e.size
-	if e.dirty {
+	c.unwaitLocked(e)
+	switch {
+	case e.held: // out of the dirty budget already
+		e.held = false
+		c.heldBytes -= e.size
+		c.heldCount--
+	case e.dirty:
 		c.dirtyCount--
 		c.releaseDirtyLocked(e.size)
 		c.unsmallLocked(e)
@@ -821,7 +911,14 @@ func (c *Cache) reserveDirty(ctx context.Context, size int64) error {
 			return nil
 		}
 		freed := c.dirtyFreed
+		// Blocks waiting after a sync give way: the budget is for writes
+		// (ADR-0035).
+		hurried := c.hurryLocked()
 		c.mu.Unlock()
+		if hurried {
+			c.signalFlush()
+			c.signalPack()
+		}
 		if !waited {
 			waited = true
 			c.stats.backpressureWaits.Add(1)
@@ -895,73 +992,19 @@ func (c *Cache) flushWorker() {
 // flushOne uploads one dirty block. The upload runs without the block's lock,
 // so reads of a block being uploaded are not held up behind the network. A
 // Delete that arrives meanwhile drops the entry and waits on flushDone before
-// deleting below, so the upload can never resurrect a deleted block.
+// deleting below, so the upload can never resurrect a deleted block. Blocks
+// still waiting or held (ADR-0035) are left for when they are due.
 func (c *Cache) flushOne(id blockstore.BlockID) {
 	c.mu.Lock()
 	e := c.entries[id]
-	if e == nil || !e.dirty || e.flushing || c.isSmall(e.size) {
+	if e == nil || !e.dirty || e.flushing || e.wait || e.held || c.isSmall(e.size) {
 		c.mu.Unlock()
 		return // small blocks go up in packs (packRound)
 	}
 	e.flushing = true
 	e.flushDone = make(chan struct{})
-	profile := e.profile
 	c.mu.Unlock()
-
-	data, err := c.readBlock(id)
-	if err == nil && blockstore.Sum(data) != id {
-		err = blockstore.ErrCorrupt
-	}
-	if err != nil {
-		c.finishFlush(e)
-		unlock := c.locks.Lock(id)
-		c.mu.Lock()
-		still := c.entries[id] == e
-		c.mu.Unlock()
-		if still {
-			// The only copy is gone or damaged; nothing can be uploaded.
-			c.stats.lostDirty.Add(1)
-			c.drop(e)
-		}
-		unlock()
-		return
-	}
-
-	pctx := c.runCtx
-	if profile != "" {
-		pctx = blockstore.WithProfile(pctx, profile)
-	}
-	if err := c.next.Put(pctx, id, data); err != nil {
-		c.stats.flushErrors.Add(1)
-		c.mu.Lock()
-		e.attempts++
-		delay := c.backoff(e.attempts)
-		retry := !c.closed && c.entries[id] == e
-		c.mu.Unlock()
-		c.finishFlush(e)
-		if retry {
-			time.AfterFunc(delay, func() { c.enqueueFlush(id) })
-		}
-		return
-	}
-
-	c.mu.Lock()
-	cleaned := false
-	if c.entries[id] == e && e.dirty {
-		e.dirty = false
-		e.attempts = 0
-		c.dirtyCount--
-		c.stats.flushed.Add(1) // before the release wakes Flush
-		c.releaseDirtyLocked(e.size)
-		cleaned = true
-	}
-	c.mu.Unlock()
-	if cleaned {
-		// A crash before this lands re-uploads the block on restart, which
-		// is idempotent.
-		c.idx.markClean(context.Background(), id)
-	}
-	c.finishFlush(e)
+	c.upload(c.runCtx, e, false)
 }
 
 // finishFlush ends the upload in flight for e and wakes a waiting Delete.
@@ -985,12 +1028,14 @@ func (c *Cache) backoff(attempts int) time.Duration {
 }
 
 // Flush uploads every dirty block now, retrying failures, and returns once
-// none remain or ctx is done.
+// none remain or ctx is done. Blocks waiting after a sync go too; held ones
+// -- nothing refers to them (ADR-0035) -- do not.
 func (c *Cache) Flush(ctx context.Context) error {
 	kick := func() {
 		c.mu.Lock()
 		for id, e := range c.entries {
-			if e.dirty && !e.flushing && !c.isSmall(e.size) {
+			if e.dirty && !e.held && !e.flushing && !c.isSmall(e.size) {
+				c.unwaitLocked(e)
 				c.flushPending[id] = true
 			}
 		}
@@ -1073,6 +1118,8 @@ type counters struct {
 	prefetched, kept        atomic.Uint64
 	aheadUsed, aheadUnused  atomic.Uint64
 	prefetchSkipped         atomic.Uint64
+	rangeFetched            atomic.Uint64
+	canceled, heldUploaded  atomic.Uint64
 }
 
 // Stats is a snapshot of the cache's counters and occupancy.
@@ -1113,6 +1160,19 @@ type Stats struct {
 	// because PrefetchLimit fetches were already running.
 	Prefetched, Kept, AheadUsed, AheadUnused, PrefetchSkipped uint64
 
+	// RangeFetched counts first reads that fetched just their range,
+	// uncached (ADR-0034).
+	RangeFetched uint64
+
+	// Blocks a sync stored (ADR-0035): Canceled counts those held back
+	// because nothing referred to them any more, HeldUploaded those held
+	// that went up after all, too many being held. SyncWaiting are waiting
+	// to go up; HeldBlocks and HeldBytes are held, on this disk only.
+	Canceled, HeldUploaded uint64
+	SyncWaiting            int
+	HeldBlocks             int
+	HeldBytes              int64
+
 	Blocks, DirtyBlocks   int
 	UsedBytes, DirtyBytes int64
 	// WaitingBlocks and WaitingBytes are the small blocks journalled and
@@ -1126,6 +1186,7 @@ func (c *Cache) Stats() Stats {
 	c.mu.Lock()
 	blocks, dirty, used, dirtyBytes := len(c.entries), c.dirtyCount, c.used, c.dirtyBytes
 	waiting, waitingBytes := len(c.small), c.smallBytes
+	syncWaiting, heldBlocks, heldBytes := len(c.waiting), c.heldCount, c.heldBytes
 	c.mu.Unlock()
 	return Stats{
 		Hits:              c.stats.hits.Load(),
@@ -1145,6 +1206,12 @@ func (c *Cache) Stats() Stats {
 		AheadUsed:         c.stats.aheadUsed.Load(),
 		AheadUnused:       c.stats.aheadUnused.Load(),
 		PrefetchSkipped:   c.stats.prefetchSkipped.Load(),
+		RangeFetched:      c.stats.rangeFetched.Load(),
+		Canceled:          c.stats.canceled.Load(),
+		HeldUploaded:      c.stats.heldUploaded.Load(),
+		SyncWaiting:       syncWaiting,
+		HeldBlocks:        heldBlocks,
+		HeldBytes:         heldBytes,
 		Blocks:            blocks,
 		DirtyBlocks:       dirty,
 		UsedBytes:         used,

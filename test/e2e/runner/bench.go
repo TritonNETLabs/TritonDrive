@@ -362,7 +362,9 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 		{what: "make the pool", method: "POST", path: "/api/pool", body: map[string]any{"name": "bench", "accounts": names}},
 		{what: "make the volume", method: "POST", path: "/api/volumes", body: map[string]any{"name": c.Volume, "profile": profile}},
 		{what: "make the share user", method: "POST", path: "/api/users", body: map[string]any{"name": c.User, "password": c.Password}},
-		{what: "make the share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder,
+		// SMB clients may cache the main share's files, as before new shares
+		// let them cache nothing (ADR-0036): the SMB figures stay comparable.
+		{what: "make the share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder, "smb_no_caching": false,
 			"access":      []map[string]any{{"user": c.User, "writable": true}},
 			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
 		{what: "make the crossed share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Crossed, "volume": c.Volume,

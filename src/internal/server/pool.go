@@ -175,6 +175,27 @@ func (w *switchStore) Prefetch(ctx context.Context, ids []blockstore.BlockID) {
 	}
 }
 
+// Upload, Cancel and HoldCancels implement blockstore.Waiter through the
+// current stack (ADR-0035). An upload keeps the stack from being swapped
+// under it; a stack swapped since uploads what it was holding when it
+// opens again, so a cancel or a hold that misses it loses nothing.
+func (w *switchStore) Upload(ctx context.Context, ids []blockstore.BlockID) error {
+	return w.with(func(b blockstore.BlockStore) error { return b.(*stack.Stack).Upload(ctx, ids) })
+}
+
+func (w *switchStore) Cancel(ids []blockstore.BlockID) {
+	if st := w.current(); st != nil {
+		st.Cancel(ids)
+	}
+}
+
+func (w *switchStore) HoldCancels() (release func()) {
+	if st := w.current(); st != nil {
+		return st.HoldCancels()
+	}
+	return func() {}
+}
+
 func (w *switchStore) Delete(ctx context.Context, id blockstore.BlockID) error {
 	return w.with(func(b blockstore.BlockStore) error { return b.Delete(ctx, id) })
 }
@@ -514,6 +535,11 @@ func (s *Server) snapshot(ctx context.Context) error {
 	if st == nil {
 		return ErrNoPool
 	}
+	// From the namespace's copy until Snapshot has uploaded every block
+	// waiting after a sync, no waiting block may be held back: the copy may
+	// name it (ADR-0035).
+	release := st.HoldCancels()
+	defer release()
 	files, cleanup, err := s.attachments(ctx)
 	if err != nil {
 		return err

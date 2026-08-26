@@ -154,6 +154,13 @@ func (r *ReadAhead) fill(ctx context.Context, pos, end int64) error {
 		from = r.next
 	}
 	from = bStart + (from-bStart)/g.plain*g.plain
+	if r.window == 0 {
+		// The reader's first fetch, perhaps its only one -- a file's
+		// head, read for a thumbnail: a cache may fetch just these frames
+		// (ADR-0034). If the reader goes on, the next fetch takes the
+		// rest of the block as before.
+		ctx = blockstore.WithFirstRead(ctx)
+	}
 	r.window = min(max(2*r.window, g.plain), g.block)
 	to := max(min(end, bEnd), from+r.window)
 	to = min(bEnd, bStart+(to-bStart+g.plain-1)/g.plain*g.plain)

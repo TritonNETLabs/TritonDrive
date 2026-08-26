@@ -94,7 +94,7 @@ func (n *node) request(op string, err syscall.Errno) syscall.Errno {
 	case 0:
 	case syscall.EACCES:
 		outcome = adapter.OutcomeDenied
-	case syscall.ENOENT, syscall.ESTALE:
+	case syscall.ENOENT, syscall.ESTALE, syscall.ENODATA:
 		outcome = adapter.OutcomeNotFound
 	default:
 		outcome = adapter.OutcomeError
@@ -161,14 +161,14 @@ func (n *node) Setattr(ctx context.Context, f gofs.FileHandle, in *fuse.SetAttrI
 		}
 	}
 	if mtime, ok := in.GetMTime(); ok {
-		if h, ok := f.(*handle); ok && h.write {
-			// The open handle would set its own time when it commits.
-			if err := h.Flush(ctx); err != 0 {
+		// An open handle with writes to commit records the time with them:
+		// Samba sets the time of a file it is still writing, and committing
+		// for it would store the blocks being written before they are full.
+		h, ok := f.(*handle)
+		if !ok || !h.write || !h.f.SetModTime(mtime) {
+			if err := errno(g.Volume.Chtimes(g.Context(ctx), p, mtime)); err != 0 {
 				return err
 			}
-		}
-		if err := errno(g.Volume.Chtimes(g.Context(ctx), p, mtime)); err != 0 {
-			return err
 		}
 	}
 	return n.Getattr(ctx, f, out)
@@ -441,7 +441,7 @@ func (h *handle) commitIfPaused(before time.Time) {
 	if !h.dirty || !h.lastWrite.Before(before) {
 		return
 	}
-	if err := h.f.SyncContext(context.Background()); err != nil {
+	if err := h.f.SyncContext(vfs.WithCommitCause(context.Background(), "pause")); err != nil {
 		h.n.c.Logger.Warn("fuse: committing a paused file failed; it is retried, and its next flush reports it", "share", h.n.share, "err", err)
 		h.lastWrite = time.Now() // try again after another pause
 		return
@@ -489,20 +489,37 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 	return uint32(n), errno(err)
 }
 
-func (h *handle) Flush(ctx context.Context) syscall.Errno {
+// Flush comes with every close of a descriptor -- an SMB client's close --
+// so it stores the file in the pool, as a close does. Fsync, like a pause
+// in writing, makes the writes durable, but what it stores may wait a few
+// seconds before it goes up (ADR-0035).
+func (h *handle) Flush(ctx context.Context) syscall.Errno { return h.sync(ctx, "flush", false) }
+
+func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno {
+	return h.sync(ctx, "fsync", true)
+}
+
+// sync commits the handle's writes, letting what it stores wait or not;
+// cause is for the counters.
+func (h *handle) sync(ctx context.Context, cause string, wait bool) syscall.Errno {
 	if !h.write {
 		return 0
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err := h.f.SyncContext(ctx); err != nil {
+	ctx = vfs.WithCommitCause(ctx, cause)
+	var err error
+	if wait {
+		err = h.f.SyncContext(ctx)
+	} else {
+		err = h.f.FlushContext(ctx)
+	}
+	if err != nil {
 		return errno(err)
 	}
 	h.dirty = false
 	return 0
 }
-
-func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno { return h.Flush(ctx) }
 
 // Release closes the handle, committing what is left, and releases the
 // locks taken through it; the kernel does not pass on its errors, so Flush

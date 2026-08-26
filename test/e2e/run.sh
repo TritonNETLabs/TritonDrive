@@ -24,12 +24,7 @@ export MSYS_NO_PATHCONV=1 # Git Bash on Windows: leave container paths alone
 suite=${1:-smoke}
 case $suite in
 smoke) pattern=${E2E_PATTERN:-Smoke} ;;
-speed)
-	pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'}
-	# 10,000 new files over SMB take hours: Samba lists the folder for
-	# every name it creates (test/e2e/README.md). E2E_SKIP='^$' runs them.
-	E2E_SKIP=${E2E_SKIP-'^TestSpeedSmallFilesSMB'}
-	;;
+speed) pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'} ;;
 conformance) ;;
 *)
 	echo "run.sh: unknown suite $suite (smoke, speed, conformance)" >&2

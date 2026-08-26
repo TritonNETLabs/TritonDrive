@@ -257,23 +257,48 @@ var (
 	accountAvailDesc    = desc("account_available_bytes", "Room left for new shards in each account; -1 when unlimited.", "account")
 	accountHealthyDesc  = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
 	accountDrainingDesc = desc("account_draining", "1 while an account is being drained.", "account")
-	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error; fetching ahead: prefetched, kept, ahead_used, ahead_unused, prefetch_skipped).", "event")
-	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, max). Dirty and waiting blocks are on this disk only.", "state")
+	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error; fetching ahead: prefetched, kept, ahead_used, ahead_unused, prefetch_skipped; range_fetched: first reads that fetched only their range; after a sync: upload_canceled, held_uploaded).", "event")
+	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, held, max). Dirty, waiting and held blocks are on this disk only; held ones, which nothing refers to any more, are not uploaded.", "state")
 	cacheReadDesc       = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
 	poolPacksDesc       = desc("pool_packs", "Packs of small blocks in the pool, by state (live, retired) (ADR-0022).", "state")
 	poolPackBytesDesc   = desc("pool_pack_bytes", "Bytes of packs, and of the live pieces in them: the difference is deleted pieces' space, until compaction.", "kind")
 	poolPiecesDesc      = desc("pool_pieces", "Small blocks stored inside packs.")
 	volumeUsedDesc      = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
 	volumeQuotaDesc     = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
+	fileCommitsDesc     = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
+	fileBlocksDesc      = desc("file_blocks_committed_total", "Blocks files' commits stored, by cause and kind: full, tail (a file's last block, to its end) and partial (bytes never written, zeros for now). A tail or partial block written again is stored again.", "cause", "kind")
+	fileReadBackDesc    = desc("file_blocks_read_back_total", "Blocks read back from a file's committed version to change part of them.")
 )
 
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
 		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc,
-		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc} {
+		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc} {
 		ch <- d
 	}
+}
+
+// collectWrites exports what files' commits stored. The counters are live:
+// unlike the pool's status they cost nothing to read.
+func (c *poolCollector) collectWrites(ch chan<- prometheus.Metric) {
+	f, err := c.s.FS()
+	if err != nil {
+		return
+	}
+	cnt := func(d *prometheus.Desc, v uint64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(v), labels...)
+	}
+	ws := f.WriteStats()
+	for cause, n := range ws.Commits {
+		cnt(fileCommitsDesc, n, cause)
+	}
+	for cause, kinds := range ws.Blocks {
+		for kind, n := range kinds {
+			cnt(fileBlocksDesc, n, cause, kind)
+		}
+	}
+	cnt(fileReadBackDesc, ws.ReadBack)
 }
 
 func (c *poolCollector) refresh() (*stack.Status, []volumeGauge) {
@@ -307,6 +332,7 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	cnt := func(d *prometheus.Desc, v uint64, labels ...string) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(v), labels...)
 	}
+	c.collectWrites(ch)
 	st, vols := c.refresh()
 	if st == nil {
 		g(poolUpDesc, 0)
@@ -336,7 +362,7 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "corrupt_shard": k.CorruptShards,
 		"shard_rebuilt": k.ShardsRebuilt, "shard_moved": k.ShardsMoved, "repair_dropped": k.RepairsDropped, "unrecoverable": k.Unrecoverable,
 		"pack_written": k.PacksWritten, "piece_packed": k.PiecesPacked, "piece_moved": k.PiecesMoved, "pack_purged": k.PacksPurged,
-		"pack_read_whole": k.PacksReadWhole,
+		"pack_read_whole": k.PacksReadWhole, "pack_read_shared": k.PackReadsShared,
 	} {
 		cnt(poolCountersDesc, v, ev)
 	}
@@ -353,13 +379,15 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 			"flushed": cs.Flushed, "flush_error": cs.FlushErrors, "backpressure_wait": cs.BackpressureWaits,
 			"lost_dirty": cs.LostDirty, "admit_error": cs.AdmitErrors,
 			"prefetched": cs.Prefetched, "kept": cs.Kept, "ahead_used": cs.AheadUsed, "ahead_unused": cs.AheadUnused,
-			"prefetch_skipped": cs.PrefetchSkipped,
+			"prefetch_skipped": cs.PrefetchSkipped, "range_fetched": cs.RangeFetched,
+			"upload_canceled": cs.Canceled, "held_uploaded": cs.HeldUploaded,
 		} {
 			cnt(cacheEventsDesc, v, ev)
 		}
 		g(cacheBytesDesc, float64(cs.UsedBytes), "used")
 		g(cacheBytesDesc, float64(cs.DirtyBytes), "dirty")
 		g(cacheBytesDesc, float64(cs.WaitingBytes), "waiting_for_pack")
+		g(cacheBytesDesc, float64(cs.HeldBytes), "held")
 		g(cacheBytesDesc, float64(c.s.cfg.CacheBytes), "max")
 		cnt(cacheReadDesc, cs.ReadBytes)
 	}

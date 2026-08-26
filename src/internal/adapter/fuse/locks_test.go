@@ -5,6 +5,7 @@ package fuse
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -230,5 +231,23 @@ func TestOtherProtocolsChangesShowAtOnce(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := e.must(alice, "stat -c %s media/renamed.txt"); got != "3" {
 		t.Fatalf("size after a change the mount made itself = %q, want the kernel's 3", got)
+	}
+}
+
+// A file changed over another protocol reads new through the mount as soon
+// as the change is acknowledged: the commit waits for the kernel to drop
+// what it cached (DropWait). Samba reading for an SMB client right after
+// the change got the old pages before.
+func TestOtherProtocolsContentReadsNewAtOnce(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.CacheFor = time.Hour })
+	for i := range 5 {
+		e.must(alice, "cat media/hello.txt >/dev/null") // the kernel caches the pages
+		want := fmt.Sprintf("version %d of the file", i)
+		if err := e.vol.WriteFile(viaWebDAV, "media/hello.txt", []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.must(alice, "cat media/hello.txt"); got != want {
+			t.Fatalf("read right after a change elsewhere = %q, want %q", got, want)
+		}
 	}
 }

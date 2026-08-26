@@ -370,13 +370,14 @@ saving it over another protocol is refused rather than overwriting it.
   changed, made, renamed or deleted over another protocol shows its new
   state straight away, and Explorer windows showing the folder update by
   themselves.
-- **SMB client caching.** Windows and macOS keep a file's content cached
-  while they have it open, and may show the old content of a file changed
-  over another protocol until they open it again. For a share people edit
-  over SMB and other protocols at the same time, tick *Edited over SMB and
-  other protocols at once* in the share's settings: SMB clients then cache
-  nothing from it, so they always see the latest content. SMB is slower on
-  that share.
+- **SMB client caching.** Windows, macOS and Linux keep a file's content
+  cached while they have it open -- Linux a second longer -- and may show
+  the old content of a file changed over another protocol until they open
+  it again. *Edited over SMB and other protocols at once*, in a share's
+  settings, stops that: SMB clients cache nothing from the share, so they
+  always see the latest content, and SMB is slower on it. New shares start
+  with it ticked (ADR-0036); untick it for a share people edit over SMB
+  alone. Shares made before keep their setting.
 
 ## Owners and permissions
 
@@ -498,6 +499,16 @@ snapshots wait for waiting files to go up first, so moving the pool to new
 hardware never finds a file that never reached the cloud. Set `TD_PACK=off`
 to upload every block before the write returns, at the old speed.
 
+**Syncs.** A program that syncs a file it is still writing -- an NFS
+client's COMMIT, an fsync, an S3 multipart part -- gets the same promise
+for the blocks it may change again: the block still being filled, and one a
+random write changed. They are saved on this node's disk when the sync
+returns and go up 10 seconds later, unless a later sync replaced them
+first; those never go up (ADR-0035). Closing the file uploads what is
+left before the close returns, as before. Until then, those seconds of
+synced writes exist only on this node's disk
+(`tritondrive_cache_bytes{state="dirty"}`).
+
 **Reading them back.** When two small files from one pack are read within
 30 seconds of each other, the whole pack is downloaded at once and kept in
 the cache, so the rest of a folder being copied out comes from this node's
@@ -601,9 +612,10 @@ start with `tritondrive_`:
 | `account_stored_bytes`, `account_shards`, `account_available_bytes`, `account_healthy`, `account_draining` | `account` | The pool's use of each account |
 | `pool_up`, `pool_blocks`, `pool_logical_bytes`, `pool_degraded_blocks`, `pool_repair_queue_depth` | | Pool state |
 | `pool_last_snapshot_timestamp_seconds`, `pool_last_scrub_timestamp_seconds` | `kind` (light, deep) | Maintenance |
-| `pool_events_total` | `event` | Degraded writes, reconstructed reads, corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`) |
+| `pool_events_total` | `event` | Degraded writes, reconstructed reads, corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`), and misses that took their piece from a whole read already running (`pack_read_shared`, ADR-0034) |
 | `pool_bytes_total` | `direction` (read, write) | Block traffic through the pool, cache hits included |
-| `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); used, dirty and maximum bytes; bytes read from disk to answer hits |
+| `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); first reads that fetched only their range (`range_fetched`, ADR-0034); blocks a sync stored that never went up, nothing referring to them any more (`upload_canceled`), and held ones that went up after all (`held_uploaded`, ADR-0035); used, dirty, waiting, held and maximum bytes; bytes read from disk to answer hits |
+| `file_commits_total`, `file_blocks_committed_total`, `file_blocks_read_back_total` | `cause`, `kind` | Commits of files' writes by cause -- close, sync, a full buffer, and the protocols' syncs (`nfs-commit`, `nfs-stable`, `flush`, `fsync`, `pause`, `s3-part`) -- the blocks they stored, whole (`full`), a file's last (`tail`) or with bytes never written (`partial`), and blocks read back to change part of them (ADR-0035) |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
 | `share_requests_total`, `share_bytes_total` | `share`, `protocol`, `op`, `outcome`, `direction` | WebDAV and SFTP traffic per share (bytes are file content) |
 | `http_request_seconds` | `route`, `method`, `code` | Web application API |

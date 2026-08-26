@@ -49,6 +49,7 @@ func TestS3Keys(t *testing.T) {
 	if _, err := x.s.CreateS3Key(ctx, "ghost", "x"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a key for nobody: %v", err)
 	}
+	x.clock.advance(time.Second) // keys list in the order they were made
 	k2, _ := x.s.CreateS3Key(ctx, "bob", "backups")
 	ka, _ := x.s.CreateS3Key(ctx, "amy", "phone")
 

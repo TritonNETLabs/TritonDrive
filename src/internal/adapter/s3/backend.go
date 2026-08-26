@@ -44,6 +44,9 @@ type Backend struct {
 	// paths serialises S3's writes to one file, so conditions checked
 	// before a write hold when it lands.
 	paths keylock.Map[string]
+	// stages are multipart uploads' staging files, open across parts
+	// (ADR-0035).
+	stages stages
 }
 
 var _ backend.Backend = (*Backend)(nil)

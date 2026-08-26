@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	gofs "github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -193,52 +194,106 @@ func (r *inodes) get(id int64) []*gofs.Inode {
 // OnForget forgets the node once the kernel has.
 func (n *node) OnForget() { n.c.inodes.remove(n.id, n.EmbeddedInode()) }
 
-// changeQueue bounds the changes waiting to reach the kernel. When it is
-// full the rest are dropped: the kernel's caches lapse within CacheFor.
+// changeQueue bounds the changes waiting to reach the kernel, and the
+// batches of them waiting to be replayed. When either is full the rest are
+// let go: the kernel's caches lapse within CacheFor, and inotify misses them.
 const changeQueue = 4096
 
+// queued is a change waiting to reach the kernel; done, if set, is closed
+// once the kernel has dropped what it cached of it.
+type queued struct {
+	ch   vfs.Change
+	done chan struct{}
+}
+
 // watch drops from the kernel's caches what other protocols' changes
-// touch, and replays them, one change after another on a goroutine of its
-// own: telling the kernel waits for requests on the same files to finish.
-// It returns a function that stops it.
+// touch, one change after another on a goroutine of its own -- telling the
+// kernel waits for requests on the same files to finish -- and hands them
+// on to another, which replays them. A change to a file's content waits,
+// up to DropWait, until its drop is done, so a read through the mount
+// right after it is acknowledged -- by Samba, for an SMB client -- sees
+// it; it does not wait for replays, which go through the mount and take
+// longer. It returns a function that stops it.
 func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
-	q := make(chan vfs.Change, changeQueue)
+	q := make(chan queued, changeQueue)
+	r := make(chan []vfs.Change, changeQueue)
 	unsub := changes(func(ch vfs.Change) {
 		if ch.Protocol == c.Protocol {
 			return // the kernel saw it happen
 		}
+		it := queued{ch: ch}
+		if ch.Content && c.DropWait > 0 {
+			it.done = make(chan struct{})
+		}
 		select {
-		case q <- ch:
+		case q <- it:
 		default:
 			c.Logger.Debug("fuse: too many changes at once; the kernel's caches lapse instead", "inode", ch.Inode)
+			return
+		}
+		if it.done != nil {
+			t := time.NewTimer(c.DropWait)
+			select {
+			case <-it.done:
+			case <-t.C:
+			}
+			t.Stop()
 		}
 	})
-	quit, done := make(chan struct{}), make(chan struct{})
+	quit := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		defer close(done)
-		// The mount knows the replay's calls by this thread (replay.go).
-		runtime.LockOSThread()
-		c.replays.thread.Store(int64(syscall.Gettid()))
-		var batch []vfs.Change
+		defer wg.Done()
 		for {
+			var batch []queued
 			select {
-			case ch := <-q:
-				batch = append(batch[:0], ch)
+			case it := <-q:
+				batch = append(batch, it)
 			case <-quit:
 				return
 			}
 			for len(batch) < changeQueue && len(q) > 0 {
 				batch = append(batch, <-q)
 			}
+			chs := make([]vfs.Change, len(batch))
+			for i, it := range batch {
+				c.drop(it.ch)
+				if it.done != nil {
+					close(it.done)
+				}
+				chs[i] = it.ch
+			}
+			select {
+			case r <- chs:
+			default:
+				c.Logger.Debug("fuse: too many changes to replay at once; inotify misses some", "changes", len(chs))
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		// The mount knows the replay's calls by this thread (replay.go).
+		runtime.LockOSThread()
+		c.replays.thread.Store(int64(syscall.Gettid()))
+		for {
+			var chs []vfs.Change
+			select {
+			case chs = <-r:
+			case <-quit:
+				return
+			}
+			for len(chs) < changeQueue && len(r) > 0 {
+				chs = append(chs, <-r...)
+			}
 			// A file changed many times is touched once, after the last.
 			last := map[int64]int{}
-			for i, ch := range batch {
+			for i, ch := range chs {
 				if touches(ch) {
 					last[ch.Inode] = i
 				}
 			}
-			for i, ch := range batch {
-				c.drop(ch)
+			for i, ch := range chs {
 				if !touches(ch) || last[ch.Inode] == i {
 					c.replay(ch)
 				}
@@ -248,7 +303,7 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	return func() {
 		unsub()
 		close(quit)
-		<-done
+		wg.Wait()
 	}
 }
 

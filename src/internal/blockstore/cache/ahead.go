@@ -140,3 +140,39 @@ func (c *Cache) prefetchOne(ctx context.Context, id blockstore.BlockID) {
 	c.mu.Unlock()
 	c.stats.prefetched.Add(1)
 }
+
+// maxFirstReads bounds the blocks remembered for FirstReadWindow.
+const maxFirstReads = 4096
+
+// firstMiss records a first read missing block id, and reports whether to
+// fetch just its range: not if a first read missed the block within the
+// window already -- one block read from the start twice is read often
+// enough to keep.
+func (c *Cache) firstMiss(id blockstore.BlockID) bool {
+	window := c.opts.FirstReadWindow
+	if window < 0 {
+		return false
+	}
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t, ok := c.firstReads[id]; ok && now.Sub(t) <= window {
+		delete(c.firstReads, id)
+		return false
+	}
+	if len(c.firstReads) >= maxFirstReads {
+		for k, t := range c.firstReads {
+			if now.Sub(t) > window {
+				delete(c.firstReads, k)
+			}
+		}
+		for k := range c.firstReads { // still full: make room anyhow
+			if len(c.firstReads) < maxFirstReads {
+				break
+			}
+			delete(c.firstReads, k)
+		}
+	}
+	c.firstReads[id] = now
+	return true
+}

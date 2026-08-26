@@ -144,6 +144,7 @@ type env struct {
 	srv  *Server
 	port int
 	pw   map[string]string
+	obs  adapter.Observer // given to the server, if set
 }
 
 func freePort(t *testing.T) int {
@@ -185,7 +186,7 @@ func newEnv(t *testing.T, tweak ...func(*env)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(run) })
-	srv, err := Start(ctx, Config{Directory: e.dir, RunDir: run, Port: e.port, Logger: testLogger(t), Changes: f.Watch})
+	srv, err := Start(ctx, Config{Directory: e.dir, RunDir: run, Port: e.port, Logger: testLogger(t), Changes: f.Watch, Observe: e.obs})
 	if err != nil {
 		t.Fatal(err)
 	}

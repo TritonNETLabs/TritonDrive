@@ -167,3 +167,9 @@ func (f *File) readBlock(ctx context.Context, i int64, ref BlockRef, bPlain, lo,
 	}
 	return plain, nil
 }
+
+// IsHole reports whether block i of the file is a hole: zeros stored
+// nowhere, because nothing was written there or zeros were.
+func (f *File) IsHole(i int64) bool {
+	return i >= 0 && i < int64(len(f.meta.Blocks)) && f.meta.Blocks[i].IsHole()
+}

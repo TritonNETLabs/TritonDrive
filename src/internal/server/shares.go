@@ -62,12 +62,16 @@ type Share struct {
 
 // ShareRequest creates or changes a share.
 type ShareRequest struct {
-	Name         string      `json:"name"`
-	Volume       string      `json:"volume"`
-	Path         string      `json:"path"`
-	Access       []Access    `json:"access"`
-	NFSClients   []NFSAccess `json:"nfs_clients"`
-	SMBNoCaching bool        `json:"smb_no_caching"`
+	Name       string      `json:"name"`
+	Volume     string      `json:"volume"`
+	Path       string      `json:"path"`
+	Access     []Access    `json:"access"`
+	NFSClients []NFSAccess `json:"nfs_clients"`
+	// SMBNoCaching, if set, says whether SMB clients may not cache the
+	// share's files. Left out, a new share does not let them -- a share is
+	// edited over several protocols unless said otherwise (ADR-0036) -- and
+	// a changed one keeps what it had.
+	SMBNoCaching *bool `json:"smb_no_caching,omitempty"`
 }
 
 // host is the public URL's host name, or localhost.
@@ -171,9 +175,13 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	if err := s.prepare(ctx, &req); err != nil {
 		return Share{}, err
 	}
+	noCaching := true // edited over several protocols unless said otherwise (ADR-0036)
+	if req.SMBNoCaching != nil {
+		noCaching = *req.SMBNoCaching
+	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		_, err := tx.CreateShare(systemstore.Share{Name: req.Name, Volume: req.Volume, Path: req.Path,
-			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: req.SMBNoCaching})
+			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching})
 		return err
 	})
 	if errors.Is(err, systemstore.ErrExists) {
@@ -193,8 +201,22 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		return Share{}, err
 	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
+		var noCaching bool
+		if req.SMBNoCaching != nil {
+			noCaching = *req.SMBNoCaching
+		} else { // left out: as it was
+			all, err := tx.Shares()
+			if err != nil {
+				return err
+			}
+			for _, sh := range all {
+				if sh.Name == name {
+					noCaching = sh.SMBNoCaching
+				}
+			}
+		}
 		return tx.UpdateShare(systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients),
-			SMBNoCaching: req.SMBNoCaching})
+			SMBNoCaching: noCaching})
 	})
 	if err != nil {
 		return Share{}, err

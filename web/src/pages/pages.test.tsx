@@ -518,7 +518,7 @@ describe("Shares", () => {
     expect(calls.find((c) => c.method === "POST")?.body).toEqual({
       name: "films", volume: "media", path: "/films",
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
-      nfs_clients: [], smb_no_caching: false,
+      nfs_clients: [], smb_no_caching: true, // a new share: SMB caching off (ADR-0036)
     });
     expect(screen.queryByText("NFS clients")).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "How to connect" }));

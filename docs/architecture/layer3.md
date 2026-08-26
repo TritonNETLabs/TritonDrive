@@ -10,12 +10,12 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | --- | --- | --- |
 | L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. | Volume / shared folder |
 | L3-R2 | **Directories, files, symbolic links (L3-R12) and hard links (L3-R14)** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
-| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block. Readers see a consistent committed version. | File I/O |
+| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks, and what a sync stores waits on the cache's disk a few seconds, so a block is stored once, not once per sync (ADR-0035). Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
 | L3-R6 | **Metadata durability**: the namespace database is sealed by Layer 2 and attached to every pool snapshot, so importing the pool restores every volume and file. | Pool import |
 | L3-R7 | **File shares** over WebDAV (mountable as a network drive on Windows, macOS, Linux) and SFTP, each share a volume folder with per-user read-write or read-only access. | SMB/AFP/NFS shares |
-| L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. | SMB shares |
+| L3-R8 | **SMB shares** (ADR-0020) through Samba over a FUSE mount: SMB3 with encryption required, a separate random SMB password per user, the user's grants checked on every request, and a user's sessions ended when their SMB password changes or goes. Names typed in another case are found through the mount, not by reading the folder (ADR-0033); new shares let SMB clients cache nothing (ADR-0036). | SMB shares |
 | L3-R9 | **NFS shares** (ADR-0020): NFSv3 served by the daemon, access per share by client network, checked on every request; file handles that survive renames and restarts and never reach another file; unstable writes held until COMMIT. | NFS exports |
 | L3-R10 | **File ids**: every file and directory has an id, kept across renames and never reused, and its paths can be found from it -- a file has one for each hard link (`Entry.ID`, `Volume.PathOf`, `PathsOf`, `PathIn`). | Inode numbers |
 | L3-R11 | **Volume snapshots** (ADR-0021): read-only states of a whole volume, taken in one small transaction whatever its size, by a per-volume schedule (keep N hourly, daily, weekly, monthly) or by hand; browsable; restorable in place or beside, instantly, without copying content; optionally locked against deletion for N days; shown over SMB as Windows' Previous Versions, and to every protocol's clients in each share's hidden snapshots folder, read-only, with the permissions files had then (ADR-0029). They cost space only as what they saw changes. | Snapshots, Previous Versions |
@@ -359,8 +359,10 @@ storage backend:
   (`adapter.Route`), check other protocols' locks over the range, and
   stream the file as the client takes it.
 - **Listings** are versitygw's walk over an `fs.FS` view of the share.
-- **Multipart uploads** are a folder each in the upload area: a record and
-  the parts, joined into one file at Complete.
+- **Multipart uploads** are a folder each in the upload area: a record, a
+  staging file holding the parts of the upload's common size at their
+  places, put in place at Complete without a copy, and the parts of other
+  sizes, copied in at Complete (ADR-0035).
 - **The sweep** clears, hourly, multipart uploads after 7 days and single
   uploads an interruption left behind after a day.
 
@@ -453,6 +455,6 @@ storage backend:
 | The upload area: no path reaches it over any operation, in the live volume or snapshots; removing everything and restoring the whole volume leave it; Place puts a file where it belongs with that folder's group and inherited ACL, needs the rights making or replacing a file needs, exclusively when asked, and is held to other protocols' locks | `vfs.TestUploadAreaHidden`, `TestPlace`, `TestPlaceHeldToLocks` |
 | S3 with the AWS SDK over HTTPS, its trailing checksums included: objects as files owned by the user; ranges, HEAD, If-Match and If-None-Match on reads and writes; a wrong checksum refused and nothing stored; rclone's mtime; keys a file system can't hold; folders; listings in S3's order, with delimiters, pages and version 1; copies keeping or replacing metadata; deletes pruning emptied folders; batch deletes; share metrics | `s3.TestObjects` |
 | S3 access: buckets per user, read-only grants, another user's share, ACLs inside a share, wrong and unknown keys, a key deleted and access revoked at once | `s3.TestAccess` |
-| S3 multipart: minio-go's chunk-signed streamed upload; parts by the AWS SDK, a part sent again, ListParts and ListMultipartUploads, order, ETag and size checks, a part copied from an object, abort, a read-only user refused; unfinished uploads swept | `s3.TestMultipart` |
+| S3 multipart: minio-go's chunk-signed streamed upload; parts by the AWS SDK, a part sent again, ListParts and ListMultipartUploads, order, ETag and size checks, a part copied from an object, abort, a read-only user refused; unfinished uploads swept. Parts of one size written in place, sent at once, completed without a copy; other uploads copied from the staging file; a part sent again in place; a failed condition leaving the upload to complete again (ADR-0035) | `s3.TestMultipart`, `s3.TestMultipartInPlace` |
 | S3 and other protocols: files written over SMB read with opaque ETags, an S3 object changed over SMB loses its ETag, SMB's lock refusing S3's writes, reads and deletes, links within the share only, the upload area hidden | `s3.TestAcrossProtocols` |
 | S3 and snapshots: hidden from root listings, listed and read by prefix, writes and deletes refused, a file copied out | `s3.TestSnapshots` |

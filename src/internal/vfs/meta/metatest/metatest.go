@@ -65,6 +65,7 @@ func Run(t *testing.T, open Opener) {
 		"Owners":                        s.owners,
 		"OwnersInSnapshots":             s.ownersInSnapshots,
 		"ConcurrentOwners":              s.concurrentOwners,
+		"LookupIgnoringCase":            s.lookupFold,
 	} {
 		t.Run(name, fn)
 	}

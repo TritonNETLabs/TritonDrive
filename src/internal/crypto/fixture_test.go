@@ -35,6 +35,7 @@ type memStore struct {
 	rangeGets      int
 	wholeGets      int
 	bytesRequested int64
+	firstReads     int // requests marked as a reader's first (ADR-0034)
 	profiles       []string
 
 	failPutsAfter int // fail every Put once this many have succeeded; -1 = never
@@ -74,6 +75,9 @@ func (s *memStore) Get(ctx context.Context, id blockstore.BlockID, off, n int64)
 	}
 	s.mu.Lock()
 	getErr, rt, wt := s.getErr, s.rangeTamper, s.wholeTamper
+	if blockstore.IsFirstRead(ctx) {
+		s.firstReads++
+	}
 	d, ok := s.data[id]
 	whole := n == -1
 	if whole {

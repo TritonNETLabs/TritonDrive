@@ -201,3 +201,56 @@ func TestReadAheadErrorsAndEnds(t *testing.T) {
 		t.Fatal("File")
 	}
 }
+
+// A reader's first fetch is marked as such (ADR-0034), so a cache may fetch
+// just its frames; the fetches after it, and random reads, are not.
+func TestReadAheadMarksTheFirstFetch(t *testing.T) {
+	f := newFixture(t)
+	data := payload(3, 3*tBlock)
+	m := f.write(data)
+	file, err := f.e.Open(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firsts := func() int {
+		f.store.mu.Lock()
+		defer f.store.mu.Unlock()
+		n := f.store.firstReads
+		f.store.firstReads = 0
+		return n
+	}
+	firsts()
+	if got := readAll(t, file.ReadAhead(), 0, 100); !bytes.Equal(got, data) {
+		t.Fatal("wrong data")
+	}
+	if n := firsts(); n != 1 {
+		t.Fatalf("%d fetches marked first for one reader, want 1", n)
+	}
+	// A head alone.
+	head := make([]byte, 64)
+	if _, err := file.ReadAhead().ReadAtContext(ctx, head, 0); err != nil || !bytes.Equal(head, data[:64]) {
+		t.Fatalf("head: %v", err)
+	}
+	if n := firsts(); n != 1 {
+		t.Fatalf("%d fetches marked first for a head, want 1", n)
+	}
+	// Random reads are not marked: a block read at random is fetched whole
+	// and kept, as before.
+	r := file.ReadAhead()
+	r.ReadAtContext(ctx, head, 0)
+	firsts()
+	if _, err := r.ReadAtContext(ctx, head, 2*tBlock+7); err != nil {
+		t.Fatal(err)
+	}
+	if n := firsts(); n != 0 {
+		t.Fatalf("%d random reads marked first", n)
+	}
+	// Reading on after the seek starts a new run: its first fetch is marked
+	// -- a program that reads a file's head and its tail reads each once.
+	if _, err := r.ReadAtContext(ctx, head, 2*tBlock+7+64); err != nil {
+		t.Fatal(err)
+	}
+	if n := firsts(); n != 1 {
+		t.Fatalf("%d fetches marked first after a seek, want 1", n)
+	}
+}

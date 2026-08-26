@@ -177,9 +177,11 @@ func (r *Run) TreeWalk(c Client) {
 	}, "rsync", func(tree string) []string { return []string{"-a", "--dry-run", "--stats", tree + "/", empty + "/"} })
 }
 
-// Thumbnails reads the first 64 KiB of 1,000 files of 256 KiB, as a
+// Thumbnails reads the first 64 KiB of 300 photos of 3 MiB, as a
 // thumbnail view does, cold -- TritonDrive restarted with an empty cache
-// -- then warm, checking the bytes.
+// -- then again and a third time, checking the bytes. A first read fetches
+// only the frames it needs and keeps nothing; the same block read from the
+// start again is fetched whole and kept (ADR-0034), so the third is local.
 func (r *Run) Thumbnails(c Client) {
 	r.T.Helper()
 	files := make([]File, r.B.Count(ThumbFiles))
@@ -190,7 +192,7 @@ func (r *Run) Thumbnails(c Client) {
 	}
 	r.fixture("browse/thumbs", files)
 	r.RestartCold()
-	for _, what := range []string{"first 64 KiB, cold", "first 64 KiB, warm"} {
+	for _, what := range []string{"first 64 KiB, cold", "first 64 KiB, again", "first 64 KiB, a third time"} {
 		out := r.Dir("heads")
 		r.Measure(what, len(files), int64(len(files))*ThumbHead, func() (Ops, error) {
 			return c.Head(r.Ctx, Job{Local: out, Remote: "browse/thumbs", Names: names}, ThumbHead)

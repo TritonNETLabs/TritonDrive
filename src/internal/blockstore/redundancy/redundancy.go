@@ -539,6 +539,7 @@ type counters struct {
 	piecesMoved         atomic.Uint64
 	packsPurged         atomic.Uint64
 	packsReadWhole      atomic.Uint64
+	packReadsShared     atomic.Uint64
 }
 
 // Stats is a snapshot of the counters that reveal silent degradation. They
@@ -588,6 +589,10 @@ type Stats struct {
 	// PacksReadWhole counts packs read whole to hand their pieces to the
 	// cache (ADR-0023).
 	PacksReadWhole uint64
+
+	// PackReadsShared counts misses that took their piece from a whole read
+	// of its pack another miss had started.
+	PackReadsShared uint64
 }
 
 // Stats returns a snapshot of the counters.
@@ -614,5 +619,6 @@ func (s *Store) Stats() Stats {
 		PiecesMoved:        s.stats.piecesMoved.Load(),
 		PacksPurged:        s.stats.packsPurged.Load(),
 		PacksReadWhole:     s.stats.packsReadWhole.Load(),
+		PackReadsShared:    s.stats.packReadsShared.Load(),
 	}
 }

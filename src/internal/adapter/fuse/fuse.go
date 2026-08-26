@@ -84,6 +84,11 @@ type Config struct {
 	// those other protocols make drop what the kernel cached of them.
 	// Without it, the kernel sees them after CacheFor.
 	Changes func(func(vfs.Change)) (stop func())
+	// DropWait bounds how long another protocol's change to a file's
+	// content waits, before it is acknowledged, for the kernel to drop what
+	// it cached of the file: a read through the mount right after then sees
+	// it. Default 100ms; negative does not wait.
+	DropWait time.Duration
 }
 
 // Mount is a mounted filesystem.
@@ -114,6 +119,9 @@ func New(dir string, cfg Config) (*Mount, error) {
 	}
 	if cfg.Protocol == "" {
 		cfg.Protocol = "smb"
+	}
+	if cfg.DropWait == 0 {
+		cfg.DropWait = 100 * time.Millisecond
 	}
 	if cfg.CommitAfter <= 0 {
 		cfg.CommitAfter = 2 * time.Second

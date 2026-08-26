@@ -39,7 +39,7 @@ func TestRenderConf(t *testing.T) {
 		"\n[docs]\n\tpath = /run/td/shares/docs\n\tvalid users = td-bob\n\tread only = yes\n\twrite list = td-bob\n",
 		"\n[readonly]\n\tpath = /run/td/shares/readonly\n\tvalid users = td-alice\n\tread only = yes\n\tbrowseable",
 		// Mac support (ADR-0024) and Previous Versions (ADR-0021), per share.
-		"\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2\n",
+		"\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2 glusterfs_fuse\n",
 		"\tshadow:mountpoint = /run/td/shares/docs\n\tshadow:snapdir = .tritondrive-snapshots\n\tshadow:sort = desc\n",
 		// ACLs (ADR-0026): the volume's, through the attribute the mount answers.
 		"nt acl support = yes",

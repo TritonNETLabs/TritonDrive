@@ -210,12 +210,10 @@ NFS 4.2, 4.1 and 3 with the kernel; S3 with the AWS CLI and rclone.
 | `TestSpeedRegionalNFS42Kernel`, `TestSpeedFarNFS42Kernel`, `TestSpeedCappedNFS42Kernel` | The 1 GiB file and 2,000 small files with every cloud account 50 ms away, 200 ms away, or 50 ms away with 20 Mbit/s up and 100 Mbit/s down each |
 | `TestSpeedFio<Mount>`: SMB kernel, NFS 4.2, 4.1, 3 | fio, direct I/O: sequential 1 MiB writes and reads, random 4 KiB reads, random 4 KiB reads and writes mixed 70/30, 30 s each |
 | `TestSpeedManyClients` | NFS 4.2 and 3, SMB, davfs2, S3 (rclone) and the web app at once, four files at a time each: each one's speed and all together, writing and then reading cold |
+| `TestSpeedLargeFileSMBKernelUncached`, `TestSpeedFioSMBKernelUncached` | The 1 GiB file and fio over SMB on the `crossed` share, which SMB clients may not cache, as new shares are (ADR-0036): what turning caching off costs, beside the main share's figures |
 
-`run.sh speed` skips `TestSpeedSmallFilesSMBKernel` and
-`TestSpeedSmallFilesSMBClient` unless `E2E_SKIP` says otherwise: over SMB,
-Samba lists the whole folder before it creates each name, to find one
-that differs only in case, so 10,000 new files in one folder take hours
-(1.4 a second at 4,400). `E2E_SKIP='^$'` runs them.
+The main share lets SMB clients cache, as shares did before ADR-0036, so
+its SMB figures compare with earlier runs'.
 
 **Browsing** (`browse_test.go`, the same bench). The folders listed and
 walked are empty files, made once a run through NFS and shared; a marker
@@ -225,7 +223,7 @@ under `browse/made` says a folder is complete.
 | --- | --- |
 | `TestBrowseListings<Client>`, thirteen | Folders of 100, 1,000 and 10,000 files listed, from a fresh mount for a mount, with each file's details as a file browser asks |
 | `TestBrowseTreeWalkNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 100 folders of 1,000 files: `find`, `ls -lR`, `rsync --dry-run` |
-| `TestBrowseThumbnails<Client>`: NFS 4.2, SMB kernel, WebDAV curl, S3 curl, the web app | The first 64 KiB of 1,000 files of 256 KiB, cold and warm |
+| `TestBrowseThumbnails<Client>`: NFS 4.2, SMB kernel, WebDAV curl, S3 curl, the web app | The first 64 KiB of 300 photos of 3 MiB, cold, again and a third time: a first read fetches only the frames it needs and keeps nothing, a second fetches and keeps the block (ADR-0034) |
 | `TestBrowseAcrossFrom<Client>`: the web app, WebDAV curl, SFTP, SMB kernel, NFS 4.2, S3 curl | A file written with one, then written again, and how long until each of the other five reads it whole. SMB and NFS readers keep the folder mounted and listed, as an open folder window does. They use the `crossed` share, which SMB clients may not cache, as an administrator sets up a share edited over several protocols at once (ADR-0028) |
 
 On the `bench` share, where SMB clients may cache, Linux's SMB client never

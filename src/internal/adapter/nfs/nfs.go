@@ -754,7 +754,7 @@ func (h *handler) writeAt(ctx context.Context, sf *shareFS, rel string, data []b
 	if err != nil || !stable {
 		return n, false, err
 	}
-	if err := of.f.SyncContext(ctx); err != nil {
+	if err := of.f.SyncContext(vfs.WithCommitCause(ctx, "nfs-stable")); err != nil {
 		return n, false, err
 	}
 	of.committed()
@@ -786,7 +786,7 @@ func (h *handler) commit(ctx context.Context, sf *shareFS, rel string) error {
 	if !of.dirty {
 		return nil
 	}
-	if err := of.f.SyncContext(ctx); err != nil {
+	if err := of.f.SyncContext(vfs.WithCommitCause(ctx, "nfs-commit")); err != nil {
 		return err
 	}
 	of.committed()

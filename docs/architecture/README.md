@@ -68,7 +68,7 @@ the `memory` mock provider, with no network and no credentials.
 | L1a | `backend` | The generic provider interface (`Put`/`Get`/`Delete`/`Stat`/`List` of opaque objects, optional usage reporting), the registry drivers plug into ([ADR-0006](adr/0006-provider-drivers-are-compile-time-plugins.md)), and the retry wrapper. Every driver passes the `backendtest` contract suite. |
 | L1a | `backend/memory` | The mock provider: in-memory, with fault injection — outages, failed or ambiguous writes, bit rot, lost objects, throttling, full accounts. |
 | L1b | `redundancy` | Replication or Reed-Solomon per named profile; capacity-weighted placement across failure domains, honouring quotas and provider limits; per-shard checksums; rebuild from parity on read; repair, light and deep scrubs, orphan sweep; drain, rebalance and profile migration; pool status and free space; rebuilding placements from a listing. Placement records live in Layer 1's own SQLite database ([ADR-0005](adr/0005-layer1-placement-database.md)). |
-| L1c | `cache` | Whole blocks on local disk, as ciphertext; whole-block hits verified, range hits read only the range (ADR-0018). Scan-resistant eviction. Write-through, or write-back with a journal, a dirty cap with backpressure, and retrying uploads that survive restarts. Blocks fetched ahead of readers: the next blocks of a file read in order, a pack's other pieces (ADR-0023). |
+| L1c | `cache` | Whole blocks on local disk, as ciphertext; whole-block hits verified, range hits read only the range (ADR-0018); a reader's first miss fetches only its range (ADR-0034). Scan-resistant eviction. Write-through, or write-back with a journal, a dirty cap with backpressure, and retrying uploads that survive restarts; blocks a writer's sync stores wait on local disk a few seconds, and those replaced meanwhile never go up (ADR-0035). Blocks fetched ahead of readers: the next blocks of a file read in order, a pack's other pieces (ADR-0023), parallel misses sharing one read of a pack (ADR-0034). |
 | — | `pool` | The pool's on-cloud identity: a superblock and metadata snapshots replicated to every backend ([ADR-0008](adr/0008-self-describing-pool-format.md)). |
 | — | `stack` | Creates, opens and imports pools; snapshots; status; the maintenance runner. |
 
@@ -129,7 +129,11 @@ protocol binds the others, and the FUSE mount hears of their changes at
 once (ADR-0028); WebDAV and NFS clients' locks outlive restarts, NFS clients
 lock through the server, and the mount replays other protocols' changes so
 Explorer refreshes (ADR-0030). NFSv4.2 and 4.1 share the NFS port with
-NFSv3, and carry locks, extended attributes and ACLs (ADR-0031).
+NFSv3, and carry locks, extended attributes and ACLs (ADR-0031). Samba asks
+the mount for a name typed in another case rather than reading the folder
+(ADR-0033); new shares let SMB clients cache nothing (ADR-0036). A commit
+stores only complete blocks while a file is being written, and S3 parts are
+written in place (ADR-0035).
 
 Layer 4 ([layer4.md](layer4.md)) is how a person runs it: `server` holds
 users, accounts (credentials sealed by Layer 2), shares and the pool's
@@ -154,7 +158,10 @@ Bottom up, and resist adding adapters early:
    links ✅ (ADR-0025); owners and ACLs ✅ (ADR-0026); locks and changes
    across protocols ✅ (ADR-0028); snapshots over every protocol ✅
    (ADR-0029); locks that last, NFS locks and changes told ✅ (ADR-0030);
-   NFSv4.2 and 4.1 ✅ (ADR-0031). Next: cloud KMS.
+   NFSv4.2 and 4.1 ✅ (ADR-0031); S3 ✅ (ADR-0032); SMB names in another case
+   ✅ (ADR-0033); reading only what is read ✅ (ADR-0034); storing each block
+   once ✅ (ADR-0035); SMB caching off for new shares ✅ (ADR-0036). Next:
+   cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

@@ -2,6 +2,10 @@ package redundancy
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -168,23 +172,118 @@ func TestRecentPacksAreBounded(t *testing.T) {
 	s := newFixture(t, mems(3), []Profile{rs21}, withClock(clock)).store
 	pack := func(i, tag int) blockstore.BlockID { return blockstore.BlockID{byte(i), byte(i >> 8), byte(tag)} }
 	for i := range maxRecentPacks {
-		s.secondMiss(pack(i, 1))
+		s.turn(pack(i, 1))
 	}
 	// Full: packs seen longer ago than the window go first.
 	clock.advance(31 * time.Second)
-	s.secondMiss(pack(0, 2))
-	if n := len(s.recent.seen); n != 1 {
+	s.turn(pack(0, 2))
+	if n := len(s.recent.packs); n != 1 {
 		t.Fatalf("%d packs remembered, want only the new one", n)
 	}
-	// Full of recent ones: room is made anyhow.
+	// Full of recent ones: room is made anyhow, but never by forgetting a
+	// pack being read whole.
 	for i := 1; i < maxRecentPacks; i++ {
-		s.secondMiss(pack(i, 2))
+		s.turn(pack(i, 2))
 	}
-	s.secondMiss(pack(0, 3))
-	if n := len(s.recent.seen); n != maxRecentPacks {
+	if turn, _ := s.turn(pack(0, 2)); turn != readWhole {
+		t.Fatalf("a second miss got turn %d, want a whole read", turn)
+	}
+	s.turn(pack(0, 3))
+	if n := len(s.recent.packs); n != maxRecentPacks {
 		t.Fatalf("%d packs remembered, want %d", n, maxRecentPacks)
 	}
-	if _, ok := s.recent.seen[pack(0, 3)]; !ok {
+	if _, ok := s.recent.packs[pack(0, 3)]; !ok {
 		t.Fatal("the newest pack was not remembered")
+	}
+	if st := s.recent.packs[pack(0, 2)]; st == nil || st.flight == nil {
+		t.Fatal("a pack being read whole was forgotten")
+	}
+}
+
+// Parallel misses on one pack share one whole read of it: a client fetching
+// many small files at once must not fetch their pack once per file.
+func TestParallelMissesShareOneWholeRead(t *testing.T) {
+	ms := mems(3)
+	f := newFixture(t, ms, []Profile{rs21})
+	blocks := smallBlocks(1200, 40)
+	if err := f.store.PutPacked(ctx, blocks); err != nil {
+		t.Fatal(err)
+	}
+	var packBytes int64
+	for _, b := range blocks {
+		packBytes += int64(len(b.Data))
+	}
+	f.getWithNeighbours(blocks[0]) // the first miss, read alone
+	for _, m := range ms {
+		m.SetLatency(50 * time.Millisecond)
+	}
+	f.resetStats()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for _, b := range blocks[1:17] {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			data, _, err := f.store.GetWithNeighbours(ctx, b.ID)
+			if err == nil && !bytes.Equal(data, b.Data) {
+				err = fmt.Errorf("%s: wrong content", b.ID)
+			}
+			if err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+	st := f.store.Stats()
+	if st.PacksReadWhole != 1 {
+		t.Fatalf("PacksReadWhole = %d, want 1", st.PacksReadWhole)
+	}
+	if st.PackReadsShared == 0 {
+		t.Fatal("no miss took its piece from the shared read")
+	}
+	// One pack's worth, with parity and some slack -- not one per miss.
+	if got := f.totalBytesRead(); got > 2*packBytes {
+		t.Fatalf("read %d bytes for a pack of %d", got, packBytes)
+	}
+
+	// Within the window after the whole read, a miss is a piece the cache
+	// let go: it is read alone, not the pack again.
+	for _, m := range ms {
+		m.SetLatency(0)
+	}
+	if nb := f.getWithNeighbours(blocks[30]); len(nb) != 0 {
+		t.Fatalf("a miss just after a whole read handed up %d neighbours", len(nb))
+	}
+	if st := f.store.Stats(); st.PacksReadWhole != 1 {
+		t.Fatalf("PacksReadWhole = %d after a later miss, want 1", st.PacksReadWhole)
+	}
+}
+
+// A miss waiting on a shared read gives up when its context ends.
+func TestWaitingOnASharedReadHonoursItsContext(t *testing.T) {
+	ms := mems(3)
+	f := newFixture(t, ms, []Profile{rs21})
+	blocks := smallBlocks(1300, 8)
+	f.store.PutPacked(ctx, blocks)
+	f.getWithNeighbours(blocks[0])
+	_, pc, _ := f.pl.Locate(ctx, blocks[0].ID)
+	turn, rd := f.store.turn(pc.Pack) // a whole read that never finishes
+	if turn != readWhole {
+		t.Fatalf("turn %d, want a whole read", turn)
+	}
+	c, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := f.store.GetWithNeighbours(c, blocks[1].ID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("= %v, want the deadline", err)
+	}
+	// A failed shared read sends its waiters to read their pieces alone.
+	go f.store.finish(pc.Pack, rd, nil, errors.New("lost"))
+	if data, _, err := f.store.GetWithNeighbours(ctx, blocks[2].ID); err != nil || !bytes.Equal(data, blocks[2].Data) {
+		t.Fatalf("after a failed shared read: %d bytes, %v", len(data), err)
 	}
 }

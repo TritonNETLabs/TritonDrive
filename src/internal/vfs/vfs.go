@@ -153,6 +153,7 @@ type FS struct {
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes
+	writes    writeCounters
 }
 
 // blocksOf decodes a file's stored content into its blocks.

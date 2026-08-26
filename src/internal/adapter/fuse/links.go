@@ -4,6 +4,8 @@ package fuse
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"path"
 	"strings"
 	"syscall"
@@ -90,7 +92,47 @@ func readlink(ctx context.Context, v *vfs.Volume, p string) ([]byte, syscall.Err
 // those are answered here, without a request to the volume.
 func stored(attr string) bool { return strings.HasPrefix(attr, vfs.XattrPrefix) }
 
+// realNameAttr is how Samba's glusterfs_fuse module asks a folder for a
+// name whatever its case (ADR-0033): the attribute's name carries the name
+// a client typed, its value is the name as stored. Without an answer Samba
+// reads the whole folder for every name it does not find as typed -- for
+// every file it creates.
+const realNameAttr = "glusterfs.get_real_filename:"
+
+// realName answers realNameAttr. The value ends with a NUL, as Gluster's
+// does: Samba copies it as a C string without ending it itself. No match is
+// ENODATA, which Samba takes for "no such file"; EOPNOTSUPP, where the
+// volume cannot answer, makes Samba read the folder itself.
+func realName(ctx context.Context, v *vfs.Volume, dir, name string, dest []byte) (uint32, syscall.Errno) {
+	real, err := v.RealName(ctx, dir, name)
+	val := real + "\x00"
+	switch {
+	case errors.Is(err, errors.ErrUnsupported):
+		return 0, syscall.EOPNOTSUPP
+	case errors.Is(err, fs.ErrNotExist):
+		return 0, syscall.ENODATA
+	case err != nil:
+		return 0, errno(err)
+	case len(dest) < len(val):
+		return uint32(len(val)), syscall.ERANGE
+	}
+	return uint32(copy(dest, val)), 0
+}
+
 func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
+	if typed, ok := strings.CutPrefix(attr, realNameAttr); ok {
+		g, p, err := n.resolve(ctx, meta)
+		if err != 0 {
+			return 0, n.request("real_name", err)
+		}
+		size, err := realName(g.Context(ctx), g.Volume, p, typed, dest)
+		if err == syscall.ERANGE {
+			n.request("real_name", 0) // asked for the size first
+		} else {
+			n.request("real_name", err)
+		}
+		return size, err
+	}
 	if !stored(attr) {
 		return 0, syscall.ENODATA
 	}
@@ -105,6 +147,9 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 }
 
 func (n *snapNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, syscall.Errno) {
+	if strings.HasPrefix(attr, realNameAttr) {
+		return 0, syscall.EOPNOTSUPP // a snapshot's view: Samba reads the folder
+	}
 	if !stored(attr) {
 		return 0, syscall.ENODATA
 	}

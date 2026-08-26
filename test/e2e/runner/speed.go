@@ -125,8 +125,8 @@ const (
 	SmallFileSize     = 20 << 10
 	ProfileSmallCount = 2000
 	ManyFileSize      = 16 << 20
-	ThumbFiles        = 1000
-	ThumbFileSize     = 256 << 10
+	ThumbFiles        = 300
+	ThumbFileSize     = 3 << 20
 	ThumbHead         = 64 << 10
 	TreeFolders       = 100
 	TreeFolderSize    = 1000

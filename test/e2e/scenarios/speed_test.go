@@ -78,6 +78,18 @@ func TestSpeedFioNFS42Kernel(t *testing.T) { fio(t, bench.NFSKernel(t, "4.2")) }
 func TestSpeedFioNFS41Kernel(t *testing.T) { fio(t, bench.NFSKernel(t, "4.1")) }
 func TestSpeedFioNFS3Kernel(t *testing.T)  { fio(t, bench.NFSKernel(t, "3")) }
 
+// SMB without client caching, as new shares are (ADR-0036): the crossed
+// share, beside the main share's SMB figures, which let clients cache.
+func TestSpeedLargeFileSMBKernelUncached(t *testing.T) {
+	c := crossed.SMBKernel(t)
+	crossed.Start(t, "large file", c.Protocol, c.Name+" uncached").LargeFile(c, crossed.Size(runner.LargeFileSize), "")
+}
+
+func TestSpeedFioSMBKernelUncached(t *testing.T) {
+	c := crossed.SMBKernel(t)
+	crossed.Start(t, "fio", c.Protocol, c.Name+" uncached").Fio(c)
+}
+
 // TestSpeedManyClients: six clients at once, four files at a time each --
 // NFS 4.2 and 3, SMB, davfs2, S3 through rclone, and the web app -- write
 // 16 files of 16 MiB each, then read them back at once, cold.

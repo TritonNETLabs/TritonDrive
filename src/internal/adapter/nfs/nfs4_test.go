@@ -903,9 +903,8 @@ func TestNFSv4LeasesAndGrace(t *testing.T) {
 	if held := e.vol.FileLocks(a.ID); held[0].Start != 0 || held[0].Owner.ID != nfsv4.LockOwnerOf([]byte("lin"), []byte("kept")) {
 		t.Fatalf("held = %+v", held)
 	}
-	if keep.Count("nfs4") != 1 {
-		t.Fatalf("%d records after the grace period", keep.Count("nfs4"))
-	}
+	// The lock goes from the table first, its record just after.
+	waitFor(t, "the unreclaimed lock's record to go", func() bool { return keep.Count("nfs4") == 1 })
 }
 
 // TestNFSv4ListingPages: a folder listed a page at a time gives every name

@@ -252,6 +252,11 @@ var migrations = []string{
 		UPDATE acls SET refs = refs - 1 WHERE id = OLD.acl;
 		DELETE FROM acls WHERE id = OLD.acl AND refs <= 0;
 	END;`,
+
+	// 7: names found whatever the case of their ASCII letters (ADR-0033),
+	// with SQLite's own NOCASE, so the portable snapshot stays readable by
+	// any SQLite.
+	`CREATE INDEX names_by_folded ON names (parent, name COLLATE NOCASE);`,
 }
 
 // Store is the SQLite namespace store.

@@ -272,6 +272,12 @@ type Store interface {
 	Get(ctx context.Context, id int64) (Inode, error)
 	// Lookup returns the entry of directory parent called name.
 	Lookup(ctx context.Context, parent int64, name string) (Inode, error)
+	// LookupFold returns the entry of directory parent whose name is name
+	// but for the case of ASCII letters -- the first by name if several
+	// are -- with its name as stored; ErrNotExist if none is. Samba asks it
+	// for each name an SMB client opens or creates that is not there as
+	// typed (ADR-0033).
+	LookupFold(ctx context.Context, parent int64, name string) (Inode, error)
 	// Children lists a directory's entries by name.
 	Children(ctx context.Context, parent int64) ([]Inode, error)
 	// VolumeFiles returns every file of a volume that has content.

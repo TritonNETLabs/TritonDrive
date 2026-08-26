@@ -29,10 +29,12 @@ import (
 
 // Multipart uploads live in the volume's upload area, a folder each
 // ("mp-" and the upload id), holding the upload's record and its parts. So
-// they survive a restart and are encrypted like everything else. Complete
-// copies the parts into one file: each file has a key of its own, and
+// they survive a restart and are encrypted like everything else. Parts of
+// the upload's common size are written in place in one staging file, which
+// Complete puts in place (staging.go, ADR-0035); other parts are files of
+// their own, which Complete copies: each file has a key of its own, and
 // every encrypted frame is bound to its place in the file (Layer 2), so
-// parts cannot be joined without copying.
+// files cannot be joined without copying.
 
 // maxParts is S3's limit on a multipart upload's parts.
 const maxParts = 10000
@@ -44,6 +46,9 @@ type uploadRecord struct {
 	User    string    `json:"user"`
 	Created time.Time `json:"created"`
 	Headers headers   `json:"headers"`
+	// PartSize is the size parts are staged at (ADR-0035); 0 until a part
+	// fixes it.
+	PartSize int64 `json:"part_size,omitempty"`
 }
 
 var uploadIDs = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -125,11 +130,16 @@ func (b *Backend) CreateMultipartUpload(ctx context.Context, in s3response.Creat
 	return s3response.InitiateMultipartUploadResult{Bucket: g.Share, Key: key, UploadId: id}, nil
 }
 
-// savePart writes a part from body: to a name of its own, then over the
-// part's, so a part sent again replaces the first whole.
-func (b *Backend) savePart(g adapter.Grant, area *vfs.Volume, id string, n int32, body io.Reader) (objectMeta, error) {
+// savePart writes a part of size bytes (-1 if unknown) from body: into the
+// upload's staging file if it is of the upload's part size (staging.go);
+// otherwise to a name of its own, then over the part's, so a part sent
+// again replaces the first whole.
+func (b *Backend) savePart(g adapter.Grant, area *vfs.Volume, rec uploadRecord, id string, n int32, body io.Reader, size int64) (objectMeta, error) {
 	if n < 1 || n > maxParts {
 		return objectMeta{}, s3err.GetAPIError(s3err.ErrInvalidPartNumberRange)
+	}
+	if m, ok, err := b.stagePart(g, area, rec, id, n, body, size); ok {
+		return m, err
 	}
 	sctx := b.server(g)
 	tmp := partName(id, n) + "." + newID()
@@ -138,7 +148,7 @@ func (b *Backend) savePart(g adapter.Grant, area *vfs.Volume, id string, n int32
 		return objectMeta{}, toS3(err)
 	}
 	h := md5.New()
-	size, err := io.Copy(io.MultiWriter(f, h), body)
+	size, err = io.Copy(io.MultiWriter(f, h), body)
 	if err != nil {
 		f.Abort()
 		area.Remove(sctx, tmp)
@@ -170,7 +180,7 @@ func (b *Backend) UploadPart(ctx context.Context, in *s3.UploadPartInput) (out *
 	if !g.Writable {
 		return nil, denied()
 	}
-	area, _, err := b.upload(g, str(in.UploadId), str(in.Key))
+	area, rec, err := b.upload(g, str(in.UploadId), str(in.Key))
 	if err != nil {
 		return nil, err
 	}
@@ -179,8 +189,12 @@ func (b *Backend) UploadPart(ctx context.Context, in *s3.UploadPartInput) (out *
 	if err != nil {
 		return nil, err
 	}
+	size := int64(-1)
+	if in.ContentLength != nil {
+		size = *in.ContentLength
+	}
 	c := &counted{r: body}
-	m, err := b.savePart(g, area, str(in.UploadId), deref(in.PartNumber), c)
+	m, err := b.savePart(g, area, rec, str(in.UploadId), deref(in.PartNumber), c, size)
 	if n := c.n.Take(); n > 0 && err == nil && b.observe != nil {
 		b.observe.ShareBytes(g.Share, Protocol, "in", n)
 	}
@@ -207,7 +221,7 @@ func (b *Backend) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput
 	if !g.Writable {
 		return out, denied()
 	}
-	area, _, err := b.upload(g, str(in.UploadId), str(in.Key))
+	area, rec, err := b.upload(g, str(in.UploadId), str(in.Key))
 	if err != nil {
 		return out, err
 	}
@@ -235,7 +249,7 @@ func (b *Backend) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput
 		return out, toS3(err)
 	}
 	defer f.Close()
-	m, err := b.savePart(g, area, str(in.UploadId), deref(in.PartNumber), &reader{f: f, ctx: sctx, off: start, end: start + length})
+	m, err := b.savePart(g, area, rec, str(in.UploadId), deref(in.PartNumber), &reader{f: f, ctx: sctx, off: start, end: start + length}, length)
 	if err != nil {
 		return out, err
 	}
@@ -376,6 +390,83 @@ func (b *Backend) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMu
 	}
 	// Join the parts, in the order asked.
 	sctx := b.server(g)
+	// Parts still arriving end first; the staging file is closed, its
+	// blocks stored.
+	if err := b.finishStage(sctx, id, false); err != nil {
+		return out, "", toS3(err)
+	}
+	etag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sums.Sum(nil)), len(asked))
+	cond := conditions{in.IfMatch, in.IfNoneMatch}
+	var s stored
+	if inPlace(asked, byNum, rec.PartSize) {
+		s, err = b.completeInPlace(g, area, rec, id, p, etag, asked, byNum, cond)
+	} else {
+		s, err = b.completeByCopy(g, area, rec, id, p, etag, asked, byNum, cond)
+	}
+	if err != nil {
+		return out, "", err
+	}
+	area.RemoveAll(sctx, uploadDir(id))
+	return s3response.CompleteMultipartUploadResult{Bucket: ptr(g.Share), Key: ptr(key), ETag: ptr(s.etag)}, "", nil
+}
+
+// inPlace reports whether the parts asked for are the staging file as it
+// stands (ADR-0035): parts 1 to n in order, every one staged but perhaps
+// the last.
+func inPlace(asked []types.CompletedPart, byNum map[int32]part, size int64) bool {
+	if size <= 0 {
+		return false
+	}
+	for i, a := range asked {
+		if *a.PartNumber != int32(i+1) || i < len(asked)-1 && !byNum[*a.PartNumber].meta.Staged {
+			return false
+		}
+	}
+	return true
+}
+
+// completeInPlace makes the staging file the object: the last part
+// appended if it is a file of its own, the rest cut off, and the file put
+// in place. No part is copied but the last.
+func (b *Backend) completeInPlace(g adapter.Grant, area *vfs.Volume, rec uploadRecord, id, p, etag string,
+	asked []types.CompletedPart, byNum map[int32]part, cond conditions) (stored, error) {
+	sctx := b.server(g)
+	n := int32(len(asked))
+	last := byNum[n]
+	off := int64(n-1) * rec.PartSize
+	f, err := area.OpenFile(sctx, stageName(id), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return stored{}, toS3(err)
+	}
+	if !last.meta.Staged {
+		src, err := area.Open(sctx, partName(id, n))
+		if err == nil {
+			_, err = io.Copy(&atWriter{f: f, ctx: sctx, off: off}, src)
+			src.Close()
+		}
+		if err != nil {
+			f.Abort()
+			return stored{}, toS3(err)
+		}
+	}
+	if err := f.Truncate(off + last.meta.Size); err != nil {
+		f.Abort()
+		return stored{}, toS3(err)
+	}
+	if err := f.CloseContext(sctx); err != nil {
+		return stored{}, toS3(err)
+	}
+	return b.placeOr(g, stageName(id), p, etag, rec.Headers, cond, true)
+}
+
+// completeByCopy writes the parts asked for, in order, into a new file and
+// puts it in place: each file has a key of its own, and every encrypted
+// frame is bound to its place in the file (Layer 2), so parts elsewhere
+// cannot be joined without copying. Staged parts are read from the staging
+// file.
+func (b *Backend) completeByCopy(g adapter.Grant, area *vfs.Volume, rec uploadRecord, id, p, etag string,
+	asked []types.CompletedPart, byNum map[int32]part, cond conditions) (stored, error) {
+	sctx := b.server(g)
 	readers := make([]io.Reader, 0, len(asked))
 	var files []*vfs.File
 	defer func() {
@@ -383,25 +474,33 @@ func (b *Backend) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMu
 			f.Close()
 		}
 	}()
+	var staged *vfs.File
 	for _, a := range asked {
+		pt := byNum[*a.PartNumber]
+		if pt.meta.Staged {
+			if staged == nil {
+				f, err := area.Open(sctx, stageName(id))
+				if err != nil {
+					return stored{}, toS3(err)
+				}
+				staged = f
+				files = append(files, f)
+			}
+			readers = append(readers, io.NewSectionReader(staged, int64(pt.n-1)*rec.PartSize, pt.meta.Size))
+			continue
+		}
 		f, err := area.Open(sctx, partName(id, *a.PartNumber))
 		if err != nil {
-			return out, "", toS3(err)
+			return stored{}, toS3(err)
 		}
 		files = append(files, f)
 		readers = append(readers, f)
 	}
 	name, _, _, err := b.write(g, io.MultiReader(readers...))
 	if err != nil {
-		return out, "", err
+		return stored{}, err
 	}
-	etag := fmt.Sprintf(`"%s-%d"`, hex.EncodeToString(sums.Sum(nil)), len(asked))
-	s, err := b.place(g, name, p, etag, rec.Headers, conditions{in.IfMatch, in.IfNoneMatch})
-	if err != nil {
-		return out, "", err
-	}
-	area.RemoveAll(sctx, uploadDir(id))
-	return s3response.CompleteMultipartUploadResult{Bucket: ptr(g.Share), Key: ptr(key), ETag: ptr(s.etag)}, "", nil
+	return b.place(g, name, p, etag, rec.Headers, cond)
 }
 
 // AbortMultipartUpload implements backend.Backend.
@@ -418,6 +517,7 @@ func (b *Backend) AbortMultipartUpload(ctx context.Context, in *s3.AbortMultipar
 	if err != nil {
 		return err
 	}
+	b.finishStage(b.server(g), str(in.UploadId), true)
 	return toS3(area.RemoveAll(b.server(g), uploadDir(str(in.UploadId))))
 }
 

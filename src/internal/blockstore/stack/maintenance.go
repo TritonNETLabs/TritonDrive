@@ -62,6 +62,10 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 	}{
 		{"usage-refresh", pick(opts.UsageRefresh, 5*time.Minute), s.Redundancy.RefreshUsage},
 		{"snapshot", pick(opts.Snapshot, 15*time.Minute), func(ctx context.Context) error {
+			// The attachments may name blocks waiting after a sync; none
+			// may be held back before Snapshot uploads them (ADR-0035).
+			release := s.HoldCancels()
+			defer release()
 			var files map[string]string
 			if opts.Attachments != nil {
 				var cleanup func()

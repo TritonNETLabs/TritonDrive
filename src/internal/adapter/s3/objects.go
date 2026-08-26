@@ -91,13 +91,21 @@ func (b *Backend) write(g adapter.Grant, body io.Reader) (name string, size int6
 // place puts a file of the upload area at p in g's share, with its
 // metadata, once cond holds: the end of every write.
 func (b *Backend) place(g adapter.Grant, name, p string, etag string, h headers, cond conditions) (stored, error) {
+	return b.placeOr(g, name, p, etag, h, cond, false)
+}
+
+// placeOr is place, keeping the file where it is if it fails, with keep:
+// a multipart upload's staging file, which a later try may complete.
+func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h headers, cond conditions, keep bool) (stored, error) {
 	sctx, uctx := b.server(g), b.as(g)
 	area, err := g.Volume.Uploads(sctx)
 	if err != nil {
 		return stored{}, toS3(err)
 	}
 	fail := func(err error) (stored, error) {
-		area.Remove(sctx, name)
+		if !keep {
+			area.Remove(sctx, name)
+		}
 		return stored{}, err
 	}
 	if t := h.mtime(); !t.IsZero() {

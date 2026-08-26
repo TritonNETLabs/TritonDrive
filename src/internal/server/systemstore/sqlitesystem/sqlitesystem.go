@@ -707,7 +707,7 @@ func (t *txn) S3Keys(userID int64) ([]systemstore.S3Key, error) {
 		q += ` WHERE k.user_id = ?`
 		args = append(args, userID)
 	}
-	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY k.created, k.access_key`, args...)
+	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY k.created, k.name, k.access_key`, args...)
 	if err != nil {
 		return nil, err
 	}

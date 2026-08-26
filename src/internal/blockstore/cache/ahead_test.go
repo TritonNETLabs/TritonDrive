@@ -33,6 +33,14 @@ func (n *neighbourBelow) GetWithNeighbours(ctx context.Context, id blockstore.Bl
 	return data, n.of[id], nil
 }
 
+// Packed reports the blocks pack stored.
+func (n *neighbourBelow) Packed(ctx context.Context, id blockstore.BlockID) bool {
+	n.nmu.Lock()
+	defer n.nmu.Unlock()
+	_, ok := n.of[id]
+	return ok
+}
+
 // pack stores blocks below and makes each the neighbour of every other.
 func (n *neighbourBelow) pack(seeds ...uint64) (ids []blockstore.BlockID, data [][]byte) {
 	var all []blockstore.Block

@@ -41,6 +41,10 @@ type objectMeta struct {
 	CacheControl       string            `json:"cache_control,omitempty"`
 	Expires            string            `json:"expires,omitempty"`
 	Meta               map[string]string `json:"meta,omitempty"` // x-amz-meta-*, without the prefix
+
+	// Staged marks a multipart upload's part written into its staging
+	// file, at its place (ADR-0035), not a file of its own.
+	Staged bool `json:"staged,omitempty"`
 }
 
 // headers is objectMeta without the ETag: what a request sets.

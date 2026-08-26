@@ -131,6 +131,24 @@ func (s *Store) Lookup(ctx context.Context, parent int64, name string) (meta.Ino
 	return lookup(ctx, s.db, parent, name)
 }
 
+// lookupFoldSQL finds a name whatever the case of its ASCII letters, through
+// names_by_folded. Named, because asked to order by name the planner reads
+// the folder through the primary key instead; the matches come out of the
+// index in the primary key's order anyway, so the first is the first by
+// name.
+const lookupFoldSQL = `SELECT ` + iCols + `, n.parent, n.name
+	FROM names n INDEXED BY names_by_folded JOIN inodes i ON i.id = n.inode
+	WHERE n.parent = ? AND n.name = ? COLLATE NOCASE LIMIT 1`
+
+// LookupFold implements meta.Store.
+func (s *Store) LookupFold(ctx context.Context, parent int64, name string) (meta.Inode, error) {
+	n, err := scanNamed(s.db.QueryRowContext(ctx, lookupFoldSQL, parent, name))
+	if errors.Is(err, sql.ErrNoRows) {
+		return meta.Inode{}, fmt.Errorf("%w: %q", meta.ErrNotExist, name)
+	}
+	return n, err
+}
+
 func lookup(ctx context.Context, q querier, parent int64, name string) (meta.Inode, error) {
 	n, err := scanInode(q.QueryRowContext(ctx, lookupSQL, parent, name))
 	if errors.Is(err, sql.ErrNoRows) {

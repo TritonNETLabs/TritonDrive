@@ -578,6 +578,29 @@ func (s *Stack) Prefetch(ctx context.Context, ids []blockstore.BlockID) {
 	}
 }
 
+// Upload, Cancel and HoldCancels implement blockstore.Waiter through the
+// cache (ADR-0035). Without one every Put is stored when it returns, and
+// they do nothing.
+func (s *Stack) Upload(ctx context.Context, ids []blockstore.BlockID) error {
+	if s.Cache != nil {
+		return s.Cache.Upload(ctx, ids)
+	}
+	return nil
+}
+
+func (s *Stack) Cancel(ids []blockstore.BlockID) {
+	if s.Cache != nil {
+		s.Cache.Cancel(ids)
+	}
+}
+
+func (s *Stack) HoldCancels() (release func()) {
+	if s.Cache != nil {
+		return s.Cache.HoldCancels()
+	}
+	return func() {}
+}
+
 // ListBlocks pages through every block id in the pool. Layer 3 reconciles
 // with it after an import (ADR-0009).
 func (s *Stack) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {

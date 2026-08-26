@@ -149,3 +149,8 @@ func (s *statusWriter) Write(p []byte) (int, error) {
 
 // Unwrap lets http.ResponseController reach the original writer.
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (t *timedMeta) LookupFold(ctx context.Context, parent int64, name string) (meta.Inode, error) {
+	defer t.m.ObserveStore("namespace", "lookup_fold", time.Now())
+	return t.Store.LookupFold(ctx, parent, name)
+}

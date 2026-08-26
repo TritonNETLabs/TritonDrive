@@ -201,7 +201,11 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 		// volume's; owners may be changed, by the mount's rules; the
 		// mode is not checked against the ACL, which snapshots' read-only
 		// modes would fail.
-		fmt.Fprintf(&b, "\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2\n"+
+		// Names in another case (ADR-0033): glusterfs_fuse, last, asks the
+		// mount for a name not found as typed -- one extended attribute,
+		// answered from an index -- where Samba would read the whole
+		// folder, as it does for every file it creates.
+		fmt.Fprintf(&b, "\tvfs objects = catia fruit streams_xattr nfs4acl_xattr shadow_copy2 glusterfs_fuse\n"+
 			"\tnfs4acl_xattr:encoding = xdr\n\tnfs4acl_xattr:version = 41\n\tnfs4acl_xattr:xattr_name = %s\n"+
 			"\tnfs4acl_xattr:validate_mode = no\n\tnfs4acl_xattr:default acl style = everyone\n\tnfs4:chown = yes\n"+
 			"\tshadow:mountpoint = %s\n\tshadow:snapdir = %s\n\tshadow:sort = desc\n",

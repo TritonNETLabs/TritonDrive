@@ -294,7 +294,8 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   const [path, setPath] = useState(s?.path ?? "/");
   const [access, setAccess] = useState<Access[]>(s?.access ?? []);
   const [clients, setClients] = useState<NFSAccess[]>(s?.nfs_clients ?? []);
-  const [noCaching, setNoCaching] = useState(s?.smb_no_caching ?? false);
+  // New shares let SMB clients cache nothing unless asked (ADR-0036).
+  const [noCaching, setNoCaching] = useState(s ? !!s.smb_no_caching : true);
   const [network, setNetwork] = useState("");
   const act = useAction();
   const level = (u: string) => access.find((a) => a.user === u);
@@ -401,7 +402,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
               label="Edited over SMB and other protocols at once"
               checked={noCaching}
               onChange={setNoCaching}
-              help="SMB clients cache nothing from this share, so they see changes made over WebDAV, SFTP, NFS or here at once. SMB is slower for it."
+              help="SMB clients cache nothing from this share, so they see changes made over WebDAV, SFTP, NFS, S3 or here at once. SMB is slower for it: untick it for a share edited over SMB alone."
             />
           )}
           <ErrorBanner error={act.error} />
