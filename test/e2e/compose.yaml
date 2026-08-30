@@ -51,6 +51,9 @@ services:
       TD_LOG_LEVEL: info
       # /metrics for the runner: run.sh makes a token a run.
       TD_METRICS_TOKEN: ${E2E_METRICS_TOKEN:-}
+      # pprof, for profiling a scenario: E2E_DEBUG_LISTEN=:6060, then
+      # /debug/pprof/ on tritond:6060 from the client container. Off unless set.
+      TD_DEBUG_LISTEN: ${E2E_DEBUG_LISTEN:-}
       SSL_CERT_DIR: /etc/ssl/certs:/certs
     volumes:
       - data:/var/lib/tritondrive

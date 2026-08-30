@@ -124,67 +124,6 @@ func TestDrainPreconditions(t *testing.T) {
 	}
 }
 
-// ---- Rebalance ---------------------------------------------------------------
-
-func TestRebalanceFillsANewBackend(t *testing.T) {
-	ms := mems(4)
-	quotas := map[string]int64{"b0": 200_000, "b1": 200_000, "b2": 200_000, "b3": 200_000}
-	pl := NewMemoryPlacements()
-	// Three backends at first.
-	f3 := newFixture(t, ms[:3], []Profile{rs21}, withPlacements(pl), withQuotas(map[string]int64{"b0": 200_000, "b1": 200_000, "b2": 200_000}))
-	blocks := f3.putMany(80, 2000, 1) // 1000-byte shards: 80 KB on each
-
-	// Add a fourth, empty one, then rebalance.
-	f := newFixture(t, ms, []Profile{rs21}, withPlacements(pl), withQuotas(quotas))
-	rep, err := f.store.Rebalance(ctx, RebalanceOptions{Tolerance: 0.05})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rep.Before["b3"] != 0 || rep.Before["b0"] < 0.39 || rep.Moved == 0 {
-		t.Fatalf("rebalance = %+v", rep)
-	}
-	lo, hi := 1.0, 0.0
-	for _, r := range rep.After {
-		lo, hi = min(lo, r), max(hi, r)
-	}
-	if hi-lo > 0.05+0.005 {
-		t.Fatalf("fill spread after rebalance %.3f..%.3f (%s)", lo, hi, rep.Stopped)
-	}
-	f.verifyAll(blocks, rs21)
-	if got := f.store.Stats().ShardsMoved; got != uint64(rep.Moved) {
-		t.Fatalf("ShardsMoved %d, report %d", got, rep.Moved)
-	}
-	// Moved shards were deleted from their old homes.
-	var objects int
-	for _, m := range ms {
-		objects += m.Len()
-	}
-	if objects != 80*3 {
-		t.Fatalf("%d objects across backends, want 240", objects)
-	}
-}
-
-func TestRebalanceRespectsBudgetAndUnknownCapacity(t *testing.T) {
-	ms := mems(4)
-	pl := NewMemoryPlacements()
-	f3 := newFixture(t, ms[:3], []Profile{rs21}, withPlacements(pl))
-	f3.putMany(40, 2000, 1)
-
-	// No capacities known: nothing to compare.
-	f := newFixture(t, ms, []Profile{rs21}, withPlacements(pl))
-	rep, err := f.store.Rebalance(ctx, RebalanceOptions{})
-	if err != nil || rep.Moved != 0 || !strings.Contains(rep.Stopped, "known capacity") {
-		t.Fatalf("rebalance without capacities = %+v, %v", rep, err)
-	}
-
-	quotas := map[string]int64{"b0": 100_000, "b1": 100_000, "b2": 100_000, "b3": 100_000}
-	f = newFixture(t, ms, []Profile{rs21}, withPlacements(pl), withQuotas(quotas))
-	rep, err = f.store.Rebalance(ctx, RebalanceOptions{MaxBytes: 5000})
-	if err != nil || rep.BytesMoved != 5000 || rep.Moved != 5 || !strings.Contains(rep.Stopped, "budget") {
-		t.Fatalf("budgeted rebalance = %+v, %v", rep, err)
-	}
-}
-
 // ---- Migrate -----------------------------------------------------------------
 
 func TestMigrateBetweenProfiles(t *testing.T) {

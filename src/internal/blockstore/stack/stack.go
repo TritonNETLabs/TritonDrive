@@ -73,6 +73,12 @@ type Config struct {
 
 	// WrapPlacements, if set, wraps the placement store when it opens.
 	WrapPlacements func(redundancy.DurablePlacementStore) redundancy.DurablePlacementStore
+
+	// Traffic and Reserve, see redundancy.Options (ADR-0037). The
+	// backends' daily limits and automatic rebalancing are pool settings
+	// in Backends.
+	Traffic redundancy.Traffic
+	Reserve func(total int64) int64
 }
 
 // snapshotFlushWait bounds how long a snapshot waits for the cache's
@@ -332,7 +338,8 @@ func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID 
 func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl redundancy.DurablePlacementStore,
 	poolID string, profiles []redundancy.Profile, def string) (*Stack, error) {
 	quotas := map[string]int64{}
-	var draining []string
+	limits := map[string]redundancy.Limits{}
+	var draining, auto []string
 	for _, bc := range cfg.Backends {
 		if bc.Quota > 0 {
 			quotas[bc.Name] = bc.Quota
@@ -340,12 +347,22 @@ func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl re
 		if bc.Drain {
 			draining = append(draining, bc.Name)
 		}
+		if bc.DailyUpload > 0 || bc.DailyDownload > 0 {
+			limits[bc.Name] = redundancy.Limits{Upload: bc.DailyUpload, Download: bc.DailyDownload}
+		}
+		if bc.AutoRebalance {
+			auto = append(auto, bc.Name)
+		}
 	}
 	red, err := redundancy.New(ctx, redundancy.Options{
 		PoolID:           poolID,
 		Backends:         backends,
 		Quotas:           quotas,
 		Draining:         draining,
+		Limits:           limits,
+		AutoRebalance:    auto,
+		Traffic:          cfg.Traffic,
+		Reserve:          cfg.Reserve,
 		Profiles:         profiles,
 		DefaultProfile:   def,
 		Placements:       pl,
@@ -479,6 +496,8 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 			return pool.SnapshotRef{}, fmt.Errorf("layer 1: snapshot: blocks waiting to upload: %w", err)
 		}
 	}
+	// What follows is the snapshot itself: upkeep (ADR-0037).
+	ctx = backend.WithUpkeep(ctx)
 	dir, err := os.MkdirTemp(s.cfg.workDir(), ".snapshot-")
 	if err != nil {
 		return pool.SnapshotRef{}, err

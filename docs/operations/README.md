@@ -554,6 +554,38 @@ Without it a pool cannot be imported anywhere, by anyone.
   intervals (ADR-0013), then deleted -- or, if a volume snapshot saw them,
   until the last such snapshot is deleted.
 
+## Rebalancing and daily limits
+
+The *Space* card on *Storage pool* shows your data, the room for more, and
+what rebalancing would add (ADR-0037). Free space differs from account to
+account and changes on its own -- owners keep their own files in the same
+accounts -- and data already written stays where it went. When one account
+has far more free space than the others, part of it is room no new block
+can use: every block needs room in several accounts at once.
+
+- **Rebalance now** moves data between all the pool's accounts until each
+  is left with the same free space. The card says how much room it adds,
+  how much it moves, and how many days that takes within the accounts'
+  daily limits. *Stop* ends it at the next piece.
+- **Automatic rebalancing**: tick the accounts it may use, at least two.
+  Every hour it moves data between them when that would add 1 GB of room
+  or more, within a quarter of each one's daily limits.
+- **Daily limits** are set under *Cloud accounts*, *Limits*. Google Drive
+  accounts start with Google's: 750 GB of uploads and about 10 TB of
+  downloads a day. When an account reaches its upload limit, new data goes
+  to the others until midnight UTC; a block with nowhere else to go is
+  stored without that account's piece, and completed when the account
+  takes data again. An account that keeps refusing uploads -- its owner's
+  own uploads count against Google's limit too -- rests the same way, for
+  up to an hour at a time. Rebalancing stops at 90% of a limit, keeping the
+  rest for your files, and goes on the next UTC day.
+- **Traffic**: each account card shows what it moved today, and *Traffic
+  history* shows it by day -- uploads and downloads, the part TritonDrive
+  moved on its own (repairs, checks, rebalancing, snapshots), and the
+  transfer speed.
+- TritonDrive keeps the larger of 1 GB and 2% of each account free for its
+  owner's files.
+
 ## Speed and monitoring
 
 How fast each storage account is, and how fast the pool serves files, is in

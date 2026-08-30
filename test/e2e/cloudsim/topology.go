@@ -124,7 +124,11 @@ type Account struct {
 
 // Counters are an account's traffic.
 type Counters struct {
-	Requests int64            `json:"requests"`
+	Requests int64 `json:"requests"`
+	// Deletes are the requests among them that delete. TritonDrive deletes
+	// in the background -- released blocks an hour on, retired packs -- so
+	// the deletes during a measure are seldom its own.
+	Deletes  int64            `json:"deletes"`
 	BytesIn  int64            `json:"bytes_in"`
 	BytesOut int64            `json:"bytes_out"`
 	Faults   map[string]int64 `json:"faults,omitempty"`

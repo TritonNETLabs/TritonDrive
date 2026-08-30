@@ -168,7 +168,9 @@ type Server struct {
 	fs     *vfs.FS // nil until a pool exists
 	files  fileWatchers
 	keep   keeper // locks kept across restarts
-	maint  *maintenance
+
+	trafficDone chan struct{} // closed when the traffic saver stops
+	maint       *maintenance
 
 	authMu    sync.Mutex
 	authCache map[string]authEntry
@@ -239,6 +241,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	s.bg, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	s.startKeeper()
+	s.startTraffic(ctx)
 	if err := s.openPool(ctx); err != nil {
 		s.Close()
 		return nil, err
@@ -257,7 +260,7 @@ func (s *Server) Close() error {
 	}
 	s.stopPool()
 	s.cancel()
-	errs = append(errs, s.closeKeeper())
+	errs = append(errs, s.closeKeeper(), s.closeTraffic())
 	s.fsMu.Lock()
 	if s.fs != nil {
 		errs = append(errs, s.fs.Close())

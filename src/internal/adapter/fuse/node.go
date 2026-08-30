@@ -465,6 +465,7 @@ func (h *handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadRes
 	}
 	n, err := h.f.ReadAtContext(ctx, dest, off)
 	if n > 0 {
+		h.n.c.cached(h.n.id)
 		h.n.c.Observe.ShareBytes(h.n.share, h.n.c.Protocol, "out", int64(n))
 	}
 	if err != nil && n == 0 && !isEOF(err) {
@@ -484,6 +485,7 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 	}
 	h.mu.Unlock()
 	if n > 0 {
+		h.n.c.cached(h.n.id) // the kernel keeps the pages it wrote
 		h.n.c.Observe.ShareBytes(h.n.share, h.n.c.Protocol, "in", int64(n))
 	}
 	return uint32(n), errno(err)

@@ -96,3 +96,50 @@ func TestMergeFromSchemaThree(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestDailyLimitsFromSchemaSeven: accounts registered before daily limits
+// existed take their provider's (ADR-0037): Google Drive's, none for others.
+func TestDailyLimitsFromSchemaSeven(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "system.db")
+	db, err := sqlitedb.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sqlitedb.Migrate(ctx, db, migrations[:7]); err != nil {
+		t.Fatal(err)
+	}
+	err = db.Write(ctx, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`INSERT INTO accounts (name, provider, domain, settings, created) VALUES ('drive', 'gdrive', 'g/1', x'00', 1)`,
+			`INSERT INTO accounts (name, provider, domain, settings, created) VALUES ('r2', 's3', 's/1', x'00', 1)`,
+		} {
+			if _, err := tx.ExecContext(ctx, q); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	err = s.View(ctx, func(tx systemstore.Tx) error {
+		if a, err := tx.Account("drive"); err != nil || a.DailyUpload != 750<<30 || a.DailyDownload != 10<<40 || a.AutoRebalance {
+			t.Errorf("Drive account = %+v, %v", a, err)
+		}
+		if a, err := tx.Account("r2"); err != nil || a.DailyUpload != 0 || a.DailyDownload != 0 {
+			t.Errorf("S3 account = %+v, %v", a, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

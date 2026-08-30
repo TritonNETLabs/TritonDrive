@@ -35,16 +35,25 @@ TritonDrive's shares are meant to be edited over every protocol at once.
 - **Another protocol's change to a file's content waits, up to 100 ms
   (`DropWait`), for the mount to drop what the kernel cached of the
   file** before it is acknowledged, so a read through the mount right
-  after it -- Samba's, for an SMB client -- sees it. The drops run on a
-  goroutine apart from the replays of ADR-0030, which go through the
-  mount and take longer: a change waits for drops alone, never for
-  replays.
+  after it -- Samba's, for an SMB client -- sees it. Only a file the
+  kernel may hold pages of waits: one the mount read or wrote since its
+  last drop. A file written over another protocol that nobody read
+  through the mount has nothing in the kernel to serve stale, so its
+  writer is not held up for nothing: the wait comes inside the file's
+  commit, under its lock, where every other write to the file waits
+  behind it. The drops run on a goroutine apart from the
+  replays of ADR-0030, which go through the mount and take longer: a
+  change waits for drops alone, never for replays.
 
 ## Consequences
 
 - SMB is slower on new shares: clients read and write through to the
-  server.
+  server. In the speed run `20261129-093537-speed` the Linux SMB client wrote 1 GiB at 13
+  MiB/s on such a share against 39 on one that allows caching, read it
+  cold at 39 MiB/s against 203, and fio's random 4 KiB reads managed about
+  1,900 a second against 44,000.
 - A share edited over SMB alone can let clients cache, as before.
 - **Tests.** `server.TestSharesStartWithSMBCachingOff`,
-  `fuse.TestOtherProtocolsContentReadsNewAtOnce`, and the web app's share
+  `fuse.TestOtherProtocolsContentReadsNewAtOnce`,
+  `fuse.TestOnlyCachedFilesWaitForTheirDrop`, and the web app's share
   dialog tests.

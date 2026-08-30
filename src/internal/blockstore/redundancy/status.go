@@ -23,9 +23,13 @@ type Status struct {
 	Pieces, PieceBytes             int64
 
 	RepairQueueDepth int
-	LastLightScrub   *ScrubRecord
-	LastDeepScrub    *ScrubRecord
-	Counters         Stats
+	// Balance is how data is spread and what rebalancing would gain;
+	// Rebalance the current or last rebalancing run (ADR-0037).
+	Balance        Balance
+	Rebalance      RebalanceState
+	LastLightScrub *ScrubRecord
+	LastDeepScrub  *ScrubRecord
+	Counters       Stats
 }
 
 // BackendStatus is one provider account in the pool.
@@ -47,8 +51,20 @@ type BackendStatus struct {
 	// Available is the room left for new shards; -1 when no limit is known.
 	Available int64
 	// ProviderTotal and ProviderUsed are the provider's own report (0 when
-	// it does not report); Quota is the operator's limit (0 when none).
-	ProviderTotal, ProviderUsed, Quota int64
+	// it does not report); Quota is the operator's limit (0 when none);
+	// Reserve what the pool leaves free for the account's owner.
+	ProviderTotal, ProviderUsed, Quota, Reserve int64
+	// Limits are its daily transfer limits; Up and Down what it moved
+	// today (UTC), UpkeepUp and UpkeepDown the part that was upkeep.
+	Limits                         Limits
+	Up, Down, UpkeepUp, UpkeepDown int64
+	// Rest is set while it takes no new shards for its daily upload
+	// limit or refusals; DownloadResting while it is read last for its
+	// daily download limit.
+	Rest            *Rest
+	DownloadResting bool
+	// AutoRebalance: automatic rebalancing may move data to and from it.
+	AutoRebalance bool
 }
 
 // ProfileStatus is one durability profile.
@@ -94,8 +110,15 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			ProviderTotal: s.cap.usage[name].Total,
 			ProviderUsed:  s.cap.usage[name].Used,
 			Quota:         s.cap.quota[name],
+			Reserve:       s.reserveOf(s.cap.usage[name].Total),
 		}
 		s.capMu.Unlock()
+		bs.Limits, bs.AutoRebalance = s.limitsOf(name), s.autoRebalance(name)
+		bs.Up, bs.Down, bs.UpkeepUp, bs.UpkeepDown = s.today(name)
+		if r, resting := s.uploadRest(name); resting {
+			bs.Rest = &r
+		}
+		bs.DownloadResting = s.downloadResting(name)
 		if bs.Available == unlimited {
 			bs.Available = -1
 		}
@@ -113,5 +136,6 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		})
 	}
 	sort.Slice(st.Profiles, func(i, j int) bool { return st.Profiles[i].Name < st.Profiles[j].Name })
+	st.Balance, st.Rebalance = s.balance(sum), s.RebalanceState()
 	return st, nil
 }

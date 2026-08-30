@@ -55,6 +55,7 @@ const (
 // blockstore.ErrCorrupt (data is lost) or blockstore.ErrUnavailable (enough
 // shards may exist but are out of reach right now).
 func (s *Store) Repair(ctx context.Context, id blockstore.BlockID) (RepairResult, error) {
+	ctx = backend.WithUpkeep(ctx)
 	return s.repairBlock(ctx, id, ScrubDeep, nil)
 }
 
@@ -179,7 +180,7 @@ func (s *Store) rebuild(ctx context.Context, p Placement, res RepairResult) (Rep
 		placed := false
 		for _, b := range s.repairCandidates(prof, p, i, used) {
 			err := b.Put(ctx, old.ObjectID, shards[i])
-			s.health.observe(b.Name(), err)
+			s.uploaded(b.Name(), err)
 			if err != nil {
 				if errors.Is(err, backend.ErrCapacity) {
 					s.markFull(b.Name())
@@ -221,9 +222,11 @@ func (s *Store) repairCandidates(prof Profile, p Placement, idx int, used map[st
 	var out []backend.Backend
 	original := p.Shards[idx].BackendName
 	if b, ok := s.byName[original]; ok && !used[prof.domainKey(b.Domain())] && !s.Draining(original) {
-		out = append(out, b)
+		if _, resting := s.uploadRest(original); !resting {
+			out = append(out, b)
+		}
 	}
-	groups, _ := s.candidateGroups(prof, p.ID, p.ShardSize, used)
+	groups, _, _ := s.candidateGroups(prof, p.ID, p.ShardSize, used)
 	for _, g := range groups {
 		for _, b := range g.backends {
 			if b.Name() != original {
@@ -267,6 +270,7 @@ func (s *Store) dequeued(id blockstore.BlockID) {
 // -- that would spin while a provider is down -- but the next scrub finds the
 // block again.
 func (s *Store) RunRepairWorker(ctx context.Context) error {
+	ctx = backend.WithUpkeep(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -359,6 +363,7 @@ func scrubLastKey(m ScrubMode) string   { return "scrub." + string(m) + ".last" 
 // Resume. Per-block failures are recorded in the report, not returned; the
 // error is only for a failure to enumerate blocks or a done context.
 func (s *Store) Scrub(ctx context.Context, opts ScrubOptions) (ScrubReport, error) {
+	ctx = backend.WithUpkeep(ctx)
 	if opts.Mode == "" {
 		opts.Mode = ScrubLight
 	}
@@ -484,6 +489,7 @@ type SweepReport struct {
 // before its placement record does -- is never swept. Each candidate is
 // re-checked under the block's lock immediately before deletion.
 func (s *Store) Sweep(ctx context.Context, grace time.Duration) (SweepReport, error) {
+	ctx = backend.WithUpkeep(ctx)
 	var rep SweepReport
 	var errs []error
 	cutoff := s.now().Add(-grace)

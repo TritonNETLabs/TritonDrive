@@ -50,6 +50,9 @@ func wait(ctx context.Context, d time.Duration) bool {
 // here.
 func gate(f face, a *account, w http.ResponseWriter, r *http.Request, checkRevoked bool) (Conditions, bool) {
 	a.requests.Add(1)
+	if deletes(r) {
+		a.deletes.Add(1)
+	}
 	now := time.Now()
 	c, outage, revoked := a.state()
 	if revoked && checkRevoked {
@@ -236,3 +239,9 @@ func (m *metered) Flush() {
 }
 
 func (m *metered) Unwrap() http.ResponseWriter { return m.ResponseWriter }
+
+// deletes reports whether a request deletes: an HTTP DELETE, or S3's
+// DeleteObjects, a POST to ?delete.
+func deletes(r *http.Request) bool {
+	return r.Method == http.MethodDelete || r.Method == http.MethodPost && r.URL.Query().Has("delete")
+}

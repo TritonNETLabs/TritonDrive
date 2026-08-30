@@ -53,6 +53,12 @@ more than they read.
   instead of 256.
 - A head read twice costs the frame, then the block; the third read is
   local.
+- **Measured** in the speed run `20261129-093537-speed`: the first 64 KiB of 1,000 files of
+  3 MB downloaded 75 MiB cold over NFS, S3, WebDAV and the web app, 900
+  MiB the second time (the whole blocks, by design), nothing the third.
+  The Linux SMB client reads ahead and fetched 973 MiB cold. Readers of
+  10,000 small files at once downloaded 197 to 206 MiB for their 196 MiB,
+  where the AWS CLI had downloaded 1.2 GiB and rclone 442 to 582 MiB.
 - **Tests.** `redundancy.TestParallelMissesShareOneWholeRead` and
   `TestWaitingOnASharedReadHonoursItsContext`;
   `cache.TestFirstReadFetchesItsRangeOnly`,

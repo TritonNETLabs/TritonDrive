@@ -196,6 +196,7 @@ type CloudAccount struct {
 	Objects  int   `json:"objects"`
 	Counters struct {
 		Requests int64            `json:"requests"`
+		Deletes  int64            `json:"deletes"` // among the requests
 		BytesIn  int64            `json:"bytes_in"`
 		BytesOut int64            `json:"bytes_out"`
 		Faults   map[string]int64 `json:"faults"`

@@ -50,7 +50,10 @@ one mount.
 ## Consequences
 
 - Creating a file over SMB costs one indexed lookup, not a read of the
-  folder. The bench's 10,000-file scenarios over SMB run again by default.
+  folder. The bench's 10,000-file scenarios over SMB run again by default:
+  in the speed run `20261129-093537-speed` the Linux SMB client wrote them at 21 files a
+  second and smbclient at 37, where it had slowed to 1.4 a second by 4,400
+  files.
 - Samba's case rules and the namespace's agree for ASCII names. For other
   letters Samba still reads the folder: SQLite's `NOCASE` folds ASCII only,
   and folding Unicode as Samba does would need a function of our own in

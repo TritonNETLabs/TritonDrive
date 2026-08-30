@@ -63,6 +63,27 @@ type Options struct {
 	// (ADR-0023). Default 30s; negative reads pieces alone, always.
 	NeighbourWindow time.Duration
 
+	// Limits are backends' daily transfer limits, by name (ADR-0037).
+	Limits map[string]Limits
+
+	// Traffic tells how much each backend moved today. Nil counts nothing:
+	// no backend reaches a daily limit.
+	Traffic Traffic
+
+	// AutoRebalance names the backends automatic rebalancing may move
+	// data to and from.
+	AutoRebalance []string
+
+	// Reserve is how much of an account the pool leaves free for its
+	// owner, given the account's size as the provider reports it. Nil
+	// leaves nothing; the daemon uses DefaultReserve.
+	Reserve func(total int64) int64
+
+	// RebalanceMinGain is the least room for data automatic rebalancing
+	// must add to start, or 1% of the room the pool has if that is more.
+	// Default 1 GiB.
+	RebalanceMinGain int64
+
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
 }
@@ -84,8 +105,16 @@ type Store struct {
 	neighbourWindow time.Duration
 	recent          recentPacks
 
-	capMu sync.Mutex
-	cap   capacityState
+	capMu   sync.Mutex
+	cap     capacityState
+	reserve func(total int64) int64
+
+	traffic Traffic
+	restMu  sync.Mutex
+	rest    restState
+
+	minGain int64
+	rebal   rebalancer
 
 	repairMu      sync.Mutex
 	repairPending map[blockstore.BlockID]bool
@@ -122,10 +151,17 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		now:             opts.Now,
 		neighbourWindow: opts.NeighbourWindow,
 		cap:             newCapacityState(),
+		reserve:         opts.Reserve,
+		traffic:         opts.Traffic,
+		rest:            newRestState(),
+		minGain:         opts.RebalanceMinGain,
 		repairPending:   map[blockstore.BlockID]bool{},
 	}
 	if s.now == nil {
 		s.now = time.Now
+	}
+	if s.minGain <= 0 {
+		s.minGain = 1 << 30
 	}
 	if s.neighbourWindow == 0 {
 		s.neighbourWindow = 30 * time.Second
@@ -156,6 +192,16 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 			return nil, fmt.Errorf("redundancy: draining unknown backend %q", name)
 		}
 		s.cap.draining[name] = true
+	}
+	for name, l := range opts.Limits {
+		if err := s.SetLimits(name, l); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range opts.AutoRebalance {
+		if err := s.SetAutoRebalance(name, true); err != nil {
+			return nil, err
+		}
 	}
 
 	if len(opts.Profiles) == 0 {
@@ -315,21 +361,28 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 		Generation:   gen,
 		CreatedAt:    s.now().UTC(),
 	}
-	locs, errs, noSpace := s.writeShards(ctx, prof, p, shards)
+	locs, errs, noSpace, resting := s.writeShards(ctx, prof, p, shards)
 	p.Shards = locs
 	stored := len(locs) - p.MissingShards()
 	if err := ctx.Err(); err != nil {
 		s.discard(ctx, p)
 		return Placement{}, err
 	}
-	if stored < prof.WriteQuorum() {
+	// A shard whose only failure domains rest for their daily limits is
+	// left for repair once they take shards again (ADR-0037); the block
+	// must still be readable from what is stored.
+	quorum := prof.WriteQuorum()
+	if resting > 0 {
+		quorum = max(prof.RequiredShards(), quorum-resting)
+	}
+	if stored < quorum {
 		s.discard(ctx, p)
 		kind := blockstore.ErrUnavailable
 		if noSpace {
 			kind = blockstore.ErrNoSpace
 		}
 		return Placement{}, fmt.Errorf("%w: stored %d of %d shards, profile %q needs %d: %w",
-			kind, stored, len(shards), prof.Name, prof.WriteQuorum(), errors.Join(errs...))
+			kind, stored, len(shards), prof.Name, quorum, errors.Join(errs...))
 	}
 	if err := save(ctx, p); err != nil {
 		s.discard(ctx, p)
@@ -340,17 +393,22 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 
 // writeShards stores shards[i] as shard i of the block p describes, each in a
 // distinct failure domain. It returns one location per shard, Missing where
-// every attempt failed, the errors that caused it, and whether lack of space
-// kept a shard from being placed.
-func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shards [][]byte) ([]ShardLocation, []error, bool) {
+// every attempt failed, the errors that caused it, whether lack of space
+// kept a shard from being placed, and how many shards were not tried because
+// the failure domains left rest (ADR-0037).
+func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shards [][]byte) ([]ShardLocation, []error, bool, int) {
 	n := len(shards)
-	groups, noSpace := s.candidateGroups(prof, p.ID, p.ShardSize, nil)
+	groups, noSpace, restingDomains := s.candidateGroups(prof, p.ID, p.ShardSize, nil)
 	var assigned, spares []domainGroup
+	resting := 0
 	if len(groups) >= n {
 		assigned, spares = groups[:n], groups[n:]
 	} else {
 		assigned = groups
-		noSpace = true
+		resting = min(n-len(groups), restingDomains)
+		if n-len(groups) > resting {
+			noSpace = true
+		}
 	}
 	var spareMu sync.Mutex
 	nextSpare := func() (domainGroup, bool) {
@@ -380,7 +438,7 @@ func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shar
 			for {
 				for _, b := range g.backends {
 					err := b.Put(ctx, locs[i].ObjectID, shards[i])
-					s.health.observe(b.Name(), err)
+					s.uploaded(b.Name(), err)
 					if err == nil {
 						locs[i].BackendName = b.Name()
 						locs[i].Missing = false
@@ -404,7 +462,7 @@ func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shar
 		}(i, assigned[i])
 	}
 	wg.Wait()
-	return locs, errs, noSpace
+	return locs, errs, noSpace, resting
 }
 
 // discard removes shards written for a placement that is not going to be

@@ -39,8 +39,12 @@ type Measure struct {
 // Usage is what the clouds did during a measure: requests and bytes to
 // every cloud account, as cloudsim counted them, and faults it injected.
 // Bytes down show a read came from the clouds, not TritonDrive's cache.
+// Requests leave out deletes, counted apart: TritonDrive deletes released
+// blocks in the background, an hour on, so the deletes during a measure
+// are seldom its own.
 type Usage struct {
 	Requests  int64 `json:"cloud_requests"`
+	Deletes   int64 `json:"cloud_deletes"`
 	BytesUp   int64 `json:"cloud_bytes_up"`
 	BytesDown int64 `json:"cloud_bytes_down"`
 	Faults    int64 `json:"cloud_faults,omitempty"`
@@ -62,13 +66,14 @@ func (m *Measure) percentiles(ops Ops) {
 }
 
 // counters are cloudsim's counters at a moment, summed over the accounts.
-type counters struct{ requests, up, down, faults int64 }
+type counters struct{ requests, deletes, up, down, faults int64 }
 
 func (b *Bench) counters(ctx context.Context) counters {
 	var c counters
 	if clouds, err := b.CloudAccounts(ctx); err == nil {
 		for _, a := range clouds {
-			c.requests += a.Counters.Requests
+			c.requests += a.Counters.Requests - a.Counters.Deletes
+			c.deletes += a.Counters.Deletes
 			c.up += a.Counters.BytesIn
 			c.down += a.Counters.BytesOut
 			for _, n := range a.Counters.Faults {
@@ -81,7 +86,7 @@ func (b *Bench) counters(ctx context.Context) counters {
 
 // since is the usage between two moments.
 func (c counters) since(before counters) *Usage {
-	return &Usage{Requests: c.requests - before.requests, BytesUp: c.up - before.up,
+	return &Usage{Requests: c.requests - before.requests, Deletes: c.deletes - before.deletes, BytesUp: c.up - before.up,
 		BytesDown: c.down - before.down, Faults: c.faults - before.faults}
 }
 

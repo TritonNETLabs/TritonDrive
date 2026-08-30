@@ -552,6 +552,38 @@ code,
 .sparkline-up {
   stroke: var(--ok);
 }
+/* An account's traffic per UTC day (ADR-0037). */
+.traffic-chart {
+  width: 100%;
+  display: block;
+}
+.bar-up {
+  fill: var(--ok);
+  background: var(--ok);
+}
+.bar-upkeep-up {
+  fill: color-mix(in srgb, var(--ok) 45%, transparent);
+  background: color-mix(in srgb, var(--ok) 45%, transparent);
+}
+.bar-down {
+  fill: var(--accent);
+  background: var(--accent);
+}
+.bar-upkeep-down {
+  fill: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.limit-line {
+  stroke: var(--warn);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+  vector-effect: non-scaling-stroke;
+}
+.legend i.limit-swatch {
+  height: 2px;
+  background: var(--warn);
+  vertical-align: 3px;
+}
 .sparkline-base {
   stroke: var(--border);
   stroke-width: 1;
@@ -746,6 +778,11 @@ table.compact td:first-child {
 }
 .meter .other {
   background: var(--meter-other);
+}
+/* What the pool leaves free for an account's owner (ADR-0037). */
+.meter .reserve,
+.legend i.reserve-swatch {
+  background: repeating-linear-gradient(135deg, var(--warn) 0 2px, transparent 2px 5px);
 }
 .meter .high {
   background: var(--warn);

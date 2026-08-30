@@ -143,6 +143,9 @@ export interface Provider {
   description: string;
   oauth: boolean;
   fields: Field[] | null;
+  /** Daily transfer limits a new account starts with (ADR-0037). */
+  daily_upload?: number;
+  daily_download?: number;
 }
 
 export interface Account {
@@ -162,6 +165,51 @@ export interface Account {
   stored: number;
   shards: number;
   healthy: boolean;
+  /** The provider's daily transfer limits; 0 is none (ADR-0037). */
+  daily_upload: number;
+  daily_download: number;
+  /** Automatic rebalancing may move data to and from the account. */
+  auto_rebalance: boolean;
+  /** What the account moved so far today (UTC). */
+  today: Day;
+  /** Pool members: space left free for the account's owner. */
+  reserve: number;
+  /** Pool members: the pool data rebalancing aims to leave here, and automatic rebalancing's. */
+  target: number;
+  auto_target: number;
+  /** Set while the account takes no new data: its daily upload limit, or refusals. */
+  rest?: AccountRest;
+  /** Read last: it reached its daily download limit. */
+  download_rest?: boolean;
+}
+
+export interface AccountRest {
+  until: string;
+  reason: "daily-limit" | "refusing";
+}
+
+/** Day is an account's traffic on one UTC day (ADR-0037). */
+export interface Day {
+  /** YYYY-MM-DD, UTC. */
+  day: string;
+  bytes_up: number;
+  bytes_down: number;
+  /** The part of the bytes TritonDrive moved on its own: repair, scrub, rebalancing, snapshots. */
+  upkeep_up: number;
+  upkeep_down: number;
+  upload_bps: number;
+  download_bps: number;
+  requests: number;
+  errors: number;
+  throttled: number;
+}
+
+/** AccountChange changes an account's pool settings; fields left out stay. */
+export interface AccountChange {
+  quota?: number;
+  daily_upload?: number;
+  daily_download?: number;
+  auto_rebalance?: boolean;
 }
 
 export interface Probe {
@@ -196,6 +244,36 @@ export interface PoolStatus {
   last_snapshot?: string;
   jobs?: Job[];
   packs?: PackStatus;
+  space?: Space;
+}
+
+/** Space is the pool's room for data, and what rebalancing would gain (ADR-0037). */
+export interface Space {
+  /** The redundancy profile the figures are for: the one holding the most data. */
+  profile: string;
+  /** Room for more data now, after rebalancing every account, and after automatic rebalancing; -1 is no known limit. */
+  room: number;
+  after: number;
+  auto_after: number;
+  /** Data each would move, and the UTC days that takes within the daily limits (0: none applies). */
+  to_move: number;
+  auto_to_move: number;
+  days: number;
+  auto_days: number;
+  rebalance?: RebalanceRun;
+}
+
+export interface RebalanceRun {
+  running: boolean;
+  auto: boolean;
+  started: string;
+  finished?: string;
+  to_move: number;
+  moved: number;
+  /** A run waiting for the next UTC day goes on then. */
+  paused_until?: string;
+  stopped?: "balanced" | "daily-limits" | "stuck" | "canceled" | "max-bytes";
+  error?: string;
 }
 
 /** PackStatus is how small blocks are packed together (ADR-0022). */
@@ -445,7 +523,8 @@ export const api = {
   refreshAccount: (name: string) => request<Account>("POST", `/api/accounts/${enc(name)}/refresh`),
   speedTest: (name: string) => request<SpeedTest>("POST", `/api/accounts/${enc(name)}/speedtest`),
   performance: () => request<Performance>("GET", "/api/performance"),
-  setAccountQuota: (name: string, quota: number) => request<void>("PATCH", `/api/accounts/${enc(name)}`, { quota }),
+  updateAccount: (name: string, change: AccountChange) => request<void>("PATCH", `/api/accounts/${enc(name)}`, change),
+  traffic: (name: string, days: number) => request<Day[]>("GET", `/api/accounts/${enc(name)}/traffic?days=${days}`),
   deleteAccount: (name: string) => request<void>("DELETE", `/api/accounts/${enc(name)}`),
   startGoogle: (name: string, quota: number) => request<{ url: string }>("POST", "/api/accounts/google", { name, quota }),
   google: () => request<GoogleSettings>("GET", "/api/settings/google"),
@@ -460,6 +539,8 @@ export const api = {
   scanPools: (accounts: string[]) => request<FoundPool[]>("POST", "/api/pool/scan", { accounts }),
   importPool: (pool_id: string, accounts: string[]) => request<ImportReport>("POST", "/api/pool/import", { pool_id, accounts }),
   scrub: (deep: boolean) => request<void>("POST", "/api/pool/scrub", { deep }),
+  rebalance: () => request<void>("POST", "/api/pool/rebalance"),
+  stopRebalance: () => request<void>("DELETE", "/api/pool/rebalance"),
   snapshot: () => request<void>("POST", "/api/pool/snapshot"),
   profiles: () => request<Profile[]>("GET", "/api/profiles"),
 

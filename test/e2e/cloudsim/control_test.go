@@ -74,6 +74,7 @@ func TestControl(t *testing.T) {
 		`cloudsim_up{account="drive-2",kind="drive"} 1`,
 		`cloudsim_up{account="disk-1",kind="disk"} 1`,
 		`cloudsim_requests_total{account="drive-2",kind="drive"} 2`,
+		`cloudsim_delete_requests_total{account="drive-2",kind="drive"} 0`,
 		`cloudsim_latency_seconds{account="drive-1",kind="drive"} 0.005`,
 		`cloudsim_objects{account="disk-1",kind="disk"} 0`,
 		"# TYPE cloudsim_faults_total counter",

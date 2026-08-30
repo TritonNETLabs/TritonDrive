@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Packs of small blocks (ADR-0022). A pack is an ordinary block to
@@ -190,6 +191,7 @@ type CompactReport struct {
 // already reading them finish, and PurgeRetired deletes them after the
 // grace.
 func (s *Store) Compact(ctx context.Context, opts CompactOptions) (CompactReport, error) {
+	ctx = backend.WithUpkeep(ctx)
 	if opts.Below <= 0 {
 		opts.Below = 0.5
 	}
@@ -307,6 +309,7 @@ func (s *Store) writeMoves(ctx context.Context, prof Profile, batch []move, rep 
 // several times over (ADR-0013), so the newest snapshot never names a
 // deleted pack.
 func (s *Store) PurgeRetired(ctx context.Context, grace time.Duration) (int, error) {
+	ctx = backend.WithUpkeep(ctx)
 	n := 0
 	cutoff := s.now().Add(-grace)
 	for {

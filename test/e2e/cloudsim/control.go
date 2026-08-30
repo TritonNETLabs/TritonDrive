@@ -261,6 +261,7 @@ func (s *Sim) metrics(w http.ResponseWriter, r *http.Request) {
 	}
 	served := func(a Account) bool { return a.Kind != KindDisk }
 	family("cloudsim_requests_total", "counter", "Requests the account received.", func(a Account) (float64, bool) { return float64(a.Counters.Requests), served(a) })
+	family("cloudsim_delete_requests_total", "counter", "Requests the account received that delete.", func(a Account) (float64, bool) { return float64(a.Counters.Deletes), served(a) })
 	family("cloudsim_received_bytes_total", "counter", "Bytes uploaded to the account.", func(a Account) (float64, bool) { return float64(a.Counters.BytesIn), served(a) })
 	family("cloudsim_sent_bytes_total", "counter", "Bytes downloaded from the account.", func(a Account) (float64, bool) { return float64(a.Counters.BytesOut), served(a) })
 	family("cloudsim_stored_bytes", "gauge", "Bytes the account stores.", func(a Account) (float64, bool) { return float64(a.Stored), true })

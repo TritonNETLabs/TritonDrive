@@ -39,7 +39,9 @@ Each run writes a report to `test/e2e/reports/<time>-<suite>/`:
   faults it injected. Speed scenarios list each measure -- a write, a cold
   read -- with MiB/s, files a second, each file's p50, p95 and p99 where
   the runner times them one by one, and the clouds' requests and bytes
-  during it
+  during it. Deletes are counted apart from the other requests: TritonDrive
+  deletes released blocks in the background, an hour after, so the deletes
+  during a measure are seldom its own
 - `results.json`: the same, for tools
 - `baseline.json`: each measure's figures, the form `baselines/` keeps
 - `tritond-metrics.txt`: TritonDrive's `/metrics` at the end of the run
@@ -147,7 +149,7 @@ $dc google                                     # the OAuth client TritonDrive us
 ```
 
 The control API behind it is on port 9101 (`cloudsim/control.go` lists its
-routes), with Prometheus metrics at `/metrics`: requests, bytes, objects
+routes), with Prometheus metrics at `/metrics`: requests, deletes among them, bytes, objects
 and bytes stored, faults by kind, and whether each account is up.
 
 ## What runs
@@ -193,6 +195,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeS3AWSCLI` | The AWS CLI |
 | `TestSmokeS3Rclone` | rclone's S3 backend |
 | `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3 and Drive account answered TritonDrive |
+| `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
 
 **Speed** (`speed_test.go`, topology `speed.yaml`: four S3 and three Drive
 accounts at 5 ms, no disks, so the clouds' conditions show in every read).

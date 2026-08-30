@@ -191,8 +191,14 @@ func (r *inodes) get(id int64) []*gofs.Inode {
 	return slices.Clone(r.m[id])
 }
 
-// OnForget forgets the node once the kernel has.
-func (n *node) OnForget() { n.c.inodes.remove(n.id, n.EmbeddedInode()) }
+// OnForget forgets the node once the kernel has, and its pages with the
+// last of the entry's nodes.
+func (n *node) OnForget() {
+	n.c.inodes.remove(n.id, n.EmbeddedInode())
+	if len(n.c.inodes.get(n.id)) == 0 {
+		n.c.pages.Delete(n.id)
+	}
+}
 
 // changeQueue bounds the changes waiting to reach the kernel, and the
 // batches of them waiting to be replayed. When either is full the rest are
@@ -209,11 +215,14 @@ type queued struct {
 // watch drops from the kernel's caches what other protocols' changes
 // touch, one change after another on a goroutine of its own -- telling the
 // kernel waits for requests on the same files to finish -- and hands them
-// on to another, which replays them. A change to a file's content waits,
-// up to DropWait, until its drop is done, so a read through the mount
-// right after it is acknowledged -- by Samba, for an SMB client -- sees
-// it; it does not wait for replays, which go through the mount and take
-// longer. It returns a function that stops it.
+// on to another, which replays them. A change to the content of a file the
+// kernel may hold pages of -- the mount read or wrote it since its last
+// drop -- waits, up to DropWait, until its drop is done, so a read through
+// the mount right after it is acknowledged -- by Samba, for an SMB client
+// -- sees it. Other changes do not wait: the kernel has nothing of them to
+// serve stale, and a writer over another protocol is not held up. Nor does
+// any change wait for replays, which go through the mount and take longer.
+// It returns a function that stops it.
 func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	q := make(chan queued, changeQueue)
 	r := make(chan []vfs.Change, changeQueue)
@@ -222,7 +231,7 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 			return // the kernel saw it happen
 		}
 		it := queued{ch: ch}
-		if ch.Content && c.DropWait > 0 {
+		if ch.Content && c.DropWait > 0 && c.mayHold(ch.Inode) {
 			it.done = make(chan struct{})
 		}
 		select {
@@ -258,6 +267,11 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 			}
 			chs := make([]vfs.Change, len(batch))
 			for i, it := range batch {
+				if it.ch.Content {
+					// Before the drop: a read after this marks the pages
+					// again, and one before it loses them to the drop.
+					c.pages.Delete(it.ch.Inode)
+				}
 				c.drop(it.ch)
 				if it.done != nil {
 					close(it.done)

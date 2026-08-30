@@ -40,16 +40,24 @@ func score(id blockstore.BlockID, name string, weight float64) float64 {
 // candidateGroups returns the failure-domain groups that may take a new
 // shard of size bytes for block id, best first: healthy groups before the
 // rest, then by score weighted by free space. Within a group, healthy
-// backends come first. Backends that are draining or lack room are left
-// out; noSpace reports whether that emptied any group. Groups whose key is in
-// exclude are skipped.
-func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, exclude map[string]bool) (groups []domainGroup, noSpace bool) {
+// backends come first. Backends that are draining, lack room or rest for
+// their daily limits (ADR-0037) are left out; noSpace reports whether lack
+// of room emptied any group, and resting how many groups were emptied by
+// rests alone. Groups whose key is in exclude are skipped.
+func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, exclude map[string]bool) (groups []domainGroup, noSpace bool, resting int) {
 	type cand struct {
 		b       backend.Backend
 		avail   int64
 		healthy bool
 	}
+	rests := map[string]bool{}
+	for _, b := range s.backends {
+		if _, r := s.uploadRest(b.Name()); r {
+			rests[b.Name()] = true
+		}
+	}
 	byKey := map[string][]cand{}
+	rested := map[string]bool{}
 	var order []string
 	s.capMu.Lock()
 	for _, b := range s.backends {
@@ -60,6 +68,10 @@ func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, ex
 		if _, seen := byKey[key]; !seen {
 			byKey[key] = nil
 			order = append(order, key)
+		}
+		if rests[b.Name()] {
+			rested[key] = true
+			continue
 		}
 		avail := s.availableLocked(b.Name())
 		if avail < size {
@@ -97,7 +109,11 @@ func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, ex
 	for _, key := range order {
 		cs := byKey[key]
 		if len(cs) == 0 {
-			noSpace = true
+			if rested[key] {
+				resting++
+			} else {
+				noSpace = true
+			}
 			continue
 		}
 		var w float64
@@ -127,7 +143,7 @@ func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, ex
 	for _, r := range rs {
 		groups = append(groups, r.g)
 	}
-	return groups, noSpace
+	return groups, noSpace, resting
 }
 
 // countDomains reports how many distinct failure domains the backends form at

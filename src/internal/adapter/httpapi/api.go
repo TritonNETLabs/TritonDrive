@@ -87,6 +87,7 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/accounts/{name}/speedtest", a.speedTest)
 	auth("GET /api/performance", a.performance)
 	auth("PATCH /api/accounts/{name}", a.patchAccount)
+	auth("GET /api/accounts/{name}/traffic", a.traffic)
 	auth("DELETE /api/accounts/{name}", a.deleteAccount)
 	auth("GET /api/oauth/google/callback", a.googleCallback)
 	auth("GET /api/settings/google", a.google)
@@ -100,6 +101,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/pool/scan", a.scanPools)
 	auth("POST /api/pool/import", a.importPool)
 	auth("POST /api/pool/scrub", a.scrub)
+	auth("POST /api/pool/rebalance", a.rebalance)
+	auth("DELETE /api/pool/rebalance", a.stopRebalance)
 	auth("POST /api/pool/snapshot", a.snapshot)
 	auth("GET /api/profiles", a.profiles)
 
@@ -596,13 +599,27 @@ func (a *API) performance(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, v, err)
 }
 
+// patchAccount changes an account's pool settings: the fields given.
 func (a *API) patchAccount(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Quota int64 `json:"quota"`
-	}
+	var body server.AccountChange
 	if decode(w, r, &body) {
-		a.respond(w, r, 0, nil, a.S.SetAccountQuota(r.Context(), r.PathValue("name"), body.Quota))
+		a.respond(w, r, 0, nil, a.S.UpdateAccount(r.Context(), r.PathValue("name"), body))
 	}
+}
+
+// traffic is an account's traffic by UTC day: ?days=N, 30 by default.
+func (a *API) traffic(w http.ResponseWriter, r *http.Request) {
+	days := 30
+	if q := r.URL.Query().Get("days"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil {
+			a.fail(w, r, fmt.Errorf("%w: days must be a number", server.ErrInvalid))
+			return
+		}
+		days = n
+	}
+	v, err := a.S.Traffic(r.Context(), r.PathValue("name"), days)
+	a.respond(w, r, http.StatusOK, v, err)
 }
 
 func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request) {
@@ -711,6 +728,14 @@ func (a *API) importPool(w http.ResponseWriter, r *http.Request) {
 		v, err := a.S.ImportPool(r.Context(), body.PoolID, body.Accounts)
 		a.respond(w, r, http.StatusOK, v, err)
 	}
+}
+
+func (a *API) rebalance(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.Rebalance(r.Context()))
+}
+
+func (a *API) stopRebalance(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.StopRebalance(r.Context()))
 }
 
 func (a *API) scrub(w http.ResponseWriter, r *http.Request) {

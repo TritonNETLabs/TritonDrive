@@ -36,7 +36,10 @@ const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString(
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "folder", domain: `folder/${name}`, quota: 0, in_pool: true, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: GB, shards: 3, healthy: true, ...extra,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: GB, shards: 3, healthy: true,
+    daily_upload: 0, daily_download: 0, auto_rebalance: false, reserve: 0, target: GB, auto_target: GB,
+    today: { day: "2026-11-30", bytes_up: 0, bytes_down: 0, upkeep_up: 0, upkeep_down: 0, upload_bps: 0, download_bps: 0, requests: 0, errors: 0, throttled: 0 },
+    ...extra,
   };
 }
 

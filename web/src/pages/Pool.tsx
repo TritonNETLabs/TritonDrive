@@ -43,6 +43,7 @@ import {
 } from "../components";
 import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime } from "../format";
 import { PoolSpeed, SpeedCell, usePerformance } from "../speed";
+import { SpaceCard } from "./Space";
 
 /** PackLine says how small blocks are packed together (ADR-0022). */
 export function PackLine({ packs }: { packs: PackStatus }) {
@@ -82,7 +83,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
     profiles.reload();
   };
   // While background work runs, keep the page fresh.
-  const running = pool.data?.jobs?.some((j) => j.running);
+  const running = pool.data?.jobs?.some((j) => j.running) || pool.data?.space?.rebalance?.running;
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => {
@@ -154,6 +155,8 @@ export function Pool({ onChange }: { onChange: () => void }) {
       {p.packs?.on && <PackLine packs={p.packs} />}
 
       <div className="stack">
+        <SpaceCard pool={p} onChanged={reload} />
+
         {p.jobs && p.jobs.length > 0 && (
           <Card title="Background work">
             <ul className="steps">
@@ -310,6 +313,7 @@ export function HealthBanner({ pool }: { pool: PoolStatus }) {
 function jobLabel(name: string) {
   const [kind, arg] = name.split(":", 2);
   if (kind === "drain") return `Draining ${arg}`;
+  if (kind === "rebalance") return "Rebalancing";
   if (kind === "scrub") return arg === "deep" ? "Deep check" : "Check";
   return name;
 }

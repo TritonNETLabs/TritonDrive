@@ -160,8 +160,9 @@ Bottom up, and resist adding adapters early:
    (ADR-0029); locks that last, NFS locks and changes told ✅ (ADR-0030);
    NFSv4.2 and 4.1 ✅ (ADR-0031); S3 ✅ (ADR-0032); SMB names in another case
    ✅ (ADR-0033); reading only what is read ✅ (ADR-0034); storing each block
-   once ✅ (ADR-0035); SMB caching off for new shares ✅ (ADR-0036). Next:
-   cloud KMS.
+   once ✅ (ADR-0035); SMB caching off for new shares ✅ (ADR-0036);
+   rebalancing, daily limits and daily traffic ✅ (ADR-0037). Next: cloud
+   KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

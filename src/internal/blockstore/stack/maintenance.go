@@ -26,6 +26,11 @@ type MaintenanceOptions struct {
 	Compact   time.Duration // default 1h
 	PackGrace time.Duration // default 1h
 
+	// Automatic rebalancing, and repairing what was written while a
+	// backend rested for its daily limits (ADR-0037).
+	Rebalance  time.Duration // default 1h
+	WakeRested time.Duration // default 1m
+
 	// Scrub carries the rate limits and parallelism for scheduled scrubs;
 	// its Mode is set per task, and scrubs always resume where an earlier
 	// interrupted one stopped.
@@ -81,6 +86,8 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 			return err
 		}},
 		{"drain", pick(opts.Drain, time.Minute), s.drainAll},
+		{"rebalance", pick(opts.Rebalance, time.Hour), s.Redundancy.AutoRebalance},
+		{"wake-rested", pick(opts.WakeRested, time.Minute), s.Redundancy.WakeRested},
 		{"light-scrub", pick(opts.LightScrub, 24*time.Hour), func(ctx context.Context) error {
 			o := opts.Scrub
 			o.Mode, o.Resume = redundancy.ScrubLight, true

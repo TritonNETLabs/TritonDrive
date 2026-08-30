@@ -175,15 +175,15 @@ func (r *Results) write(dir string) error {
 			continue
 		}
 		fmt.Fprintf(&b, "\n## %s%s\n\n", strings.ToUpper(g[:1]), g[1:])
-		b.WriteString("| Scenario | Client | Result | Measure | Data | Time | MiB/s | Files/s | p50 | p95 | p99 | Cloud requests | Up | Down |\n")
-		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("| Scenario | Client | Result | Measure | Data | Time | MiB/s | Files/s | p50 | p95 | p99 | Cloud requests | Deletes | Up | Down |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, x := range byGroup[g] {
 			client := x.Protocol + " " + x.Client
 			if x.Profile != "" {
 				client += " (" + x.Profile + ")"
 			}
 			if len(x.Measures) == 0 {
-				fmt.Fprintf(&b, "| %s | %s | %s | - | | | | | | | | | | |\n", x.Scenario, client, status(x))
+				fmt.Fprintf(&b, "| %s | %s | %s | - | | | | | | | | | | | |\n", x.Scenario, client, status(x))
 			}
 			for i, m := range x.Measures {
 				name, cl, st := x.Scenario, client, status(x)
@@ -201,15 +201,16 @@ func (r *Results) write(dir string) error {
 		}
 	}
 	if len(r.Clouds) > 0 {
-		b.WriteString("\n## Cloud accounts\n\n| Account | Kind | Conditions | Requests | Up | Down | Stored | Objects | Faults |\n" +
-			"| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+		b.WriteString("\n## Cloud accounts\n\n| Account | Kind | Conditions | Requests | Deletes | Up | Down | Stored | Objects | Faults |\n" +
+			"| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, c := range r.Clouds {
-			requests, up, down := fmt.Sprint(c.Counters.Requests), mib(c.Counters.BytesIn), mib(c.Counters.BytesOut)
+			requests, deletes := fmt.Sprint(c.Counters.Requests-c.Counters.Deletes), fmt.Sprint(c.Counters.Deletes)
+			up, down := mib(c.Counters.BytesIn), mib(c.Counters.BytesOut)
 			if c.Kind == "disk" {
-				requests, up, down = "-", "-", "-" // a folder: TritonDrive reaches it without cloudsim
+				requests, deletes, up, down = "-", "-", "-", "-" // a folder: TritonDrive reaches it without cloudsim
 			}
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %d | %s |\n", c.Name, c.Kind, conditions(c.Conditions),
-				requests, up, down, mib(c.Stored), c.Objects, faults(c.Counters.Faults))
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %d | %s |\n", c.Name, c.Kind, conditions(c.Conditions),
+				requests, deletes, up, down, mib(c.Stored), c.Objects, faults(c.Counters.Faults))
 		}
 	}
 	return os.WriteFile(filepath.Join(dir, "summary.md"), []byte(b.String()), 0o644)
@@ -334,9 +335,9 @@ func ms(s float64) string {
 
 func usage(u *Usage) string {
 	if u == nil {
-		return " | | "
+		return " | | | "
 	}
-	return fmt.Sprintf("%d | %s | %s", u.Requests, size(u.BytesUp), size(u.BytesDown))
+	return fmt.Sprintf("%d | %d | %s | %s", u.Requests, u.Deletes, size(u.BytesUp), size(u.BytesDown))
 }
 
 func secs(s float64) string {

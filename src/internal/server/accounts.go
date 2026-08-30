@@ -19,6 +19,8 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 
 	// Providers offered by default register themselves.
@@ -35,6 +37,10 @@ type Provider struct {
 	// OAuth providers sign in through the browser instead of fields.
 	OAuth  bool    `json:"oauth"`
 	Fields []Field `json:"fields"`
+	// DailyUpload and DailyDownload are the daily transfer limits a new
+	// account starts with (ADR-0037); 0 is none.
+	DailyUpload   int64 `json:"daily_upload,omitempty"`
+	DailyDownload int64 `json:"daily_download,omitempty"`
 	// Domain names an account's failure domain from its settings.
 	Domain func(settings map[string]string) (string, error) `json:"-"`
 }
@@ -53,6 +59,9 @@ func builtinProviders() map[string]Provider {
 	return map[string]Provider{
 		gdrive.Provider: {
 			ID: gdrive.Provider, Label: "Google Drive", OAuth: true,
+			// Google lets an account upload 750 GiB a day; downloads stop
+			// at about 10 TiB, a limit it does not publish.
+			DailyUpload: 750 << 30, DailyDownload: 10 << 40,
 			Description: "Sign in with Google. TritonDrive keeps its encrypted data in the account's hidden application folder and cannot see your own files.",
 		},
 		"s3": {
@@ -138,6 +147,32 @@ type Account struct {
 	Stored  int64 `json:"stored"`
 	Shards  int64 `json:"shards"`
 	Healthy bool  `json:"healthy"`
+
+	// DailyUpload and DailyDownload are the provider's daily transfer
+	// limits (0 = none), and AutoRebalance lets automatic rebalancing move
+	// data to and from the account (ADR-0037).
+	DailyUpload   int64 `json:"daily_upload"`
+	DailyDownload int64 `json:"daily_download"`
+	AutoRebalance bool  `json:"auto_rebalance"`
+	// Today is what the account moved so far today (UTC).
+	Today observability.Day `json:"today"`
+	// For pool members: Reserve is what the pool leaves free for the
+	// account's owner; Target the pool data rebalancing aims to leave here
+	// and AutoTarget automatic rebalancing's; Rest is set while the account
+	// takes no new data (its daily upload limit, or refusals), and
+	// DownloadRest while it is read last (its daily download limit).
+	Reserve      int64        `json:"reserve"`
+	Target       int64        `json:"target"`
+	AutoTarget   int64        `json:"auto_target"`
+	Rest         *AccountRest `json:"rest,omitempty"`
+	DownloadRest bool         `json:"download_rest,omitempty"`
+}
+
+// AccountRest says why an account takes no new data for now, and until
+// when: "daily-limit" or "refusing".
+type AccountRest struct {
+	Until  time.Time `json:"until"`
+	Reason string    `json:"reason"`
 }
 
 // AccountRequest registers an account.
@@ -262,7 +297,8 @@ func (s *Server) register(ctx context.Context, name, provider, domain string, se
 	now := time.Unix(0, s.now().UnixNano()).UTC()
 	err = s.update(ctx, func(tx systemstore.Tx) error {
 		return tx.CreateAccount(systemstore.Account{Name: name, Provider: provider, Domain: domain, Settings: sealed, Quota: quota,
-			Created: now, Total: pr.Total, Used: pr.Used, Checked: now})
+			Created: now, Total: pr.Total, Used: pr.Used, Checked: now,
+			DailyUpload: s.providers[provider].DailyUpload, DailyDownload: s.providers[provider].DailyDownload})
 	})
 	if errors.Is(err, systemstore.ErrExists) {
 		return Account{}, s.unusedAccount(ctx, name, domain)
@@ -299,6 +335,7 @@ func toAccountRow(r systemstore.Account) accountRow {
 	a := accountRow{settings: r.Settings, Account: Account{
 		Name: r.Name, Provider: r.Provider, Domain: r.Domain, Quota: r.Quota, InPool: r.InPool, Draining: r.Draining,
 		Created: r.Created, Total: r.Total, Used: r.Used, Error: r.Error,
+		DailyUpload: r.DailyUpload, DailyDownload: r.DailyDownload, AutoRebalance: r.AutoRebalance,
 	}}
 	if !r.Checked.IsZero() {
 		t := r.Checked
@@ -359,16 +396,27 @@ func (s *Server) Accounts(ctx context.Context) ([]Account, error) {
 	if err != nil {
 		return nil, err
 	}
-	live := s.backendStatus(ctx)
+	live, bal := s.backendStatus(ctx)
+	targets := map[string]redundancy.BalanceBackend{}
+	for _, b := range bal.Backends {
+		targets[b.Name] = b
+	}
+	today := observability.DayOf(s.now())
 	out := make([]Account, len(rows))
 	for i, r := range rows {
 		a := r.Account
 		a.Details = s.details(ctx, r)
+		a.Today = s.metrics.Daily.Today(a.Name).Day(today)
 		if b, ok := live[a.Name]; ok {
 			a.Stored, a.Shards, a.Healthy = b.Bytes, b.Shards, b.Healthy
 			if b.ProviderTotal > 0 || b.ProviderUsed > 0 {
 				a.Total, a.Used, a.Free = b.ProviderTotal, b.ProviderUsed, free(b.ProviderTotal, b.ProviderUsed)
 			}
+			a.Reserve, a.DownloadRest = b.Reserve, b.DownloadResting
+			if b.Rest != nil {
+				a.Rest = &AccountRest{Until: b.Rest.Until, Reason: b.Rest.Reason}
+			}
+			a.Target, a.AutoTarget = targets[a.Name].Target, targets[a.Name].AutoTarget
 		}
 		out[i] = a
 	}
@@ -424,8 +472,28 @@ func (s *Server) RefreshAccount(ctx context.Context, name string) (Account, erro
 
 // SetAccountQuota changes the most the pool may store in an account.
 func (s *Server) SetAccountQuota(ctx context.Context, name string, quota int64) error {
-	if quota < 0 {
-		return invalid("negative quota")
+	return s.UpdateAccount(ctx, name, AccountChange{Quota: &quota})
+}
+
+// AccountChange changes an account's pool settings; nil fields stay.
+type AccountChange struct {
+	// Quota is the most the pool may store in the account; 0 = no limit.
+	Quota *int64 `json:"quota,omitempty"`
+	// DailyUpload and DailyDownload are the provider's daily transfer
+	// limits; 0 = none (ADR-0037).
+	DailyUpload   *int64 `json:"daily_upload,omitempty"`
+	DailyDownload *int64 `json:"daily_download,omitempty"`
+	// AutoRebalance lets automatic rebalancing move data to and from it.
+	AutoRebalance *bool `json:"auto_rebalance,omitempty"`
+}
+
+// UpdateAccount changes an account's pool settings. A new quota reopens
+// the pool; daily limits and automatic rebalancing apply at once.
+func (s *Server) UpdateAccount(ctx context.Context, name string, c AccountChange) error {
+	for _, v := range []*int64{c.Quota, c.DailyUpload, c.DailyDownload} {
+		if v != nil && *v < 0 {
+			return invalid("negative limit")
+		}
 	}
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
@@ -433,11 +501,42 @@ func (s *Server) SetAccountQuota(ctx context.Context, name string, quota int64) 
 	if err != nil {
 		return err
 	}
-	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.SetAccountQuota(name, quota) }); err != nil {
+	up, down := r.DailyUpload, r.DailyDownload
+	if c.DailyUpload != nil {
+		up = *c.DailyUpload
+	}
+	if c.DailyDownload != nil {
+		down = *c.DailyDownload
+	}
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if c.Quota != nil {
+			if err := tx.SetAccountQuota(name, *c.Quota); err != nil {
+				return err
+			}
+		}
+		if c.DailyUpload != nil || c.DailyDownload != nil {
+			if err := tx.SetAccountDailyLimits(name, up, down); err != nil {
+				return err
+			}
+		}
+		if c.AutoRebalance != nil {
+			return tx.SetAccountAutoRebalance(name, *c.AutoRebalance)
+		}
+		return nil
+	})
+	if err != nil || !r.InPool {
 		return err
 	}
-	if r.InPool {
-		return s.reload(ctx)
+	if c.Quota != nil && *c.Quota != r.Quota {
+		return s.reload(ctx) // the new stack takes every setting from the records
+	}
+	if st := s.store.current(); st != nil {
+		if err := st.Redundancy.SetLimits(name, redundancy.Limits{Upload: up, Download: down}); err != nil {
+			return err
+		}
+		if c.AutoRebalance != nil {
+			return st.Redundancy.SetAutoRebalance(name, *c.AutoRebalance)
+		}
 	}
 	return nil
 }

@@ -90,6 +90,7 @@ type env struct {
 	users *users
 	obs   *adaptertest.Recorder
 	dir   string
+	m     *Mount
 }
 
 func newEnv(t *testing.T, tweak ...func(*Config)) *env {
@@ -119,6 +120,7 @@ func newEnv(t *testing.T, tweak ...func(*Config)) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.m = m
 	// Cleanups run last first: unmount before the mount point goes.
 	t.Cleanup(func() {
 		if err := m.Close(); err != nil {

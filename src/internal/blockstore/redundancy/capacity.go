@@ -45,12 +45,20 @@ func (s *Store) availableLocked(name string) int64 {
 	}
 	avail := unlimited
 	if u, ok := c.usage[name]; ok && u.Total > 0 {
-		avail = min(avail, u.Total-u.Used-(c.used[name]-c.usedAtRefresh[name]))
+		avail = min(avail, u.Total-u.Used-(c.used[name]-c.usedAtRefresh[name])-s.reserveOf(u.Total))
 	}
 	if q := c.quota[name]; q > 0 {
 		avail = min(avail, q-c.used[name])
 	}
 	return max(avail, 0)
+}
+
+// reserveOf is what an account of total bytes keeps free for its owner.
+func (s *Store) reserveOf(total int64) int64 {
+	if s.reserve == nil || total <= 0 {
+		return 0
+	}
+	return max(s.reserve(total), 0)
 }
 
 func (s *Store) available(name string) int64 {
@@ -150,18 +158,28 @@ func (s *Store) FreeSpace(profile string) (int64, error) {
 }
 
 func (s *Store) freeSpace(p Profile) int64 {
-	caps := map[string]int64{}
+	avail := map[string]int64{}
 	s.capMu.Lock()
 	for _, b := range s.backends {
+		avail[b.Name()] = s.availableLocked(b.Name())
+	}
+	s.capMu.Unlock()
+	return s.roomFor(p, avail)
+}
+
+// roomFor is FreeSpace for profile p were each backend's room for new
+// shards avail[name], unlimited for none known.
+func (s *Store) roomFor(p Profile, avail map[string]int64) int64 {
+	caps := map[string]int64{}
+	for _, b := range s.backends {
 		key := p.domainKey(b.Domain())
-		a := s.availableLocked(b.Name())
+		a := avail[b.Name()]
 		if caps[key] == unlimited || a == unlimited {
 			caps[key] = unlimited
 		} else {
 			caps[key] += a
 		}
 	}
-	s.capMu.Unlock()
 
 	n, k := int64(p.TotalShards()), int64(p.RequiredShards())
 	var finite []int64

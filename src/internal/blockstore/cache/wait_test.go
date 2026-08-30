@@ -169,7 +169,8 @@ func TestHeldCancelsWaitForTheSnapshot(t *testing.T) {
 
 func TestHeldBlocksAreBounded(t *testing.T) {
 	below := newFakeBelow()
-	c := open(t, t.TempDir(), below, func(o *Options) { o.WaitFor = 20 * time.Millisecond; o.MaxHeldBytes = 2 * blk })
+	// Waiting an hour: no block goes up on its timer before Cancel holds it.
+	c := open(t, t.TempDir(), below, func(o *Options) { o.WaitFor = time.Hour; o.MaxHeldBytes = 2 * blk })
 	var ids []blockstore.BlockID
 	for i := range 5 {
 		id, data := block(uint64(40 + i))
@@ -177,7 +178,10 @@ func TestHeldBlocksAreBounded(t *testing.T) {
 		ids = append(ids, id)
 	}
 	c.Cancel(ids)
-	waitFor(t, "the oldest held blocks to go up", func() bool { return below.has(ids[0]) && below.has(ids[1]) && below.has(ids[2]) })
+	// The count follows the uploads: wait for both.
+	waitFor(t, "the oldest held blocks to go up", func() bool {
+		return below.has(ids[0]) && below.has(ids[1]) && below.has(ids[2]) && c.Stats().HeldUploaded == 3
+	})
 	if below.has(ids[3]) || below.has(ids[4]) {
 		t.Fatal("more held blocks went up than the cap needs")
 	}

@@ -26,6 +26,8 @@ type Metrics struct {
 	// application; Pool the pool's as Layer 2 sees it.
 	Accounts *Tracker
 	Pool     *Tracker
+	// Daily counts each account's traffic per UTC day (ADR-0037).
+	Daily *Daily
 
 	backendRequests *prometheus.CounterVec
 	backendSeconds  *prometheus.HistogramVec
@@ -59,6 +61,7 @@ func New(now func() time.Time) *Metrics {
 		reg:      prometheus.NewRegistry(),
 		Accounts: NewTracker(now),
 		Pool:     NewTracker(now),
+		Daily:    NewDaily(now),
 		tests:    map[string]SpeedTest{},
 		backendRequests: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: Namespace, Name: "account_requests_total",
 			Help: "Requests to cloud accounts, by account, provider, operation and outcome (ok, not_found, throttled, error, canceled). Retries count once each."},
@@ -133,6 +136,7 @@ func (m *Metrics) ForgetAccount(account string) {
 	delete(m.tests, account)
 	m.mu.Unlock()
 	m.Accounts.Forget(account)
+	m.Daily.Forget(account)
 }
 
 // Outcome classifies a request's error.

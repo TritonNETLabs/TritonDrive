@@ -84,6 +84,26 @@ type Account struct {
 	Total, Used            int64
 	Checked                time.Time // zero if never checked
 	Error                  string
+	// DailyUpload and DailyDownload are the provider's daily transfer
+	// limits (0 = none); AutoRebalance lets automatic rebalancing move
+	// data to and from the account (ADR-0037).
+	DailyUpload, DailyDownload int64
+	AutoRebalance              bool
+}
+
+// Traffic is one account's traffic on one UTC day (ADR-0037).
+type Traffic struct {
+	BytesUp, BytesDown          int64
+	UpkeepUp, UpkeepDown        int64 // the part TritonDrive moved on its own
+	DataUp, DataUpNs            int64 // data requests and their time, for speed
+	DataDown, DataDownNs        int64
+	Requests, Errors, Throttled int64
+}
+
+// TrafficDay is an account's Traffic on Day, a UTC date (YYYY-MM-DD).
+type TrafficDay struct {
+	Day string
+	Traffic
 }
 
 // AccountFilter selects accounts; the zero value selects all.
@@ -260,7 +280,19 @@ type Tx interface {
 	RecordAccountError(name string, checked time.Time, msg string) error
 	SetAccountQuota(name string, quota int64) error
 	SetAccountPool(name string, inPool, draining bool) error
+	SetAccountDailyLimits(name string, upload, download int64) error
+	SetAccountAutoRebalance(name string, on bool) error
+	// DeleteAccount removes an account with its traffic.
 	DeleteAccount(name string) error
+
+	// Accounts' daily traffic (ADR-0037).
+	// AddTraffic adds t to what is kept for account on day.
+	AddTraffic(account, day string, t Traffic) error
+	// TrafficOf returns account's traffic on the days from first to last
+	// (inclusive, YYYY-MM-DD), oldest first; days without any are left out.
+	TrafficOf(account, first, last string) ([]TrafficDay, error)
+	// TrafficOn returns every account's traffic on day, by account.
+	TrafficOn(day string) (map[string]Traffic, error)
 
 	// The pool record (there is at most one).
 	Pool() (Pool, bool, error)

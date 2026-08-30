@@ -231,6 +231,20 @@ type config struct {
 	inodes  inodes   // the kernel's inodes, by volume entry
 	shares  sync.Map // the shares the kernel was asked for, by name
 	replays replays  // other protocols' changes, told through the mount
+
+	// pages holds the volume entries whose content the kernel may have
+	// cached: the mount read or wrote some of it since its last drop. Only
+	// another protocol's change to one of them waits for the drop.
+	pages sync.Map // int64 -> struct{}
+}
+
+// cached records that the kernel may hold pages of entry id.
+func (c *config) cached(id int64) { c.pages.Store(id, struct{}{}) }
+
+// mayHold reports whether the kernel may hold pages of entry id.
+func (c *config) mayHold(id int64) bool {
+	_, ok := c.pages.Load(id)
+	return ok
 }
 
 // caller returns the user making the request; "" if there is none.

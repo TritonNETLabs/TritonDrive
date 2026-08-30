@@ -333,7 +333,7 @@ Each phase ends with something that runs.
      2.5 s each, uploading 6 to 8.5 GiB in 30 s.
    - **Creating a file over SMB lists its folder** (Samba's search for a
      name differing only in case): at 4,400 files, 1.4 files a second.
-     The SMB small-file scenarios are skipped by default until that is
+     The SMB small-file scenarios were skipped by default until that was
      settled.
    - **Concurrent cold reads of small files fetch packs repeatedly.** The
      AWS CLI downloaded 1.2 GiB to read 196 MiB of small files; readers
@@ -344,6 +344,21 @@ Each phase ends with something that runs.
      random 4 KiB reads reach 2,400 to 3,900 IOPS over NFS and 48,000
      over SMB; nothing is in the clouds sooner than about 5 s after the
      last write, the time small blocks wait for their pack.
+
+   **Fixed** (2026-11-29): ADR-0033 to 0036. The run after the fixes,
+   `20261129-093537-speed`, is the baseline now: 63 scenarios, the SMB
+   small-file ones and SMB on a share with caching off among them, in
+   2 h 20 min.
+   - 1 GiB written uploads 1.5 GiB from sequential and S3 clients, the AWS
+     CLI and rclone downloading nothing and writing at 52 MiB/s instead of
+     31 to 36; 1.7 to 2.3 GiB from NFS 4.1 and 4.2, 2.0 GiB from the SMB
+     kernel client. fio's random writes upload 3.2 to 4.2 GiB in 30 s.
+   - SMB creates 10,000 files at 21 a second (smbclient 37).
+   - Concurrent cold reads of 196 MiB of small files download 197 to 206
+     MiB; a thumbnail's first 64 KiB costs its frame, 75 MiB for 1,000
+     files of 3 MB, unless the client reads ahead (the SMB kernel client
+     fetched 973 MiB).
+   - Still open: listing 10,000 files over SMB takes 27 s.
 4. **Losses and recovery** (medium to large). Every loss, outage, crash and
    disaster-recovery scenario, with integrity checks.
 5. **Reports and running** (small to medium).
@@ -383,4 +398,11 @@ are most of it.
 - **The numbers are relative.** Docker Desktop's kernel, and containers on
   one machine, make the figures right for comparing runs, not as absolute
   speeds of a production deployment.
+- **Runs vary.** Writes of many small files wait mostly on fsync, and the
+  disk under WSL 2 varies from hour to hour: the same code wrote 10,000
+  files over WebDAV at 61 files a second and at 92, a quarter of an hour
+  apart. A difference in time of less than half is noise until a second
+  run, or the same scenario on the previous commit (a git worktree), shows
+  it again. Cloud requests and bytes do not vary so: they are the figures
+  to trust.
 - **Clients it doesn't run:** Windows' and macOS's own clients.

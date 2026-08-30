@@ -159,6 +159,30 @@ var migrations = []string{
 		last_used  INTEGER NOT NULL DEFAULT 0
 	) WITHOUT ROWID;
 	CREATE UNIQUE INDEX s3_keys_by_user ON s3_keys (user_id, name);`,
+
+	// 8: accounts' daily limits, automatic rebalancing and daily traffic
+	// (ADR-0037). Google Drive accounts take Google's limits.
+	`ALTER TABLE accounts ADD COLUMN daily_upload INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE accounts ADD COLUMN daily_download INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE accounts ADD COLUMN auto_rebalance INTEGER NOT NULL DEFAULT 0;
+	UPDATE accounts SET daily_upload = 805306368000, daily_download = 10995116277760 WHERE provider = 'gdrive'; -- 750 GiB, 10 TiB
+	CREATE TABLE account_traffic (
+		account      TEXT    NOT NULL,
+		day          TEXT    NOT NULL,
+		bytes_up     INTEGER NOT NULL DEFAULT 0,
+		bytes_down   INTEGER NOT NULL DEFAULT 0,
+		upkeep_up    INTEGER NOT NULL DEFAULT 0,
+		upkeep_down  INTEGER NOT NULL DEFAULT 0,
+		data_up      INTEGER NOT NULL DEFAULT 0,
+		data_up_ns   INTEGER NOT NULL DEFAULT 0,
+		data_down    INTEGER NOT NULL DEFAULT 0,
+		data_down_ns INTEGER NOT NULL DEFAULT 0,
+		requests     INTEGER NOT NULL DEFAULT 0,
+		errors       INTEGER NOT NULL DEFAULT 0,
+		throttled    INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (account, day)
+	) WITHOUT ROWID;
+	CREATE INDEX account_traffic_by_day ON account_traffic (day);`,
 }
 
 // Store is the SQLite system store.
@@ -803,12 +827,14 @@ func (t *txn) DeleteSessions(f systemstore.SessionFilter) error {
 
 // ---- Accounts ---------------------------------------------------------------------
 
-const accountCols = `name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error`
+const accountCols = `name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error,
+	daily_upload, daily_download, auto_rebalance`
 
 func scanAccount(sc scanner) (systemstore.Account, error) {
 	var a systemstore.Account
 	var created, checked int64
-	err := sc.Scan(&a.Name, &a.Provider, &a.Domain, &a.Settings, &a.Quota, &a.InPool, &a.Draining, &created, &a.Total, &a.Used, &checked, &a.Error)
+	err := sc.Scan(&a.Name, &a.Provider, &a.Domain, &a.Settings, &a.Quota, &a.InPool, &a.Draining, &created, &a.Total, &a.Used, &checked, &a.Error,
+		&a.DailyUpload, &a.DailyDownload, &a.AutoRebalance)
 	a.Created, a.Checked = fromNS(created), fromNS(checked)
 	return a, err
 }
@@ -856,9 +882,10 @@ func (t *txn) AccountNamedOrAt(name, domain string) (systemstore.Account, error)
 }
 
 func (t *txn) CreateAccount(a systemstore.Account) error {
-	_, err := t.exec(`INSERT INTO accounts (name, provider, domain, settings, quota, in_pool, draining, created, total, used, checked, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		a.Name, a.Provider, a.Domain, a.Settings, a.Quota, a.InPool, a.Draining, ns(a.Created), a.Total, a.Used, ns(a.Checked), a.Error)
+	_, err := t.exec(`INSERT INTO accounts (`+accountCols+`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.Name, a.Provider, a.Domain, a.Settings, a.Quota, a.InPool, a.Draining, ns(a.Created), a.Total, a.Used, ns(a.Checked), a.Error,
+		a.DailyUpload, a.DailyDownload, a.AutoRebalance)
 	if isUnique(err) {
 		return fmt.Errorf("%w: account %s", systemstore.ErrExists, a.Name)
 	}
@@ -885,9 +912,84 @@ func (t *txn) SetAccountPool(name string, inPool, draining bool) error {
 	return mustAffect(res, err, "account %s", name)
 }
 
+func (t *txn) SetAccountDailyLimits(name string, upload, download int64) error {
+	res, err := t.exec(`UPDATE accounts SET daily_upload = ?, daily_download = ? WHERE name = ?`, upload, download, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
+func (t *txn) SetAccountAutoRebalance(name string, on bool) error {
+	res, err := t.exec(`UPDATE accounts SET auto_rebalance = ? WHERE name = ?`, on, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
 func (t *txn) DeleteAccount(name string) error {
 	res, err := t.exec(`DELETE FROM accounts WHERE name = ?`, name)
-	return mustAffect(res, err, "account %s", name)
+	if err := mustAffect(res, err, "account %s", name); err != nil {
+		return err
+	}
+	_, err = t.exec(`DELETE FROM account_traffic WHERE account = ?`, name)
+	return err
+}
+
+// ---- Traffic ----------------------------------------------------------------------
+
+const trafficCols = `bytes_up, bytes_down, upkeep_up, upkeep_down, data_up, data_up_ns, data_down, data_down_ns, requests, errors, throttled`
+
+func trafficArgs(tr systemstore.Traffic) []any {
+	return []any{tr.BytesUp, tr.BytesDown, tr.UpkeepUp, tr.UpkeepDown, tr.DataUp, tr.DataUpNs, tr.DataDown, tr.DataDownNs,
+		tr.Requests, tr.Errors, tr.Throttled}
+}
+
+func trafficDest(tr *systemstore.Traffic) []any {
+	return []any{&tr.BytesUp, &tr.BytesDown, &tr.UpkeepUp, &tr.UpkeepDown, &tr.DataUp, &tr.DataUpNs, &tr.DataDown, &tr.DataDownNs,
+		&tr.Requests, &tr.Errors, &tr.Throttled}
+}
+
+func (t *txn) AddTraffic(account, day string, tr systemstore.Traffic) error {
+	var set []string
+	for _, c := range strings.Split(trafficCols, ", ") {
+		set = append(set, c+" = "+c+" + excluded."+c)
+	}
+	_, err := t.exec(`INSERT INTO account_traffic (account, day, `+trafficCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (account, day) DO UPDATE SET `+strings.Join(set, ", "),
+		append([]any{account, day}, trafficArgs(tr)...)...)
+	return err
+}
+
+func (t *txn) TrafficOf(account, first, last string) ([]systemstore.TrafficDay, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT day, `+trafficCols+` FROM account_traffic
+		WHERE account = ? AND day >= ? AND day <= ? ORDER BY day`, account, first, last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.TrafficDay
+	for rows.Next() {
+		var d systemstore.TrafficDay
+		if err := rows.Scan(append([]any{&d.Day}, trafficDest(&d.Traffic)...)...); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) TrafficOn(day string) (map[string]systemstore.Traffic, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT account, `+trafficCols+` FROM account_traffic WHERE day = ?`, day)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]systemstore.Traffic{}
+	for rows.Next() {
+		var account string
+		var tr systemstore.Traffic
+		if err := rows.Scan(append([]any{&account}, trafficDest(&tr)...)...); err != nil {
+			return nil, err
+		}
+		out[account] = tr
+	}
+	return out, rows.Err()
 }
 
 // ---- Pool -------------------------------------------------------------------------

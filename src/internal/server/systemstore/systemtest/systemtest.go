@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Users", func(t *testing.T) { users(t, store(t)) })
 	t.Run("Sessions", func(t *testing.T) { sessions(t, store(t)) })
 	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
+	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
@@ -352,20 +354,43 @@ func accounts(t *testing.T, s systemstore.Store) {
 		if err := tx.SetAccountQuota("c", 77); err != nil {
 			return err
 		}
+		if err := tx.SetAccountDailyLimits("c", 750, 10_000); err != nil {
+			return err
+		}
+		if err := tx.SetAccountAutoRebalance("c", true); err != nil {
+			return err
+		}
 		return tx.SetAccountPool("c", true, true)
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		if a, _ := tx.Account("a"); a.Error != "unreachable" || !a.Checked.Equal(t1) || a.Total != 100 {
 			t.Errorf("after an error: %+v", a)
 		}
-		if b, _ := tx.Account("b"); b.Error != "" || b.Total != 500 || b.Used != 50 {
+		if b, _ := tx.Account("b"); b.Error != "" || b.Total != 500 || b.Used != 50 || b.DailyUpload != 0 || b.AutoRebalance {
 			t.Errorf("after usage: %+v", b)
 		}
-		if c, _ := tx.Account("c"); c.Quota != 77 || !c.InPool || !c.Draining {
-			t.Errorf("after quota and membership: %+v", c)
+		if c, _ := tx.Account("c"); c.Quota != 77 || !c.InPool || !c.Draining || c.DailyUpload != 750 || c.DailyDownload != 10_000 || !c.AutoRebalance {
+			t.Errorf("after quota, limits and membership: %+v", c)
 		}
 		return nil
 	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.SetAccountAutoRebalance("c", false); err != nil {
+			return err
+		}
+		return tx.CreateAccount(systemstore.Account{Name: "d", Provider: "gdrive", Domain: "d/d", Settings: []byte("x"),
+			Created: t0, DailyUpload: 5, DailyDownload: 6, AutoRebalance: true})
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if c, _ := tx.Account("c"); c.AutoRebalance || c.DailyUpload != 750 {
+			t.Errorf("auto-rebalance off: %+v", c)
+		}
+		if d, _ := tx.Account("d"); d.DailyUpload != 5 || d.DailyDownload != 6 || !d.AutoRebalance {
+			t.Errorf("created with limits: %+v", d)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteAccount("d") })
 	update(t, s, func(tx systemstore.Tx) error { return tx.RecordAccountUsage("a", t1, 1, 1) })
 	view(t, s, func(tx systemstore.Tx) error {
 		if a, _ := tx.Account("a"); a.Error != "" {
@@ -375,16 +400,76 @@ func accounts(t *testing.T, s systemstore.Store) {
 	})
 	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteAccount("c") })
 	for name, fn := range map[string]func(systemstore.Tx) error{
-		"DeleteAccount":      func(tx systemstore.Tx) error { return tx.DeleteAccount("c") },
-		"SetAccountQuota":    func(tx systemstore.Tx) error { return tx.SetAccountQuota("c", 1) },
-		"SetAccountPool":     func(tx systemstore.Tx) error { return tx.SetAccountPool("c", true, false) },
-		"RecordAccountUsage": func(tx systemstore.Tx) error { return tx.RecordAccountUsage("c", t1, 1, 1) },
-		"RecordAccountError": func(tx systemstore.Tx) error { return tx.RecordAccountError("c", t1, "x") },
+		"DeleteAccount":           func(tx systemstore.Tx) error { return tx.DeleteAccount("c") },
+		"SetAccountQuota":         func(tx systemstore.Tx) error { return tx.SetAccountQuota("c", 1) },
+		"SetAccountPool":          func(tx systemstore.Tx) error { return tx.SetAccountPool("c", true, false) },
+		"SetAccountDailyLimits":   func(tx systemstore.Tx) error { return tx.SetAccountDailyLimits("c", 1, 1) },
+		"SetAccountAutoRebalance": func(tx systemstore.Tx) error { return tx.SetAccountAutoRebalance("c", true) },
+		"RecordAccountUsage":      func(tx systemstore.Tx) error { return tx.RecordAccountUsage("c", t1, 1, 1) },
+		"RecordAccountError":      func(tx systemstore.Tx) error { return tx.RecordAccountError("c", t1, "x") },
 	} {
 		if err := s.Update(ctx, fn); !errors.Is(err, systemstore.ErrNotFound) {
 			t.Errorf("%s on a missing account: %v", name, err)
 		}
 	}
+}
+
+// traffic: daily counts add up per account and day, and go with their
+// account.
+func traffic(t *testing.T, s systemstore.Store) {
+	update(t, s, func(tx systemstore.Tx) error {
+		for _, name := range []string{"a", "b"} {
+			if err := tx.CreateAccount(systemstore.Account{Name: name, Provider: "folder", Domain: "d/" + name, Settings: []byte("x"), Created: t0}); err != nil {
+				return err
+			}
+		}
+		one := systemstore.Traffic{BytesUp: 1, BytesDown: 2, UpkeepUp: 3, UpkeepDown: 4, DataUp: 5, DataUpNs: 6,
+			DataDown: 7, DataDownNs: 8, Requests: 9, Errors: 10, Throttled: 11}
+		for _, r := range []struct {
+			account, day string
+		}{{"a", "2026-11-29"}, {"a", "2026-11-30"}, {"a", "2026-11-30"}, {"b", "2026-11-30"}, {"a", "2026-12-01"}} {
+			if err := tx.AddTraffic(r.account, r.day, one); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		days, err := tx.TrafficOf("a", "2026-11-30", "2026-12-01")
+		if err != nil {
+			return err
+		}
+		want := []systemstore.TrafficDay{
+			{Day: "2026-11-30", Traffic: systemstore.Traffic{BytesUp: 2, BytesDown: 4, UpkeepUp: 6, UpkeepDown: 8, DataUp: 10, DataUpNs: 12,
+				DataDown: 14, DataDownNs: 16, Requests: 18, Errors: 20, Throttled: 22}},
+			{Day: "2026-12-01", Traffic: systemstore.Traffic{BytesUp: 1, BytesDown: 2, UpkeepUp: 3, UpkeepDown: 4, DataUp: 5, DataUpNs: 6,
+				DataDown: 7, DataDownNs: 8, Requests: 9, Errors: 10, Throttled: 11}},
+		}
+		if !reflect.DeepEqual(days, want) {
+			t.Errorf("TrafficOf = %+v, want %+v", days, want)
+		}
+		on, err := tx.TrafficOn("2026-11-30")
+		if err != nil {
+			return err
+		}
+		if len(on) != 2 || on["a"].BytesUp != 2 || on["b"].BytesUp != 1 {
+			t.Errorf("TrafficOn = %+v", on)
+		}
+		if none, err := tx.TrafficOf("b", "2026-12-01", "2026-12-31"); err != nil || len(none) != 0 {
+			t.Errorf("no traffic: %+v, %v", none, err)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteAccount("a") })
+	view(t, s, func(tx systemstore.Tx) error {
+		if days, err := tx.TrafficOf("a", "2000-01-01", "2100-01-01"); err != nil || len(days) != 0 {
+			t.Errorf("a deleted account's traffic stayed: %+v, %v", days, err)
+		}
+		if on, _ := tx.TrafficOn("2026-11-30"); len(on) != 1 {
+			t.Errorf("deleting an account took another's traffic: %+v", on)
+		}
+		return nil
+	})
 }
 
 func poolAndSettings(t *testing.T, s systemstore.Store) {

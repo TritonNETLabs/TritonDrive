@@ -27,6 +27,13 @@ type Config struct {
 	// account is being emptied before removal.
 	Quota int64
 	Drain bool
+
+	// DailyUpload and DailyDownload are the most bytes the provider lets
+	// the account move each way in a UTC day (0 = no limit), and
+	// AutoRebalance whether automatic rebalancing may move data to and from
+	// it: pool settings too (ADR-0037).
+	DailyUpload, DailyDownload int64
+	AutoRebalance              bool
 }
 
 // Factory builds a Backend from its configuration. It validates the

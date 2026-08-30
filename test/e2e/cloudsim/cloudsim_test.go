@@ -297,4 +297,28 @@ func TestS3(t *testing.T) {
 	if r2.Counters.Requests < 2 {
 		t.Errorf("s3-2's counters = %+v", r2.Counters)
 	}
+
+	// Deletes are counted apart, among the requests: one object, then
+	// two at once.
+	b.ctl("DELETE", "/accounts/s3-1/conditions", "", 200)
+	before := b.report("s3-1").Counters
+	if err := one.RemoveObject(ctx, s31.Bucket, "blocks/ab/cd", minio.RemoveObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	put(one, s31.Bucket, "blocks/ef/01", first)
+	put(one, s31.Bucket, "blocks/ef/02", second)
+	objs := make(chan minio.ObjectInfo, 2)
+	objs <- minio.ObjectInfo{Key: "blocks/ef/01"}
+	objs <- minio.ObjectInfo{Key: "blocks/ef/02"}
+	close(objs)
+	for e := range one.RemoveObjects(ctx, s31.Bucket, objs, minio.RemoveObjectsOptions{}) {
+		t.Fatalf("removing %s: %v", e.ObjectName, e.Err)
+	}
+	after := b.report("s3-1").Counters
+	if d, r := after.Deletes-before.Deletes, after.Requests-before.Requests; d != 2 || r < 4 {
+		t.Errorf("%d deletes among %d requests, want 2 among 4 or more", d, r)
+	}
+	if d := b.report("s3-2").Counters.Deletes; d != 0 {
+		t.Errorf("s3-2 counted %d deletes", d)
+	}
 }

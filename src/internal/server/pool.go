@@ -245,6 +245,8 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 			return s.metrics.Backend(b, bc.Provider)
 		},
 		WrapPlacements: s.metrics.Placements,
+		Traffic:        s.metrics.Daily,
+		Reserve:        redundancy.DefaultReserve,
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
@@ -259,6 +261,7 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 		}
 		cfg.Backends = append(cfg.Backends, backend.Config{
 			Name: a.Name, Provider: a.Provider, Domain: a.Domain, Settings: settings, Quota: a.Quota, Drain: a.Draining,
+			DailyUpload: a.DailyUpload, DailyDownload: a.DailyDownload, AutoRebalance: a.AutoRebalance,
 		})
 	}
 	return cfg, nil
@@ -784,7 +787,8 @@ func (s *Server) RemoveFromPool(ctx context.Context, name string) error {
 	if !r.Draining {
 		return fmt.Errorf("%w: drain %s before removing it", ErrConflict, name)
 	}
-	if b, ok := s.backendStatus(ctx)[name]; !ok || b.Shards > 0 {
+	live, _ := s.backendStatus(ctx)
+	if b, ok := live[name]; !ok || b.Shards > 0 {
 		return fmt.Errorf("%w: %s still holds %d shards; wait for the drain to finish", ErrConflict, name, b.Shards)
 	}
 	if err := s.setMembership(ctx, name, false, false); err != nil {
@@ -864,16 +868,113 @@ func (s *Server) Scrub(ctx context.Context, deep bool) error {
 
 // ---- Status -------------------------------------------------------------------------
 
-func (s *Server) backendStatus(ctx context.Context) map[string]redundancy.BackendStatus {
+// backendStatus is Layer 1's view of each pool member, and the pool's
+// balance.
+func (s *Server) backendStatus(ctx context.Context) (map[string]redundancy.BackendStatus, redundancy.Balance) {
 	out := map[string]redundancy.BackendStatus{}
+	var bal redundancy.Balance
 	if st := s.store.current(); st != nil {
 		if rs, err := st.Redundancy.Status(ctx); err == nil {
 			for _, b := range rs.Backends {
 				out[b.Name] = b
 			}
+			bal = rs.Balance
 		}
 	}
-	return out
+	return out, bal
+}
+
+// ---- Rebalancing (ADR-0037) ------------------------------------------------------------
+
+// Rebalance starts moving the pool's data so that every account is left with
+// the same free space, across every account. It pauses when the accounts'
+// daily limits are near and goes on the next UTC day. It takes over from
+// automatic rebalancing.
+func (s *Server) Rebalance(ctx context.Context) error {
+	st := s.store.current()
+	if st == nil {
+		return ErrNoPool
+	}
+	if !s.job("rebalance", func(ctx context.Context) error {
+		_, err := st.Redundancy.Rebalance(ctx, redundancy.RebalanceOptions{WaitForLimits: true})
+		return err
+	}) {
+		return fmt.Errorf("%w: rebalancing is already running", ErrConflict)
+	}
+	return nil
+}
+
+// StopRebalance stops rebalancing, manual or automatic, at the next shard.
+func (s *Server) StopRebalance(ctx context.Context) error {
+	st := s.store.current()
+	if st == nil {
+		return ErrNoPool
+	}
+	st.Redundancy.StopRebalance()
+	return nil
+}
+
+// Space is the pool's room for data, and what rebalancing would gain
+// (ADR-0037).
+type Space struct {
+	// Profile is the redundancy profile the figures are for: the one
+	// holding the most data.
+	Profile string `json:"profile"`
+	// Room is how much more data it can take now; After after rebalancing
+	// every account, AutoAfter after automatic rebalancing between the
+	// accounts that allow it. -1 when no limit is known.
+	Room      int64 `json:"room"`
+	After     int64 `json:"after"`
+	AutoAfter int64 `json:"auto_after"`
+	// ToMove and AutoToMove are the data each would move; Days and
+	// AutoDays how many UTC days that takes within the accounts' daily
+	// limits, 0 when none applies.
+	ToMove     int64 `json:"to_move"`
+	AutoToMove int64 `json:"auto_to_move"`
+	Days       int   `json:"days"`
+	AutoDays   int   `json:"auto_days"`
+	// Rebalance is the current or last run; nil when none has run since
+	// the pool opened.
+	Rebalance *RebalanceRun `json:"rebalance,omitempty"`
+}
+
+// RebalanceRun is a rebalancing run.
+type RebalanceRun struct {
+	Running  bool       `json:"running"`
+	Auto     bool       `json:"auto"`
+	Started  time.Time  `json:"started"`
+	Finished *time.Time `json:"finished,omitempty"`
+	// ToMove is the data it set out to move; Moved what it has.
+	ToMove int64 `json:"to_move"`
+	Moved  int64 `json:"moved"`
+	// PausedUntil is when a run waiting for the next UTC day goes on.
+	PausedUntil *time.Time `json:"paused_until,omitempty"`
+	// Stopped is why it ended: balanced, daily-limits, stuck or canceled.
+	Stopped string `json:"stopped,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+func spaceOf(bal redundancy.Balance, run redundancy.RebalanceState) *Space {
+	sp := &Space{Profile: bal.Profile, ToMove: bal.ToMove, AutoToMove: bal.AutoToMove, Days: bal.Days, AutoDays: bal.AutoDays}
+	for _, p := range bal.Profiles {
+		if p.Name == bal.Profile {
+			sp.Room, sp.After, sp.AutoAfter = p.Room, p.After, p.AutoAfter
+		}
+	}
+	if !run.Started.IsZero() {
+		r := &RebalanceRun{Running: run.Running, Auto: run.Auto, Started: run.Started, ToMove: run.ToMove, Moved: run.Moved,
+			Stopped: run.Stopped, Error: run.Error}
+		if !run.Finished.IsZero() {
+			t := run.Finished
+			r.Finished = &t
+		}
+		if !run.PausedUntil.IsZero() {
+			t := run.PausedUntil
+			r.PausedUntil = &t
+		}
+		sp.Rebalance = r
+	}
+	return sp
 }
 
 // PoolStatus is the pool at a glance.
@@ -897,6 +998,8 @@ type PoolStatus struct {
 	Jobs           []Job      `json:"jobs,omitempty"`
 	// Packs reports small blocks packed together (ADR-0022).
 	Packs *PackStatus `json:"packs,omitempty"`
+	// Space is the room for data and what rebalancing would gain.
+	Space *Space `json:"space,omitempty"`
 }
 
 // PackStatus is how small blocks are packed (ADR-0022).
@@ -942,6 +1045,7 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	}
 	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks
 	ps.RepairQueue, ps.LastSnapshot = full.RepairQueueDepth, full.LastSnapshot
+	ps.Space = spaceOf(full.Balance, full.Rebalance)
 	ps.Packs = &PackStatus{On: s.cfg.Pack && s.cfg.CacheBytes > 0, Packs: full.Packs, Pieces: full.Pieces,
 		Bytes: full.PackBytes, LiveBytes: full.PieceBytes}
 	if c := full.Cache; c != nil {

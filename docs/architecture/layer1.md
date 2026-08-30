@@ -171,7 +171,16 @@ database at start-up, then live). Available space is the smaller of:
   refresh;
 - the operator's `quota` for that backend, minus Layer 1's own usage.
 
-Unknown on both counts means unlimited. A draining backend has none.
+The provider's figure leaves a reserve free for the account's owner: the
+larger of 1 GiB and 2% of the account (ADR-0037). Unknown on both counts
+means unlimited. A draining backend has none.
+
+**Daily limits** (ADR-0037). A backend that moved its daily upload limit
+today, as the daemon counts it, rests until the next UTC day, and one that
+keeps refusing uploads for rate rests from 30 seconds to an hour: placement
+leaves it out. A stripe with no other failure domain is stored without that
+shard, never below the shards needed to read it, and repaired when the rest
+ends. A backend past its download limit is read last.
 
 **Placement** ranks failure-domain groups by weighted rendezvous hashing,
 weight = available bytes (unlimited groups weigh as much as the largest known
@@ -202,9 +211,14 @@ move.
 - **Drain** a backend (config `drain = true` or at run time): it takes no new
   shards, and every shard it holds is moved to a backend in a domain the block
   does not use. When it holds nothing it can be removed from configuration.
-- **Rebalance** evens the fill ratio (used ÷ capacity) across backends with a
-  known capacity, moving shards from the fullest to the emptiest within a
-  tolerance and an optional byte budget.
+- **Rebalance** (ADR-0037) moves shards so that every backend is left with
+  the same free space -- or none of the pool's data, if it is smaller --
+  each holding at most one shard of every block: the most room for new
+  stripes. `Balance` estimates the room it adds and the data it moves. It
+  spends a share of each backend's daily limits, never rebuilds a shard it
+  cannot read, and pauses for the next UTC day. Automatic rebalancing moves
+  only between the backends ticked for it, every hour, when it would add
+  enough room.
 - **Migrate** re-encodes one block under another profile at generation + 1,
   switches the record, then deletes the old generation. Layer 3 calls it for
   every block of a volume whose profile changes.

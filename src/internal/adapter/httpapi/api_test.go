@@ -203,6 +203,20 @@ func TestNASWorkflow(t *testing.T) {
 	var acct server.Account
 	e.call("POST", "/api/accounts/disk1/refresh", nil, http.StatusOK, &acct)
 	e.call("PATCH", "/api/accounts/disk1", map[string]int64{"quota": 1 << 30}, http.StatusNoContent, nil)
+	e.call("PATCH", "/api/accounts/disk1", map[string]any{"daily_upload": 5 << 30, "auto_rebalance": true}, http.StatusNoContent, nil)
+	e.call("PATCH", "/api/accounts/disk1", map[string]any{"daily_download": -1}, http.StatusBadRequest, nil)
+	e.call("POST", "/api/accounts/disk1/refresh", nil, http.StatusOK, &acct)
+	if acct.Quota != 1<<30 || acct.DailyUpload != 5<<30 || !acct.AutoRebalance || acct.Today.Day == "" {
+		t.Fatalf("account after limits = %+v", acct)
+	}
+	var days []map[string]any
+	e.call("GET", "/api/accounts/disk1/traffic?days=7", nil, http.StatusOK, &days)
+	if len(days) != 7 {
+		t.Fatalf("traffic = %+v", days)
+	}
+	e.call("GET", "/api/accounts/disk1/traffic?days=x", nil, http.StatusBadRequest, nil)
+	e.call("GET", "/api/accounts/ghost/traffic", nil, http.StatusNotFound, nil)
+	e.call("POST", "/api/pool/rebalance", nil, http.StatusConflict, nil) // no pool yet
 	e.call("POST", "/api/accounts/ghost/refresh", nil, http.StatusNotFound, nil)
 
 	// Pool.
@@ -225,6 +239,12 @@ func TestNASWorkflow(t *testing.T) {
 	e.call("POST", "/api/pool/import", map[string]any{"accounts": []string{"disk1"}}, http.StatusConflict, nil)
 	e.call("POST", "/api/pool/snapshot", nil, http.StatusNoContent, nil)
 	e.call("POST", "/api/pool/scrub", map[string]bool{"deep": false}, http.StatusNoContent, nil)
+	e.call("POST", "/api/pool/rebalance", nil, http.StatusNoContent, nil)
+	e.call("DELETE", "/api/pool/rebalance", nil, http.StatusNoContent, nil)
+	e.call("GET", "/api/pool", nil, http.StatusOK, &pool)
+	if pool.Space == nil {
+		t.Fatalf("pool without its space: %+v", pool)
+	}
 
 	// Volumes.
 	var vol volumeJSON

@@ -26,7 +26,7 @@ type account struct {
 	Account
 	store store
 
-	requests, bytesIn, bytesOut atomic.Int64
+	requests, deletes, bytesIn, bytesOut atomic.Int64
 
 	mu       sync.Mutex
 	cond     Conditions
@@ -166,7 +166,8 @@ func (a *account) report() Account {
 		r.Counters.Faults[k] = v
 	}
 	a.mu.Unlock()
-	r.Counters.Requests, r.Counters.BytesIn, r.Counters.BytesOut = a.requests.Load(), a.bytesIn.Load(), a.bytesOut.Load()
+	r.Counters.Requests, r.Counters.Deletes = a.requests.Load(), a.deletes.Load()
+	r.Counters.BytesIn, r.Counters.BytesOut = a.bytesIn.Load(), a.bytesOut.Load()
 	if a.store != nil {
 		r.Stored, r.Objects = a.store.usage()
 	}

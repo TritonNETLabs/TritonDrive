@@ -251,3 +251,38 @@ func TestOtherProtocolsContentReadsNewAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// Only a change to a file whose pages the kernel may hold waits for its
+// drop: a file the mount never read or wrote does not hold its writer up.
+func TestOnlyCachedFilesWaitForTheirDrop(t *testing.T) {
+	e := newEnv(t, func(c *Config) { c.CacheFor = time.Hour })
+	id := func() int64 {
+		st, err := e.vol.Stat(ctx, "media/hello.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.ID
+	}
+	if e.m.c.mayHold(id()) {
+		t.Fatal("a file the mount never read counts as cached")
+	}
+	if err := e.vol.WriteFile(viaWebDAV, "media/hello.txt", []byte("changed elsewhere"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if e.m.c.mayHold(id()) {
+		t.Fatal("a change elsewhere made the file count as cached")
+	}
+	e.must(alice, "cat media/hello.txt >/dev/null")
+	if !e.m.c.mayHold(id()) {
+		t.Fatal("a file the mount read does not count as cached")
+	}
+	if err := e.vol.WriteFile(viaWebDAV, "media/hello.txt", []byte("changed again"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if e.m.c.mayHold(id()) {
+		t.Fatal("the drop left the file counted as cached")
+	}
+	if got := e.must(alice, "cat media/hello.txt"); got != "changed again" {
+		t.Fatalf("read after the change = %q", got)
+	}
+}

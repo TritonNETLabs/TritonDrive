@@ -62,7 +62,7 @@ func (s *Server) SpeedTest(ctx context.Context, name string) (observability.Spee
 	b = s.metrics.Backend(b, r.Provider)
 	tctx, cancel := context.WithTimeout(ctx, speedTestTime)
 	defer cancel()
-	res := runSpeedTest(tctx, b)
+	res := runSpeedTest(backend.WithUpkeep(tctx), b)
 	res.At = s.now().UTC()
 	if res.Error != "" {
 		s.log.Warn("speed test failed", "account", name, "err", res.Error)

@@ -39,7 +39,10 @@ const google: Provider = { id: "gdrive", label: "Google Drive", description: "Si
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "folder", domain: `folder/${name}`, quota: 0, in_pool: false, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: 0, shards: 0, healthy: true, ...extra,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: 0, shards: 0, healthy: true,
+    daily_upload: 0, daily_download: 0, auto_rebalance: false, reserve: 0, target: 0, auto_target: 0,
+    today: { day: "2026-11-30", bytes_up: 0, bytes_down: 0, upkeep_up: 0, upkeep_down: 0, upload_bps: 0, download_bps: 0, requests: 0, errors: 0, throttled: 0 },
+    ...extra,
   };
 }
 
@@ -148,11 +151,11 @@ describe("Accounts", () => {
     await pick(user, "Actions for disk1", "Refresh");
     expect(await screen.findByText("50.0 GB of 100 GB used")).toBeInTheDocument();
     expect(screen.queryByText(/Last check failed/)).not.toBeInTheDocument();
-    await pick(user, "Actions for disk1", "Set storage limit");
+    await pick(user, "Actions for disk1", "Limits");
     await user.type(screen.getByLabelText(/Most the pool may store here/), "10 GB");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
-    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 10 * GB });
+    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 10 * GB, daily_upload: 0, daily_download: 0 });
     await pick(user, "Actions for disk1", "Remove account");
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove account" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));

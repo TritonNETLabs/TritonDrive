@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { ChevronRight, Cloud, Gauge, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChartColumn, ChevronRight, Cloud, Gauge, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, type Account, type Probe, type Provider } from "../api";
 import {
   Alert,
@@ -23,6 +23,8 @@ import {
 } from "../components";
 import { formatAgo, formatBytes, formatFree, parseSize } from "../format";
 import { AccountSpeed, usePerformance } from "../speed";
+import { TodayLine, restText } from "./Space";
+import { TrafficDialog } from "./Traffic";
 
 function stateBadge(a: Account) {
   if (!a.in_pool) return <Badge>Not in pool</Badge>;
@@ -40,6 +42,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const [adding, setAdding] = useState(false);
   const [deleting, setDeleting] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Account | null>(null);
+  const [viewing, setViewing] = useState<Account | null>(null);
   const [refreshing, setRefreshing] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
@@ -107,7 +110,8 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   label={`Actions for ${a.name}`}
                   items={[
                     { label: "Refresh", icon: RefreshCw, onSelect: () => refresh(a) },
-                    { label: "Set storage limit", icon: Gauge, onSelect: () => setEditing(a) },
+                    { label: "Limits", icon: Gauge, onSelect: () => setEditing(a) },
+                    { label: "Traffic history", icon: ChartColumn, onSelect: () => setViewing(a) },
                     !a.in_pool && { label: "Remove account", icon: Trash2, danger: true, onSelect: () => setDeleting(a) },
                   ]}
                 />
@@ -136,6 +140,11 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   <div className="fact-value">{refreshing === a.name ? "Checking…" : formatAgo(a.checked)}</div>
                 </div>
               </div>
+              <div>
+                <div className="fact-label">Today (UTC)</div>
+                <TodayLine account={a} />
+              </div>
+              {a.rest && <Alert tone="warn">{restText(a.rest)}.</Alert>}
               {a.error && (
                 <Alert tone="bad">
                   Last check failed: {a.error}
@@ -157,7 +166,10 @@ export function Accounts({ query }: { query: URLSearchParams }) {
           }}
         />
       )}
-      {editing && <QuotaDialog account={editing} onClose={() => setEditing(null)} onSaved={accounts.reload} />}
+      {editing && (
+        <LimitsDialog account={editing} provider={providers.data?.find((p) => p.id === editing.provider)} onClose={() => setEditing(null)} onSaved={accounts.reload} />
+      )}
+      {viewing && <TrafficDialog account={viewing} onClose={() => setViewing(null)} />}
       {deleting && (
         <Confirm
           title={`Remove ${deleting.name}?`}
@@ -176,21 +188,35 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   );
 }
 
-function QuotaDialog({ account, onClose, onSaved }: { account: Account; onClose: () => void; onSaved: () => void }) {
-  const [text, setText] = useState(account.quota > 0 ? formatBytes(account.quota) : "");
+/** sizeText shows a limit in a field: empty for none. */
+function sizeText(n: number) {
+  return n > 0 ? formatBytes(n) : "";
+}
+
+/** LimitsDialog sets what the pool may store in an account, and the
+ * provider's daily transfer limits (ADR-0037). */
+function LimitsDialog({ account, provider, onClose, onSaved }: { account: Account; provider?: Provider; onClose: () => void; onSaved: () => void }) {
+  const [quota, setQuota] = useState(sizeText(account.quota));
+  const [up, setUp] = useState(sizeText(account.daily_upload));
+  const [down, setDown] = useState(sizeText(account.daily_download));
   const act = useAction();
   const toast = useToast();
+  const defaults =
+    provider?.daily_upload || provider?.daily_download
+      ? `${provider.label} allows ${formatBytes(provider.daily_upload ?? 0)} of uploads and about ${formatBytes(provider.daily_download ?? 0)} of downloads a day.`
+      : "Leave them empty if the provider sets none.";
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const quota = parseSize(text);
-    if (quota === null) {
-      act.setError("Enter a size such as 500 GB, or leave it empty for no limit.");
+    const sizes = [quota, up, down].map(parseSize);
+    if (sizes.some((n) => n === null)) {
+      act.setError("Enter sizes such as 500 GB, or leave a field empty for no limit.");
       return;
     }
+    const [q, u, d] = sizes as number[];
     if (
       await act.run(async () => {
-        await api.setAccountQuota(account.name, quota);
-        toast("ok", quota > 0 ? `Limit set to ${formatBytes(quota)}` : "Limit removed");
+        await api.updateAccount(account.name, { quota: q, daily_upload: u, daily_download: d });
+        toast("ok", `Limits of ${account.name} saved`);
       })
     ) {
       onSaved();
@@ -198,10 +224,16 @@ function QuotaDialog({ account, onClose, onSaved }: { account: Account; onClose:
     }
   };
   return (
-    <Modal title={`Storage limit for ${account.name}`} description="The most the pool may store in this account." icon={Gauge} onClose={onClose}>
+    <Modal title={`Limits for ${account.name}`} description="What the pool may store here, and how much the provider lets the account move in a day." icon={Gauge} onClose={onClose}>
       <form onSubmit={save}>
         <div className="modal-body">
-          <TextField label="Most the pool may store here" value={text} onChange={setText} placeholder="No limit" help="For example 500 GB. Leave it empty to use all the free space." autoFocus />
+          <TextField label="Most the pool may store here" value={quota} onChange={setQuota} placeholder="No limit" help="For example 500 GB. Leave it empty to use all the free space." autoFocus />
+          <TextField label="Daily upload limit" value={up} onChange={setUp} placeholder="No limit" help={defaults} />
+          <TextField label="Daily download limit" value={down} onChange={setDown} placeholder="No limit" />
+          <p className="muted small" style={{ margin: 0 }}>
+            Days run midnight to midnight UTC. When the account reaches its upload limit, new data goes to the other accounts until the next day. Rebalancing
+            stops at 90% of a limit, keeping the rest for your files; automatic rebalancing at 25%.
+          </p>
           <ErrorBanner error={act.error} />
         </div>
         <div className="modal-foot">

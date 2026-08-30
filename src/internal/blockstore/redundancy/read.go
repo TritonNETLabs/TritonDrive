@@ -70,8 +70,9 @@ func (s *Store) Get(ctx context.Context, id blockstore.BlockID, offset, length i
 }
 
 // readOrder lists the shards worth trying, best first: shards on healthy
-// backends before the rest, then data shards before parity so the common case
-// needs no reconstruction.
+// backends before the rest, then those on backends that have not moved their
+// daily download limit (ADR-0037), then data shards before parity so the
+// common case needs no reconstruction.
 func (s *Store) readOrder(p Placement) []int {
 	var order []int
 	for i, l := range p.Shards {
@@ -88,6 +89,11 @@ func (s *Store) readOrder(p Placement) []int {
 		hb := s.health.healthy(p.Shards[order[b]].BackendName)
 		if ha != hb {
 			return ha
+		}
+		ra := s.downloadResting(p.Shards[order[a]].BackendName)
+		rb := s.downloadResting(p.Shards[order[b]].BackendName)
+		if ra != rb {
+			return rb
 		}
 		return order[a] < order[b]
 	})

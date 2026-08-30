@@ -102,6 +102,18 @@ Four causes, in `vfs.File` and the S3 adapter.
   sync leaves goes up.
 - A restart uploads what was waiting or held: their journal rows are
   dirty.
+- **Measured** in the speed run `20261129-093537-speed`, against the table above:
+
+  | Writing 1 GiB | Uploaded, with the pool's redundancy |
+  | --- | --- |
+  | Sequential clients | 1.5 GiB |
+  | NFS 4.1 and 4.2 | 1.7 and 2.3 GiB |
+  | The Linux SMB client | 2.0 GiB, and 179 KiB downloaded |
+  | The AWS CLI and rclone over S3 | 1.5 GiB, and 134 KiB downloaded, at 52 MiB/s instead of 31 to 36 |
+  | fio, random 4 KiB writes, 30 s | 3.2 to 4.2 GiB |
+
+  NFS 4.2 varies from run to run with when the client commits: the run
+  before uploaded 2.0 GiB.
 - **Tests.** `vfs`: `TestFullBufferCommitsCompleteBlocksOnly`,
   `TestOutOfOrderWritesCompleteABlock`, `TestScatteredWritesStillCommit`,
   `TestWritersSharingAHandle`, `TestSyncRangeCommitsItsBlocksOnly`,
