@@ -30,17 +30,28 @@ Nothing recorded how much each account moved per day.
 the same free space -- an account smaller than that holds none of the
 pool's data -- and no account holding more than one shard of every block.
 That is what lets the most new stripes find room; even fullness is not.
-`redundancy.Balance` computes the targets, the room each profile would
-have, the data to move and how many UTC days it takes within the daily
-limits. A run moves a shard at a time, from the account furthest over its
-target to the one furthest under it whose failure domain the block does not
-use, with the primitive Drain uses. It never rebuilds a shard it cannot
-read from the others: that costs several downloads for one.
+An account is set to hold a shard of at most 99% of the blocks: to hold
+every one it would need the last few blocks it lacks, and those may be
+held only by accounts that should keep theirs. `redundancy.Balance`
+computes the targets, the room each profile would have, the data to move
+and how many UTC days it takes within the daily limits. A run moves a
+shard at a time, from the account furthest over its target to the one
+furthest under it whose failure domain the block does not use, with the
+primitive Drain uses. It never rebuilds a shard it cannot read from the
+others: that costs several downloads for one. Every move narrows the
+spread -- the source's excess and the destination's lack come to more
+than the shard -- so a run cannot go round in circles. When nothing over
+its target can move, an account within half a shard of its target gives
+one up, and takes another from one over. A run ends balanced with every
+account within a shard of its target, and the estimate then has nothing
+to move.
 
 - **Rebalance now**, from the Pool page, moves between all accounts.
-- **Automatic rebalancing** moves only between accounts ticked for it,
-  checks every hour, and runs when it would add at least 1 GiB of room, or
-  1% of the room there is if more. A manual run takes over from it.
+- **Automatic rebalancing** moves only between accounts ticked for it. It
+  checks as soon as an account is ticked or an account's daily limits
+  change, and every hour, and runs when it would add at least 1 GiB of
+  room, or 1% of the room there is if more. A manual run takes over from
+  it.
 
 **An account's daily limits are a setting** (Google Drive's by default;
 none for others), and the daemon counts each account's traffic per UTC day.
@@ -76,6 +87,9 @@ account the provider reports the size of.
   space and today's traffic. The Accounts page sets the daily limits and
   shows an account's traffic by day.
 - The room the pool reports is smaller by the reserves.
+- Refreshing an account shows the pool its new size at once, rather than
+  at the next usage refresh, up to five minutes on: an owner who bought
+  storage sees what rebalancing would add.
 - Days are UTC days. Google does not say when its day starts; an account
   refused past midnight rests on refusals instead.
 - Upkeep traffic is counted against the same limits as files, so a large
@@ -84,6 +98,8 @@ account the provider reports the size of.
   `TestRebalanceAfterTheOwnerFreesSpace`, `TestRebalanceStopsAtDailyLimits`,
   `TestAutoRebalanceMovesOnlyBetweenTickedBackends`,
   `TestManualRebalanceTakesOver`, `TestPausedRebalanceGoesOnWhenALimitRises`,
+  `TestRebalanceStopsWithLessThanAShardLeft`, `TestRebalanceFinishesTheLastBlocks`,
+  `TestTickingABackendAsksForACheck`,
   `TestDailyUploadLimitRestsABackend`, `TestRefusedUploadsRestABackend`,
   `TestDownloadLimitReadsOthersFirst`, `TestReserveKeepsRoomForTheOwner`,
   `TestLevel`; `observability.TestDailyCountsByUTCDay`,
@@ -91,7 +107,13 @@ account the provider reports the size of.
   store's `Traffic` conformance test and
   `sqlitesystem.TestDailyLimitsFromSchemaSeven`;
   `server.TestAccountLimitsApplyAtOnce`, `TestTrafficByDay`,
-  `TestRebalanceJob`; the API's `TestNASWorkflow`; the web app's
-  `space.test.tsx`; and the bench's `TestSmokeDailyUploadCap`, where a
-  Drive account capped in cloudsim rested, writes went on, and it took
-  data again 30 s after the cap lifted.
+  `TestRebalanceJob`, `TestRefreshShowsThePoolANewSize`; the API's
+  `TestNASWorkflow`; the web app's `space.test.tsx`. End to end, against
+  cloudsim's Drive accounts (`test/e2e/README.md`): the smoke suite's
+  `TestSmokeDailyUploadCap` -- a Drive account capped as Google caps it
+  rested, writes went on, and it took data again 30 s after the cap
+  lifted -- `TestSmokeDailyUploadLimit` and
+  `TestSmokeTrafficMatchesTheClouds`; and the pool suite's
+  `TestPoolRebalanceAfterAddingAnAccount`,
+  `TestPoolRebalanceAfterAnAccountGrows`,
+  `TestPoolRebalancePausesAtDailyLimits` and `TestPoolAutoRebalance`.

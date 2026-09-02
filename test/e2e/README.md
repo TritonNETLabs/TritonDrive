@@ -13,6 +13,7 @@ Docker is all it needs. From the repository root:
 ```bash
 make e2e-smoke            # or: sh test/e2e/run.sh smoke
 make e2e-speed            # or: sh test/e2e/run.sh speed
+make e2e-pool             # or: sh test/e2e/run.sh pool
 make e2e-conformance      # or: sh test/e2e/run.sh conformance
 ```
 
@@ -25,6 +26,9 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   warm, under cloud profiles; fio on the mounts; listing, walking and
   thumbnailing; files crossing protocols; many clients at once. About an
   hour; `E2E_SCALE=0.05` makes it a few minutes.
+- **pool** runs the pool scenarios on the pool topology: rebalancing after
+  an account is added or grows, within daily limits, and automatically
+  between ticked accounts. About five minutes.
 - **conformance** runs TritonDrive's own S3 and Google Drive drivers against
   cloudsim: the backend contract suite every driver passes, Google's sign-in,
   and how each driver reports each of cloudsim's faults (`TestCloudsim` in
@@ -85,6 +89,8 @@ accounts:
 
 Accounts are named for their kind and number (`s3-1`, `drive-2`, `disk-1`);
 their keys and tokens follow from the name, so they are the same every run.
+A group marked `spare: true` is registered in TritonDrive but left out of
+the bench's pool, for a scenario to add.
 
 - **S3**: one embedded versitygw (ADR-0032) on its file-system backend, each
   account a bucket and an access key, every object a plain file. A proxy in
@@ -164,7 +170,7 @@ and bytes stored, faults by kind, and whether each account is up.
 The runner sets TritonDrive up through its API, as an administrator would:
 the Google OAuth client cloudsim accepts, every cloudsim account (Drive
 accounts through the sign-in, following Google's redirect back to
-TritonDrive), a pool over all of them, a volume with the `parity` profile, a
+TritonDrive), a pool over all but the spare ones, a volume with the `parity` profile, a
 share user with an SMB password and an S3 key, and a share they may write,
 which NFS clients on the bench network may use too.
 
@@ -196,6 +202,23 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeS3Rclone` | rclone's S3 backend |
 | `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3 and Drive account answered TritonDrive |
 | `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
+| `TestSmokeDailyUploadLimit` (`limits_test.go`) | A Drive account given a daily upload limit in TritonDrive, 16 MiB over what it took today: it rests until midnight UTC before its cloud refuses anything, takes nothing while it rests as writes go on, and raising the limit ends the rest at once |
+| `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3 and Drive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
+
+**Pool** (`pool_test.go`, topology `pool.yaml`: four Drive accounts of
+4 GiB, which report their size as Google does, so TritonDrive keeps the
+owner's reserve of 1 GiB free on each; and a spare of 12 GiB). Each scenario
+writes its own files, makes its own room to gain, works from the pool's
+figures as it finds them, reads its files back cold at the end, and checks
+every byte. Its measures are the write, each run and the cold read, with the
+clouds' bytes.
+
+| Scenario | What |
+| --- | --- |
+| `TestPoolRebalanceAfterAddingAnAccount` | 2 GiB written, then the spare added. *Rebalance now* moves about what the estimate said, the room grows to the estimate, the clouds under their target hold that much more and the others that much less, no block is degraded, and a second run has nothing to move. The account stays in the pool |
+| `TestPoolRebalanceAfterAnAccountGrows` | 1 GiB written, then `drive-1` grown by 8 GiB in cloudsim and refreshed: TritonDrive sees the size at once, and *Rebalance now* is checked as above. The account shrinks back by 8 GiB afterwards, keeping what it took |
+| `TestPoolRebalancePausesAtDailyLimits` | `drive-2` grown, and each account to be filled given a daily upload limit that lets half its share through today: the run pauses until midnight UTC at 90% of each limit, no account rests, and raising the limits lets it go on at once and finish |
+| `TestPoolAutoRebalance` | `drive-3` grown, and `drive-1`, `drive-4` and `drive-3` ticked: an automatic run starts within a minute of the ticks, not on the hour, moves data only between the ticked accounts' clouds, and adds at least the 1 GiB of room it waits for |
 
 **Speed** (`speed_test.go`, topology `speed.yaml`: four S3 and three Drive
 accounts at 5 ms, no disks, so the clouds' conditions show in every read).

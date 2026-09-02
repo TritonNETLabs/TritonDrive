@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,6 +20,16 @@ import (
 // for one -- and, at the target, room, a failure domain the block does not
 // use yet, and no rest. Each move spends both backends' daily budgets
 // (budget); when none is left the run waits for the next UTC day, or stops.
+//
+// A move must narrow the spread: what the source holds over its target and
+// what the destination lacks of its own come to more than the shard, so
+// the sum of each backend's distance from its target, squared, falls with
+// every move and a run cannot go round in circles. Moves go from backends
+// over their target by half a shard or more. Near the end, the blocks a
+// backend under its target lacks may be held only by backends at their
+// target, while those over it hold only blocks it has: then, and only
+// then, a backend within half a shard of its target gives one up, and
+// takes another from one over.
 
 // RebalanceOptions controls Rebalance.
 type RebalanceOptions struct {
@@ -34,7 +45,7 @@ type RebalanceOptions struct {
 
 // Why a rebalancing run ended.
 const (
-	StoppedBalanced = "balanced"     // nothing left worth moving
+	StoppedBalanced = "balanced"     // every backend within a shard of its target
 	StoppedLimits   = "daily-limits" // the day's budgets are spent
 	StoppedMaxBytes = "max-bytes"
 	StoppedStuck    = "stuck"    // what is left cannot move
@@ -77,6 +88,7 @@ type rebalancer struct {
 	cancel  context.CancelFunc
 	waiting bool          // a manual run waits for an automatic one to stop
 	wake    chan struct{} // closed when settings change: a paused run looks again
+	check   chan struct{} // AutoRebalanceChecks
 }
 
 // wakeRebalance tells a run paused for the day that limits changed.
@@ -86,6 +98,19 @@ func (s *Store) wakeRebalance() {
 	if s.rebal.wake != nil {
 		close(s.rebal.wake)
 		s.rebal.wake = nil
+	}
+}
+
+// AutoRebalanceChecks delivers a value when automatic rebalancing should
+// be checked before its next hour: an account was ticked for it, or an
+// account's daily limits changed. The daemon's maintenance listens.
+func (s *Store) AutoRebalanceChecks() <-chan struct{} { return s.rebal.check }
+
+// askAutoRebalance asks for a check; one asked for already is enough.
+func (s *Store) askAutoRebalance() {
+	select {
+	case s.rebal.check <- struct{}{}:
+	default:
 	}
 }
 
@@ -196,7 +221,8 @@ func (s *Store) rebalanceMoved(n int64) {
 
 // AutoRebalance runs automatic rebalancing when it would add enough room
 // for the main profile's data: RebalanceMinGain, or 1% of the room the pool
-// has if that is more. The daemon calls it every hour.
+// has if that is more. The daemon calls it every hour, and when
+// AutoRebalanceChecks asks.
 func (s *Store) AutoRebalance(ctx context.Context) error {
 	bal, err := s.Balance(ctx)
 	if err != nil {
@@ -255,7 +281,13 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 		}
 	}
 	cursors := map[string]blockstore.BlockID{}
-	tried := map[string]bool{} // sources whose every shard was tried
+	// tried holds the sources whose every shard was tried, with the
+	// backends under their target then (underTarget): once those change --
+	// a move left another backend short -- a source is worth trying again.
+	tried := map[string]string{}
+	// relaxed: nothing over its target could move, so a backend within
+	// half a shard of its target may give one up.
+	relaxed := false
 	for {
 		if err := ctx.Err(); err != nil {
 			rep.Stopped = StoppedCanceled
@@ -266,11 +298,12 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 			return rep, nil
 		}
 		target := s.targets(stripe, opts.Auto)
-		src, spent, left := s.rebalanceSource(target, half, tried, opts.Auto)
+		under := s.underTarget(target)
+		src, spent, left := s.rebalanceSource(target, half, tried, under, relaxed, opts.Auto)
 		var dsts []string
 		if src != "" {
 			var full bool
-			if dsts, full = s.rebalanceTargets(target, src, opts.Auto); len(dsts) == 0 {
+			if dsts, full = s.rebalanceTargets(target, src, max(half[src]*2, 1), opts.Auto); len(dsts) == 0 {
 				src, spent = "", spent || full
 			}
 		}
@@ -281,11 +314,14 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 					rep.Stopped = StoppedCanceled
 					return rep, err
 				}
-				cursors, tried = map[string]blockstore.BlockID{}, map[string]bool{}
+				cursors, tried, relaxed = map[string]blockstore.BlockID{}, map[string]string{}, false
 				continue
 			case spent:
 				rep.Stopped = StoppedLimits
-			case left:
+			case !relaxed && under != "":
+				cursors, tried, relaxed = map[string]blockstore.BlockID{}, map[string]string{}, true
+				continue
+			case left && !s.withinAShard(target, half):
 				rep.Stopped = StoppedStuck
 			default:
 				rep.Stopped = StoppedBalanced
@@ -298,7 +334,8 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 			return rep, err
 		}
 		if len(ids) == 0 {
-			tried[src] = true
+			tried[src] = under
+			delete(cursors, src) // tried again, it starts from the first
 			continue
 		}
 		for _, id := range ids {
@@ -306,7 +343,12 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 			srcDone, dstDone := false, false
 			pick := func(p Placement, idx int) []backend.Backend {
 				x := p.ShardSize
-				if s.usedOf(src)-target[src] < x/2 || s.budget(src, false, opts.Auto) < x {
+				if s.budget(src, false, opts.Auto) < x {
+					srcDone = true
+					return nil
+				}
+				over := s.usedOf(src) - target[src]
+				if over < x/2 && !relaxed || over <= -x/2 {
 					srcDone = true
 					return nil
 				}
@@ -315,7 +357,8 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 				var out []backend.Backend
 				fits := 0
 				for _, d := range dsts {
-					if target[d]-s.usedOf(d) < x/2 || s.budget(d, true, opts.Auto) < x || s.available(d) < x {
+					short := target[d] - s.usedOf(d)
+					if short < x/2 || over+short <= x || s.budget(d, true, opts.Auto) < x || s.available(d) < x {
 						continue
 					}
 					fits++
@@ -336,6 +379,7 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 				rep.Moved++
 				rep.BytesMoved += size
 				s.rebalanceMoved(size)
+				relaxed = false
 			case err != nil && !srcDone && !dstDone && !errors.Is(err, blockstore.ErrNoSpace):
 				rep.Skipped++
 			}
@@ -346,45 +390,82 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 	}
 }
 
-// rebalanceSource picks the backend furthest over its target that still
-// has shards to try and download budget. spent reports whether one over
-// its target was left out for lack of budget, left whether any over its
-// target was left out at all.
-func (s *Store) rebalanceSource(target map[string]int64, half map[string]int64, tried map[string]bool, auto bool) (src string, spent, left bool) {
+// rebalanceSource picks the backend furthest over its target -- by half a
+// shard or more, or relaxed, less than half a shard under it -- that may
+// still narrow the spread: what it holds over its target, or lacks, and
+// what the backend furthest under its target lacks come to more than one
+// of its shards. It must have shards to try and download budget. spent
+// reports whether one was left out for lack of budget, left whether any
+// was left out at all.
+func (s *Store) rebalanceSource(target map[string]int64, half map[string]int64, tried map[string]string, under string, relaxed, auto bool) (src string, spent, left bool) {
 	names := make([]string, 0, len(target))
-	for name := range target {
+	var short int64 // the most any backend lacks
+	for name, t := range target {
 		names = append(names, name)
+		short = max(short, t-s.usedOf(name))
 	}
 	sort.Strings(names) // ties go to the first by name
+	found := false
 	var best int64
 	for _, name := range names {
-		over := s.usedOf(name) - target[name]
-		if over <= 0 || over < half[name] {
+		used := s.usedOf(name)
+		over, shard := used-target[name], max(half[name]*2, 1)
+		if used == 0 || over+short <= shard || over < half[name] && !relaxed || over <= -half[name] {
 			continue
 		}
+		was, ok := tried[name]
 		switch {
-		case tried[name]:
+		case ok && was == under:
 			left = true
-		case s.budget(name, false, auto) < max(half[name]*2, 1):
+		case s.budget(name, false, auto) < shard:
 			left, spent = true, true
-		case over > best:
-			src, best = name, over
+		case !found || over > best:
+			src, best, found = name, over, true
 		}
 	}
 	return src, spent, left
 }
 
+// withinAShard reports whether every backend is within a shard of its
+// target: as near as whole shards, and the blocks each one holds, allow.
+func (s *Store) withinAShard(target map[string]int64, half map[string]int64) bool {
+	var shard int64
+	for _, h := range half {
+		shard = max(shard, 2*h)
+	}
+	for name, t := range target {
+		if d := s.usedOf(name) - t; d > shard || -d > shard {
+			return false
+		}
+	}
+	return true
+}
+
+// underTarget names the backends under their target, for telling whether
+// that changed.
+func (s *Store) underTarget(target map[string]int64) string {
+	var names []string
+	for name, t := range target {
+		if t > s.usedOf(name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return strings.Join(names, ",")
+}
+
 // rebalanceTargets lists the backends under their target that may take a
-// shard now, furthest under first; full reports whether one under its
-// target was left out for lack of budget or a rest.
-func (s *Store) rebalanceTargets(target map[string]int64, src string, auto bool) (dsts []string, full bool) {
+// shard of about shard bytes now, furthest under first; full reports
+// whether one under its target was left out for lack of budget for one, or
+// a rest.
+func (s *Store) rebalanceTargets(target map[string]int64, src string, shard int64, auto bool) (dsts []string, full bool) {
 	under := map[string]int64{}
 	for name, t := range target {
 		u := t - s.usedOf(name)
 		if name == src || u <= 0 {
 			continue
 		}
-		if _, resting := s.uploadRest(name); resting || s.budget(name, true, auto) <= 0 {
+		if _, resting := s.uploadRest(name); resting || s.budget(name, true, auto) < shard {
 			full = true
 			continue
 		}

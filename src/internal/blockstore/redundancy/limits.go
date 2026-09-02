@@ -187,9 +187,13 @@ func (s *Store) SetLimits(name string, l Limits) error {
 		return fmt.Errorf("redundancy: negative daily limit for backend %q", name)
 	}
 	s.restMu.Lock()
+	changed := s.rest.limits[name] != l
 	s.rest.limits[name] = l
 	s.restMu.Unlock()
-	s.wakeRebalance()
+	if changed {
+		s.wakeRebalance()
+		s.askAutoRebalance()
+	}
 	return nil
 }
 
@@ -200,6 +204,7 @@ func (s *Store) SetAutoRebalance(name string, on bool) error {
 		return fmt.Errorf("redundancy: no backend %q", name)
 	}
 	s.restMu.Lock()
+	ticked := on && !s.rest.auto[name]
 	if on {
 		s.rest.auto[name] = true
 	} else {
@@ -207,6 +212,9 @@ func (s *Store) SetAutoRebalance(name string, on bool) error {
 	}
 	s.restMu.Unlock()
 	s.wakeRebalance()
+	if ticked {
+		s.askAutoRebalance()
+	}
 	return nil
 }
 

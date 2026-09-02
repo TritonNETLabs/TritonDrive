@@ -184,6 +184,8 @@ type CloudAccount struct {
 	SecretKey string `json:"secret_key"`
 	Email     string `json:"email"`
 	Path      string `json:"path"`
+	// Spare accounts are registered but left out of the pool.
+	Spare bool `json:"spare"`
 	// Conditions are cloudsim's: durations as "40ms", sizes in bytes,
 	// rates from 0 to 1.
 	Conditions map[string]any `json:"conditions"`
@@ -290,7 +292,7 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 
 // Bootstrap sets TritonDrive up as an administrator would, through its API:
 // the administrator, every cloudsim account -- Drive accounts through
-// Google's sign-in -- a pool over all of them, a volume, a share user with
+// Google's sign-in -- a pool over all but the spare ones, a volume, a share user with
 // an SMB password and an S3 key, and a share they may write, which NFS
 // clients on the bench network may too. The credentials go to the report
 // directory, nowhere else.
@@ -344,13 +346,17 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 				google = true
 			}
 			steps = append(steps, step{what: "sign in to " + a.Name, do: func() error { return b.signInDrive(ctx, a) }})
-			names = append(names, a.Name)
+			if !a.Spare {
+				names = append(names, a.Name)
+			}
 			continue
 		default:
 			return fmt.Errorf("cloudsim account %s: kind %q", a.Name, a.Kind)
 		}
 		steps = append(steps, step{what: "add account " + a.Name, method: "POST", path: "/api/accounts", body: req})
-		names = append(names, a.Name)
+		if !a.Spare {
+			names = append(names, a.Name)
+		}
 	}
 	var smb struct {
 		Password string `json:"password"`

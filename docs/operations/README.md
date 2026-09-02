@@ -568,8 +568,12 @@ can use: every block needs room in several accounts at once.
   how much it moves, and how many days that takes within the accounts'
   daily limits. *Stop* ends it at the next piece.
 - **Automatic rebalancing**: tick the accounts it may use, at least two.
-  Every hour it moves data between them when that would add 1 GB of room
-  or more, within a quarter of each one's daily limits.
+  As soon as you tick one, and every hour after, it moves data between
+  them when that would add 1 GB of room or more, within a quarter of each
+  one's daily limits.
+- When an account grows -- its owner bought storage or deleted their own
+  files -- *Refresh* on its card shows the Space card the new size at once;
+  otherwise TritonDrive looks every five minutes.
 - **Daily limits** are set under *Cloud accounts*, *Limits*. Google Drive
   accounts start with Google's: 750 GB of uploads and about 10 TB of
   downloads a day. When an account reaches its upload limit, new data goes

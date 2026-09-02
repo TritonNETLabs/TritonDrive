@@ -55,6 +55,8 @@ const (
 //	    conditions: { latency: 40ms }
 //	  - kind: disk
 //	    count: 2
+//	  - kind: drive
+//	    spare: true
 type Topology struct {
 	Accounts []Group `yaml:"accounts"`
 }
@@ -69,6 +71,9 @@ type Group struct {
 	// short ones make TritonDrive refresh often. Default 10 minutes.
 	TokenLifetime Duration   `yaml:"token_lifetime"`
 	Conditions    Conditions `yaml:"conditions"`
+	// Spare accounts are registered in TritonDrive but kept out of the
+	// bench's pool, for a scenario to add.
+	Spare bool `yaml:"spare"`
 }
 
 // LoadTopology reads a topology file.
@@ -108,6 +113,8 @@ type Account struct {
 
 	// A disk account's folder, as TritonDrive and cloudsim both see it.
 	Path string `json:"path,omitempty"`
+	// Spare is a Group's.
+	Spare bool `json:"spare,omitempty"`
 
 	Conditions Conditions `json:"conditions"`
 	// Outage and Revoked are the account's state, set through the control
@@ -147,7 +154,7 @@ func (t Topology) Expand(s3Endpoint, disks string) ([]Account, error) {
 		for range max(g.Count, 1) {
 			n[g.Kind]++
 			name := fmt.Sprintf("%s-%d", g.Kind, n[g.Kind])
-			a := Account{Name: name, Kind: g.Kind, Conditions: g.Conditions}
+			a := Account{Name: name, Kind: g.Kind, Conditions: g.Conditions, Spare: g.Spare}
 			if g.Quota > 0 {
 				a.Conditions.Quota = g.Quota
 			}

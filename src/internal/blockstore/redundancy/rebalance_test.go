@@ -201,16 +201,16 @@ func TestRebalanceAfterTheOwnerFreesSpace(t *testing.T) {
 	bal, _ := f.store.Balance(ctx)
 	want := bal.Profiles[0].After
 	// b0 took at most 30 KB while full of its owner's files; it can hold
-	// 60 KB, a shard of every block.
-	if bal.Gain(false) < 25_000 || bal.Backends[0].Target != 60_000 {
+	// 60 KB, a shard of every block, and is set to hold 99% of that.
+	if bal.Gain(false) < 25_000 || bal.Backends[0].Target != 59_400 {
 		t.Fatalf("balance = %+v", bal)
 	}
 	rep, err := f.store.Rebalance(ctx, RebalanceOptions{})
 	if err != nil || rep.Stopped != StoppedBalanced || !near64(rep.BytesMoved, bal.ToMove, 1000) {
 		t.Fatalf("rebalance = %+v, %v; estimate %d", rep, err, bal.ToMove)
 	}
-	if ms[0].UsedBytes() != 60_000 {
-		t.Fatalf("b0 holds %d, want a shard of every block", ms[0].UsedBytes())
+	if got := ms[0].UsedBytes(); got < 59_000 || got > 60_000 {
+		t.Fatalf("b0 holds %d, want a shard of 99%% of the blocks", got)
 	}
 	f.verifyAll(blocks, rs21)
 	if room, _ := f.store.FreeSpace("standard"); !near64(room, want, 2000) {
@@ -258,6 +258,60 @@ func TestRebalanceStopsAtDailyLimits(t *testing.T) {
 	f.verifyAll(blocks, rs21)
 }
 
+// TestRebalanceFinishesTheLastBlocks: the pool suite's steps at a small
+// scale -- an account added, more data, an account grown -- for five ways
+// of placing the blocks. Near the end the blocks a backend lacks are held
+// only by backends at their target; every run still finishes, balanced,
+// each backend within a shard of its target, moving at most 5% more than
+// the estimate -- a block moved through a backend at its target moves
+// twice -- and the estimate has nothing left to move.
+func TestRebalanceFinishesTheLastBlocks(t *testing.T) {
+	for seed := uint64(1); seed <= 5; seed++ {
+		ms := mems(5)
+		pl := NewMemoryPlacements()
+		small := map[string]int64{"b0": 400_000, "b1": 400_000, "b2": 400_000, "b3": 400_000}
+		newFixture(t, ms[:4], []Profile{rs21}, withPlacements(pl), withQuotas(small)).putMany(200, 2000, seed*10_000)
+		run := func(what string, quotas map[string]int64) *fixture {
+			t.Helper()
+			f := newFixture(t, ms, []Profile{rs21}, withPlacements(pl), withQuotas(quotas))
+			bal, _ := f.store.Balance(ctx)
+			rep, err := f.store.Rebalance(ctx, RebalanceOptions{})
+			if err != nil || rep.Stopped != StoppedBalanced || rep.BytesMoved > bal.ToMove+bal.ToMove/20 {
+				t.Fatalf("seed %d, %s: rebalance = %+v, %v; estimate %d", seed, what, rep, err, bal.ToMove)
+			}
+			after, _ := f.store.Balance(ctx)
+			if after.ToMove != 0 || after.Gain(false) != 0 {
+				t.Fatalf("seed %d, %s: after the run the estimate still moves %d for %d of room", seed, what, after.ToMove, after.Gain(false))
+			}
+			for _, b := range after.Backends {
+				if d := b.Stored - b.Target; d > 1000 || -d > 1000 {
+					t.Fatalf("seed %d, %s: %+v is more than a shard from its target", seed, what, b)
+				}
+			}
+			return f
+		}
+		added := map[string]int64{"b0": 400_000, "b1": 400_000, "b2": 400_000, "b3": 400_000, "b4": 1_200_000}
+		f := run("added", added)
+		blocks := f.putMany(100, 2000, seed*10_000+1000)
+		grown := map[string]int64{"b0": 1_200_000, "b1": 400_000, "b2": 400_000, "b3": 400_000, "b4": 1_200_000}
+		run("grown", grown).verifyAll(blocks, rs21)
+	}
+}
+
+// TestRebalanceStopsWithLessThanAShardLeft: a day's budget that ends part
+// way through a shard is spent: the run stops for the day, or waits for the
+// next, rather than trying every shard and ending stuck.
+func TestRebalanceStopsWithLessThanAShardLeft(t *testing.T) {
+	tr := newTraffic()
+	// 90% of 19.5 KB: 17 shards of 1000 bytes, and 550 bytes left.
+	f, blocks, _ := newBackendPool(t, withTraffic(tr), withLimits(map[string]Limits{"b3": {Upload: 19_500}}))
+	rep, err := f.store.Rebalance(ctx, RebalanceOptions{})
+	if err != nil || rep.Stopped != StoppedLimits || rep.BytesMoved != 17_000 || rep.Skipped != 0 {
+		t.Fatalf("rebalance = %+v, %v", rep, err)
+	}
+	f.verifyAll(blocks, rs21)
+}
+
 // TestAutoRebalanceMovesOnlyBetweenTickedBackends: automatic rebalancing
 // leaves the others alone, and starts only when it would add enough room.
 func TestAutoRebalanceMovesOnlyBetweenTickedBackends(t *testing.T) {
@@ -289,6 +343,46 @@ func TestAutoRebalanceMovesOnlyBetweenTickedBackends(t *testing.T) {
 
 // TestManualRebalanceTakesOver: a manual run stops a running automatic one
 // and goes on in its place; an automatic one never interrupts a manual one.
+// TestTickingABackendAsksForACheck: ticking a backend for automatic
+// rebalancing, or changing its daily limits, asks for a check at once;
+// settings that stay as they were, and unticking, do not.
+func TestTickingABackendAsksForACheck(t *testing.T) {
+	f, _, _ := newBackendPool(t)
+	asked := func() bool {
+		select {
+		case <-f.store.AutoRebalanceChecks():
+			return true
+		default:
+			return false
+		}
+	}
+	for _, step := range []struct {
+		what string
+		do   func() error
+		want bool
+	}{
+		{"nothing", func() error { return nil }, false},
+		{"ticking b3", func() error { return f.store.SetAutoRebalance("b3", true) }, true},
+		{"ticking b3 again", func() error { return f.store.SetAutoRebalance("b3", true) }, false},
+		{"b0's limits as they were", func() error { return f.store.SetLimits("b0", Limits{}) }, false},
+		{"a limit for b0", func() error { return f.store.SetLimits("b0", Limits{Upload: 1000}) }, true},
+		{"unticking b3", func() error { return f.store.SetAutoRebalance("b3", false) }, false},
+	} {
+		if err := step.do(); err != nil {
+			t.Fatalf("%s: %v", step.what, err)
+		}
+		if got := asked(); got != step.want {
+			t.Errorf("%s: asked for a check %v, want %v", step.what, got, step.want)
+		}
+	}
+	// Asking twice before the check is one check.
+	f.store.SetAutoRebalance("b1", true)
+	f.store.SetAutoRebalance("b2", true)
+	if !asked() || asked() {
+		t.Error("two asks before a check are not one check")
+	}
+}
+
 func TestManualRebalanceTakesOver(t *testing.T) {
 	f, blocks, ms := newBackendPool(t, withAuto("b0", "b1", "b2", "b3"))
 	ms[3].SetLatency(20 * time.Millisecond)

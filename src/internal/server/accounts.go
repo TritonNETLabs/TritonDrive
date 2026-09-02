@@ -467,6 +467,16 @@ func (s *Server) RefreshAccount(ctx context.Context, name string) (Account, erro
 	if err != nil {
 		return Account{}, err
 	}
+	// The pool sees a new size at once -- an owner who bought storage or
+	// deleted files sees what rebalancing would add -- not at its next
+	// usage refresh, up to five minutes on.
+	if r.InPool && perr == nil {
+		if st := s.store.current(); st != nil {
+			if err := st.Redundancy.RefreshUsage(ctx); err != nil {
+				s.log.Warn("refreshing the pool's view of its accounts", "err", err)
+			}
+		}
+	}
 	return s.Account(ctx, name)
 }
 

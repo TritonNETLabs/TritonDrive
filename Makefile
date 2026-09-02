@@ -86,6 +86,10 @@ e2e-smoke: ## End-to-end bench, smoke run: every protocol against cloudsim (test
 e2e-speed: ## End-to-end bench, speed run: every client, cold and warm, cloud profiles, fio, browsing (under two hours)
 	sh test/e2e/run.sh speed
 
+.PHONY: e2e-pool
+e2e-pool: ## End-to-end bench, pool run: rebalancing and daily limits on Drive accounts that fill up
+	sh test/e2e/run.sh pool
+
 .PHONY: e2e-conformance
 e2e-conformance: ## End-to-end bench: the S3 and Drive drivers against cloudsim
 	sh test/e2e/run.sh conformance

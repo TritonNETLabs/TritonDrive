@@ -114,6 +114,42 @@ func (s *Store) stripeCap(sum Summary) int64 {
 	return c
 }
 
+// largestShard is the largest size of shard a backend holds on average.
+func largestShard(sum Summary) int64 {
+	var x int64
+	for _, u := range sum.Backends {
+		if u.Shards > 0 {
+			x = max(x, u.Bytes/u.Shards)
+		}
+	}
+	return x
+}
+
+// settled leaves every backend where it is when each is within a shard of
+// its target already: as near as rebalancing gets (withinAShard), so there
+// is nothing to move and no room to gain.
+func settled(bs []BalanceBackend, targets []int64, shard int64) []int64 {
+	for i, b := range bs {
+		if d := b.Stored - targets[i]; d > shard || -d > shard {
+			return targets
+		}
+	}
+	out := make([]int64, len(bs))
+	for i, b := range bs {
+		out[i] = b.Stored
+	}
+	return out
+}
+
+// reach is the most a backend is set to hold: a shard of 99% of the blocks,
+// or what it holds if more. To hold a shard of every block it would need
+// one of each block it lacks, and near the end those may be held only by
+// backends that should keep theirs: no move could get it there. Short of
+// that, the moves can choose which blocks it takes.
+func reach(b BalanceBackend, stripe int64) int64 {
+	return min(stripe, max(b.Stored, stripe-stripe/100))
+}
+
 // mainProfile is the profile holding the most data, or the default one.
 func (s *Store) mainProfile(sum Summary) string {
 	best, bytes := s.defaultPr, int64(0)
@@ -144,8 +180,9 @@ func (s *Store) balance(sum Summary) Balance {
 		bal.Backends[i].Auto = s.autoRebalance(bal.Backends[i].Name)
 	}
 
-	all := level(bal.Backends, stripe, func(b BalanceBackend) bool { return !b.Draining })
-	auto := level(bal.Backends, stripe, func(b BalanceBackend) bool { return !b.Draining && b.Auto })
+	shard := largestShard(sum)
+	all := settled(bal.Backends, level(bal.Backends, stripe, func(b BalanceBackend) bool { return !b.Draining }), shard)
+	auto := settled(bal.Backends, level(bal.Backends, stripe, func(b BalanceBackend) bool { return !b.Draining && b.Auto }), shard)
 	for i := range bal.Backends {
 		bal.Backends[i].Target, bal.Backends[i].AutoTarget = all[i], auto[i]
 	}
@@ -183,9 +220,9 @@ func (s *Store) balance(sum Summary) Balance {
 
 // level returns the shard bytes each backend should hold for the backends
 // in(b) to share what they store so that each is left with the same free
-// space, holding at most cap; the others keep what they hold. Backends
-// with no known limit take up to cap. When no backend in the set has a
-// known limit there is nothing to even out.
+// space, holding at most a shard of 99% of the blocks (reach); the others
+// keep what they hold. Backends with no known limit take up to that. When
+// no backend in the set has a known limit there is nothing to even out.
 func level(bs []BalanceBackend, stripe int64, in func(BalanceBackend) bool) []int64 {
 	out := make([]int64, len(bs))
 	var total, maxCap int64
@@ -207,9 +244,9 @@ func level(bs []BalanceBackend, stripe int64, in func(BalanceBackend) bool) []in
 	}
 	share := func(b BalanceBackend, l int64) int64 {
 		if b.Capacity < 0 {
-			return stripe
+			return reach(b, stripe)
 		}
-		return min(stripe, max(0, b.Capacity-l))
+		return min(reach(b, stripe), max(0, b.Capacity-l))
 	}
 	fill := func(l int64) int64 {
 		var f int64

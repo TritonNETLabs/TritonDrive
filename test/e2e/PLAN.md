@@ -218,6 +218,13 @@ Each group runs over every protocol it applies to.
 **Many clients**
 - Several clients at once, each with several streams.
 
+**The pool's space** (ADR-0037; the pool suite, added 2026-11-30)
+- Rebalancing after an account is added or grows, within daily limits,
+  and automatically between ticked accounts, on Drive accounts small
+  enough to fill.
+- Daily limits, Google's and TritonDrive's own, and each account's daily
+  traffic against what its cloud counted (in the smoke suite).
+
 **Soak** (manual)
 - Hours of mixed work with faults now and then, watching TritonDrive's
   memory and goroutines.

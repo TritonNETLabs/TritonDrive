@@ -237,14 +237,14 @@ export function SpaceCard({ pool, onChanged }: { pool: PoolStatus; onChanged: ()
         <Alert tone={ticked.length >= 2 ? "warn" : "info"} title="Automatic rebalancing">
           {ticked.length >= 2 ? (
             <>
-              Moves data only between the ticked accounts{autoGain >= worthIt ? `, and could add +${formatBytes(autoGain)} of room` : ""}. It checks every hour, uses at most a quarter of each
+              Moves data only between the ticked accounts{autoGain >= worthIt ? `, and could add +${formatBytes(autoGain)} of room` : ""}. It checks as soon as you tick an account and every hour after, uses at most a quarter of each
               account's daily upload and download limits, and stops for the day when one is reached, so a big move can take several days
               {sp.auto_days > 1 ? ` (about ${sp.auto_days} for this one)` : ""}.
             </>
           ) : ticked.length === 1 ? (
             <>Tick at least one more account: automatic rebalancing moves data between ticked accounts.</>
           ) : (
-            <>Tick accounts to let TritonDrive rebalance them on its own: every hour when it would add room, within a quarter of their daily limits.</>
+            <>Tick accounts to let TritonDrive rebalance them on its own: as soon as you tick them and every hour after, when it would add room, within a quarter of their daily limits.</>
           )}{" "}
           When an account reaches its daily upload limit, new data goes to the other accounts until the next UTC day; a block with nowhere else to go is
           stored without that account's piece, and completed once the account takes data again.

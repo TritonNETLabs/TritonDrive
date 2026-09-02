@@ -9,6 +9,9 @@
 #                                     every client, cold and warm, under
 #                                     cloud profiles; fio; browsing; many
 #                                     clients at once (under two hours)
+#   ./run.sh pool                     the pool's space: rebalancing after an
+#                                     account is added or grows, within daily
+#                                     limits, and automatic rebalancing
 #   ./run.sh conformance              TritonDrive's S3 and Drive drivers
 #                                     against cloudsim: the backend contract
 #                                     suite and each fault's report
@@ -25,9 +28,10 @@ suite=${1:-smoke}
 case $suite in
 smoke) pattern=${E2E_PATTERN:-Smoke} ;;
 speed) pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'} ;;
+pool) pattern=${E2E_PATTERN:-'^TestPool'} ;;
 conformance) ;;
 *)
-	echo "run.sh: unknown suite $suite (smoke, speed, conformance)" >&2
+	echo "run.sh: unknown suite $suite (smoke, speed, pool, conformance)" >&2
 	exit 2
 	;;
 esac
@@ -52,7 +56,7 @@ $dc $profiles down --remove-orphans >/dev/null 2>&1 || true
 for v in data disks cloud certs; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
 
 case $suite in
-smoke | speed)
+smoke | speed | pool)
 	$dc --profile client build
 	$dc up -d --wait cloudsim tritond
 	services="tritond cloudsim"

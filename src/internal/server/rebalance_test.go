@@ -2,10 +2,14 @@ package server
 
 import (
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNET/TritonDrive/src/internal/observability"
 )
@@ -56,6 +60,47 @@ func TestAccountLimitsApplyAtOnce(t *testing.T) {
 	}
 	if err := x.s.UpdateAccount(ctx, "ghost", AccountChange{AutoRebalance: &auto}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing account: %v", err)
+	}
+}
+
+// TestRefreshShowsThePoolANewSize: refreshing an account in the pool shows
+// the pool its new size at once, not at the next usage refresh.
+func TestRefreshShowsThePoolANewSize(t *testing.T) {
+	var n atomic.Int64
+	sized := Provider{ID: "memory", Label: "Memory", Fields: []Field{{Key: "capacity", Kind: "text"}},
+		Domain: func(map[string]string) (string, error) { return fmt.Sprintf("memory/%d", n.Add(1)), nil }}
+	x := newFixture(t, func(c *Config) { c.ExtraProviders = []Provider{sized} })
+	x.admin()
+	names := []string{"m1", "m2", "m3"}
+	for _, name := range names {
+		if _, err := x.s.AddAccount(ctx, AccountRequest{Name: name, Provider: "memory", Settings: map[string]string{"capacity": "1073741824"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := x.s.CreatePool(ctx, "home", names); err != nil {
+		t.Fatal(err)
+	}
+	st := x.s.store.current()
+	b := st.Backends[0]
+	for {
+		w, ok := b.(interface{ Unwrap() backend.Backend })
+		if !ok {
+			break
+		}
+		b = w.Unwrap()
+	}
+	b.(*memory.Backend).SetCapacity(4 << 30) // the owner bought storage
+	if _, err := x.s.RefreshAccount(ctx, st.Backends[0].Name()); err != nil {
+		t.Fatal(err)
+	}
+	status, err := st.Redundancy.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bs := range status.Backends {
+		if bs.Name == st.Backends[0].Name() && bs.ProviderTotal != 4<<30 {
+			t.Fatalf("after a refresh the pool sees %d bytes, want %d", bs.ProviderTotal, int64(4<<30))
+		}
 	}
 }
 

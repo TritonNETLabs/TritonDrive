@@ -139,6 +139,7 @@ func TestTopology(t *testing.T) {
     quota: 15GiB
     token_lifetime: 2m
   - kind: disk
+    spare: true
 `), 0o600)
 	top, err := LoadTopology(path)
 	if err != nil {
@@ -152,7 +153,7 @@ func TestTopology(t *testing.T) {
 	for _, a := range list {
 		names = append(names, a.Name)
 	}
-	if strings.Join(names, " ") != "s3-1 s3-2 drive-1 drive-2 disk-1" || list[4].Path != "/disks/disk-1" {
+	if strings.Join(names, " ") != "s3-1 s3-2 drive-1 drive-2 disk-1" || list[4].Path != "/disks/disk-1" || !list[4].Spare || list[3].Spare {
 		t.Fatalf("accounts = %v", names)
 	}
 	if list[0].Bucket != "bench-s3-1" || list[0].AccessKey != "SIMS31" || len(list[0].SecretKey) != 40 || list[0].SecretKey == list[1].SecretKey {

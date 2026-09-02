@@ -27,7 +27,9 @@ type MaintenanceOptions struct {
 	PackGrace time.Duration // default 1h
 
 	// Automatic rebalancing, and repairing what was written while a
-	// backend rested for its daily limits (ADR-0037).
+	// backend rested for its daily limits (ADR-0037). Automatic
+	// rebalancing also runs as soon as an account is ticked for it or its
+	// daily limits change.
 	Rebalance  time.Duration // default 1h
 	WakeRested time.Duration // default 1m
 
@@ -113,6 +115,11 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 		}},
 	}
 
+	// Tasks that also run when asked, before their time.
+	asked := map[string]<-chan struct{}{
+		"rebalance": s.Redundancy.AutoRebalanceChecks(), // an account ticked for it
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -124,7 +131,7 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 			continue
 		}
 		wg.Add(1)
-		go func(name string, every time.Duration, run func(context.Context) error) {
+		go func(name string, every time.Duration, run func(context.Context) error, asked <-chan struct{}) {
 			defer wg.Done()
 			ticker := time.NewTicker(every)
 			defer ticker.Stop()
@@ -133,10 +140,11 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					report(name, run(ctx))
+				case <-asked: // nil, never, for most
 				}
+				report(name, run(ctx))
 			}
-		}(t.name, t.every, t.run)
+		}(t.name, t.every, t.run, asked[t.name])
 	}
 	wg.Wait()
 	return ctx.Err()

@@ -157,6 +157,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		minGain:         opts.RebalanceMinGain,
 		repairPending:   map[blockstore.BlockID]bool{},
 	}
+	s.rebal.check = make(chan struct{}, 1)
 	if s.now == nil {
 		s.now = time.Now
 	}

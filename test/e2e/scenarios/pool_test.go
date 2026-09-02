@@ -1,0 +1,414 @@
+package scenarios
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+)
+
+// The pool suite (run.sh pool, topologies/pool.yaml): four Google Drive
+// accounts of 4 GiB, which report their size the way Google does, and a
+// fifth of 12 GiB registered but kept out of the pool. With the owner's
+// reserve of 1 GiB on each, data fills them fast enough for rebalancing to
+// matter (ADR-0037).
+//
+// Each scenario writes its own files and makes its own room to gain -- an
+// account added, or one grown as when its owner buys storage -- and works
+// from the pool's figures as it finds them, whatever the scenarios before
+// it left.
+
+// TestPoolRebalanceAfterAddingAnAccount: a new, larger account joins a pool
+// whose accounts are filling up. Rebalance now moves data to it until the
+// free space is even, the room for data grows as the estimate said, the old
+// copies are gone from the clouds, and every file reads back. A second run
+// has nothing to move. The account stays in the pool afterwards: draining
+// it out again would take as long as the scenario.
+func TestPoolRebalanceAfterAddingAnAccount(t *testing.T) {
+	r := bench.Start(t, "pool", "clouds", "tritond")
+	spare := spareDrive(r)
+	set := writeFiles(r, "pool/added", 64, 32<<20) // 2 GiB
+	if _, ok := pool(r).Account(spare); ok {
+		r.Fatalf("%s is in the pool already", spare)
+	}
+	if err := bench.API(r.Ctx, "POST", "/api/pool/accounts", map[string]string{"account": spare}, nil); err != nil {
+		r.Fatalf("adding %s to the pool: %v", spare, err)
+	}
+	before := pool(r)
+	if a, ok := before.Account(spare); !ok || a.Stored != 0 || a.Target <= 0 {
+		r.Fatalf("%s in the pool: %+v, want empty with data to take", spare, a)
+	}
+	rebalanceNow(r, before)
+	readBack(r, set, "pool/added")
+}
+
+// TestPoolRebalanceAfterAnAccountGrows: an account in the pool grows by
+// 8 GiB, as when its owner buys storage or deletes their own files, and a
+// refresh shows the pool at once. Rebalance now fills it as the estimate
+// said, and every file reads back. The account shrinks back by as much
+// afterwards, keeping what it took.
+func TestPoolRebalanceAfterAnAccountGrows(t *testing.T) {
+	r := bench.Start(t, "pool", "clouds", "tritond")
+	set := writeFiles(r, "pool/grown", 32, 32<<20) // 1 GiB
+	grow(r, "drive-1", 8<<30)
+	before := pool(r)
+	if a, _ := before.Account("drive-1"); a.Target-a.Stored < 64<<20 {
+		r.Fatalf("drive-1 grew but is to take %s", mib(a.Target-a.Stored))
+	}
+	rebalanceNow(r, before)
+	readBack(r, set, "pool/grown")
+}
+
+// TestPoolRebalancePausesAtDailyLimits: the accounts rebalancing fills have
+// daily upload limits that let half the move through today. Rebalance now
+// stops at 90% of each limit, keeping the rest for files, and waits for the
+// next UTC day; when the limits rise it goes on at once and finishes.
+func TestPoolRebalancePausesAtDailyLimits(t *testing.T) {
+	r := bench.Start(t, "pool", "clouds", "tritond")
+	ctx := r.Ctx
+	set := writeFiles(r, "pool/limited", 16, 32<<20) // 512 MiB
+	grow(r, "drive-2", 8<<30)
+	before := pool(r)
+	sp := *before.Space
+	if sp.Gain() < 256<<20 {
+		r.Fatalf("nothing to gain: %s of room, %s after rebalancing", mib(sp.Room), mib(sp.After))
+	}
+	// Each account rebalancing fills may take half its share today:
+	// 90% of the limit, less what it took today already.
+	limits := map[string]int64{}
+	var half int64
+	for _, a := range before.Accounts {
+		if take := a.Target - a.Stored; take >= 64<<20 {
+			limits[a.Name] = (a.Today.BytesUp + take/2) * 10 / 9
+			half += take / 2
+			if err := bench.UpdateAccount(ctx, a.Name, map[string]any{"daily_upload": limits[a.Name]}); err != nil {
+				r.Fatalf("limiting %s: %v", a.Name, err)
+			}
+			was := a.DailyUpload
+			t.Cleanup(func() { bench.UpdateAccount(context.Background(), a.Name, map[string]any{"daily_upload": was}) })
+		}
+	}
+	if _, ok := limits["drive-2"]; !ok {
+		r.Fatalf("drive-2 grew but rebalancing would not fill it: %+v", before.Accounts)
+	}
+	t.Cleanup(func() { bench.API(context.Background(), "DELETE", "/api/pool/rebalance", nil, nil) })
+
+	start := time.Now()
+	if err := bench.API(ctx, "POST", "/api/pool/rebalance", nil, nil); err != nil {
+		r.Fatalf("Rebalance now: %v", err)
+	}
+	paused, err := bench.WaitRebalance(ctx, 15*time.Minute, func(run runner.RebalanceRun) bool {
+		return run.Started.After(start.Add(-2*time.Second)) && (run.PausedUntil != nil || !run.Running)
+	})
+	if err != nil {
+		r.Fatalf("waiting for the run to pause: %v", err)
+	}
+	run := *paused.Space.Rebalance
+	r.Record(runner.Measure{What: "rebalance to the limits", Bytes: run.Moved, Seconds: time.Since(start).Seconds()})
+	if !run.Running || run.PausedUntil == nil || !run.PausedUntil.Equal(runner.NextUTCDay(time.Now())) {
+		r.Fatalf("the run is %+v, want paused until %s", run, runner.NextUTCDay(time.Now()))
+	}
+	if run.Moved < half/2 || run.Moved > half+64<<20 {
+		r.Errorf("it moved %s before pausing, want about %s", mib(run.Moved), mib(half))
+	}
+	for name, limit := range limits {
+		a, _ := paused.Account(name)
+		if a.Today.BytesUp > limit*9/10+16<<20 {
+			r.Errorf("%s took %s today, past 90%% of its %s limit", name, mib(a.Today.BytesUp), mib(limit))
+		}
+		if a.Rest != nil {
+			r.Errorf("%s rests %+v: rebalancing left nothing for files", name, *a.Rest)
+		}
+	}
+
+	// The limits rise: the run goes on without waiting for the day.
+	start = time.Now()
+	for name := range limits {
+		a, _ := before.Account(name)
+		if err := bench.UpdateAccount(ctx, name, map[string]any{"daily_upload": a.DailyUpload}); err != nil {
+			r.Fatalf("raising %s's limit: %v", name, err)
+		}
+	}
+	done, err := bench.WaitRebalance(ctx, 15*time.Minute, func(run runner.RebalanceRun) bool { return !run.Running })
+	if err != nil {
+		r.Fatalf("waiting for the run to finish: %v", err)
+	}
+	run = *done.Space.Rebalance
+	r.Record(runner.Measure{What: "rebalance the rest", Bytes: run.Moved, Seconds: time.Since(start).Seconds()})
+	if run.Stopped != "balanced" || run.Error != "" || run.Moved < run.ToMove*8/10 {
+		r.Errorf("after the limits rose the run ended %+v", run)
+	}
+	readBack(r, set, "pool/limited")
+}
+
+// TestPoolAutoRebalance: an account grows, and three accounts -- the grown
+// one among them -- are ticked for automatic rebalancing. Ticking starts a
+// check at once, not on the hour; it moves data between the ticked
+// accounts only, and adds at least the 1 GiB of room it waits for.
+func TestPoolAutoRebalance(t *testing.T) {
+	r := bench.Start(t, "pool", "clouds", "tritond")
+	ctx := r.Ctx
+	set := writeFiles(r, "pool/auto", 16, 32<<20) // 512 MiB
+	grow(r, "drive-3", 8<<30)
+	// The grown account last: between the other two there is no room to
+	// gain, so one run starts, once all three are ticked.
+	ticked := []string{"drive-1", "drive-4", "drive-3"}
+	before := pool(r)
+	stored := cloudStored(r)
+	t.Cleanup(func() {
+		for _, name := range ticked {
+			bench.UpdateAccount(context.Background(), name, map[string]any{"auto_rebalance": false})
+		}
+	})
+	start := time.Now()
+	for _, name := range ticked {
+		if err := bench.UpdateAccount(ctx, name, map[string]any{"auto_rebalance": true}); err != nil {
+			r.Fatalf("ticking %s: %v", name, err)
+		}
+	}
+	p, err := bench.WaitRebalance(ctx, time.Minute, func(run runner.RebalanceRun) bool {
+		return run.Auto && run.Started.After(start.Add(-2*time.Second))
+	})
+	if err != nil {
+		gain := int64(0)
+		if p.Space != nil {
+			gain = p.Space.AutoGain()
+		}
+		r.Fatalf("no automatic run a minute after ticking %v (it would add %s of room): %v", ticked, mib(gain), err)
+	}
+	if p, err = bench.WaitRebalance(ctx, 15*time.Minute, func(run runner.RebalanceRun) bool { return !run.Running }); err != nil {
+		r.Fatalf("waiting for the automatic run: %v", err)
+	}
+	run := *p.Space.Rebalance
+	r.Record(runner.Measure{What: "automatic rebalance", Bytes: run.Moved, Seconds: time.Since(start).Seconds()})
+	if !run.Auto || run.Stopped != "balanced" || run.Error != "" || run.Moved == 0 {
+		r.Fatalf("the automatic run ended %+v", run)
+	}
+	if grew := p.Space.Room - before.Space.Room; grew < 1<<30 {
+		r.Errorf("the room grew by %s, less than the 1 GiB automatic rebalancing waits for", mib(grew))
+	}
+	// Only the ticked accounts' clouds hold more or less; 32 MiB allows
+	// for snapshots.
+	now := cloudStored(r)
+	var gained, lost int64
+	for name, s := range now {
+		d := s - stored[name]
+		switch {
+		case isIn(name, ticked) && d > 0:
+			gained += d
+		case isIn(name, ticked):
+			lost -= d
+		case d > 32<<20 || -d > 32<<20:
+			r.Errorf("%s is not ticked, yet its cloud holds %s more", name, mib(d))
+		}
+	}
+	if !near(gained, run.Moved) || !near(lost, run.Moved) {
+		r.Errorf("the ticked accounts' clouds gained %s and lost %s; the run moved %s", mib(gained), mib(lost), mib(run.Moved))
+	}
+	readBack(r, set, "pool/auto")
+}
+
+// rebalanceNow runs Rebalance now on a pool that has room to gain, as
+// before shows it, and checks the run: it ends balanced, having moved about
+// what the estimate said, from the accounts over their target to those
+// under it, in the clouds too; the room is what the estimate said; no block
+// is degraded; nothing is left to gain; and a second run has next to
+// nothing to move.
+func rebalanceNow(r *runner.Run, before runner.Pool) {
+	r.T.Helper()
+	sp := *before.Space
+	if sp.Gain() < 256<<20 || sp.ToMove <= 0 {
+		r.Fatalf("nothing to gain: %s of room, %s after rebalancing, %s to move", mib(sp.Room), mib(sp.After), mib(sp.ToMove))
+	}
+	under := map[string]bool{}
+	for _, a := range before.Accounts {
+		under[a.Name] = a.Target > a.Stored
+	}
+	stored := cloudStored(r)
+	run := rebalance(r, "rebalance")
+	if run.Stopped != "balanced" || run.Error != "" {
+		r.Fatalf("the run ended %+v", run)
+	}
+	if run.Moved < sp.ToMove*8/10 || run.Moved > sp.ToMove+sp.ToMove/10 {
+		r.Errorf("it moved %s, %s estimated", mib(run.Moved), mib(sp.ToMove))
+	}
+	after := pool(r)
+	r.T.Logf("moved %s of %s estimated; room %s -> %s (%s estimated); left: %s to gain, %s to move",
+		mib(run.Moved), mib(sp.ToMove), mib(sp.Room), mib(after.Space.Room), mib(sp.After), mib(after.Space.Gain()), mib(after.Space.ToMove))
+	if d := after.Space.Room - sp.After; d > slack(sp.After, 0)+64<<20 || -d > slack(sp.After, 0)+64<<20 {
+		r.Errorf("the room is %s, %s estimated", mib(after.Space.Room), mib(sp.After))
+	}
+	if after.DegradedBlocks != 0 {
+		r.Errorf("%d blocks degraded after rebalancing", after.DegradedBlocks)
+	}
+	// The Space card offers what is more than 1 MiB.
+	if after.Space.Gain() > 1<<20 {
+		r.Errorf("after the run the pool still has %s to gain, %s to move", mib(after.Space.Gain()), mib(after.Space.ToMove))
+	}
+	var gained, lost int64
+	for name, s := range cloudStored(r) {
+		if d := s - stored[name]; under[name] {
+			gained += d
+		} else {
+			lost -= d
+		}
+	}
+	if !near(gained, run.Moved) || !near(lost, run.Moved) {
+		r.Errorf("the clouds under target gained %s and those over it lost %s; the run moved %s", mib(gained), mib(lost), mib(run.Moved))
+	}
+	if again := rebalance(r, "rebalance again"); again.Stopped != "balanced" || again.Moved > 16<<20 {
+		r.Errorf("a second run ended %+v", again)
+	}
+}
+
+// rebalance starts Rebalance now and waits for the run to end.
+func rebalance(r *runner.Run, what string) runner.RebalanceRun {
+	r.T.Helper()
+	var run runner.RebalanceRun
+	m := r.Measure(what, 0, 0, func() (runner.Ops, error) {
+		start := time.Now()
+		if err := r.B.API(r.Ctx, "POST", "/api/pool/rebalance", nil, nil); err != nil {
+			return nil, err
+		}
+		p, err := r.B.WaitRebalance(r.Ctx, 20*time.Minute, func(run runner.RebalanceRun) bool {
+			return !run.Running && run.Started.After(start.Add(-2*time.Second))
+		})
+		if err == nil {
+			run = *p.Space.Rebalance
+		}
+		return nil, err
+	})
+	m.Bytes = run.Moved
+	return run
+}
+
+// grow makes a Drive account larger in cloudsim, as when its owner buys
+// storage or deletes their own files, and refreshes it in TritonDrive so
+// the pool sees the new size at once. Afterwards it shrinks back by as
+// much: the account keeps what rebalancing moved to it, and has that much
+// less free space than before.
+func grow(r *runner.Run, name string, by int64) {
+	r.T.Helper()
+	c := cloudAccount(r, name)
+	quota := sizeOf(c.Conditions["quota"])
+	if quota <= 0 {
+		r.Fatalf("%s has no size to grow", name)
+	}
+	if err := r.B.SetConditions(r.Ctx, name, map[string]any{"quota": quota + by}); err != nil {
+		r.Fatalf("growing %s: %v", name, err)
+	}
+	r.T.Cleanup(func() { r.B.SetConditions(context.Background(), name, map[string]any{"quota": quota}) })
+	if err := r.B.RefreshAccount(r.Ctx, name); err != nil {
+		r.Fatalf("refreshing %s: %v", name, err)
+	}
+	if a := poolAccount(r, name); a.Total != quota+by {
+		r.Fatalf("after a refresh TritonDrive sees %s at %s, want %s", name, mib(a.Total), mib(quota+by))
+	}
+}
+
+// writeFiles writes n files of size through the web app to remote, and
+// waits until they are all in the clouds.
+func writeFiles(r *runner.Run, remote string, n int, size int64) runner.Set {
+	r.T.Helper()
+	sizes := map[string]int64{}
+	for i := range n {
+		sizes[fmt.Sprintf("file-%03d.bin", i)] = size
+	}
+	set, err := runner.MakeSet(r.Dir("files"), sizes)
+	if err != nil {
+		r.Fatalf("making the files: %v", err)
+	}
+	web := r.B.WebApp()
+	r.Measure("write", n, set.Bytes(), func() (runner.Ops, error) {
+		return web.Put(r.Ctx, runner.Job{Local: set.Dir, Remote: remote, Names: set.Names()})
+	})
+	if _, err := r.B.Settle(r.Ctx, 10*time.Minute); err != nil {
+		r.Fatalf("after writing: %v", err)
+	}
+	r.Res.Files, r.Res.Bytes = n, set.Bytes()
+	return set
+}
+
+// readBack reads a set back through the web app, cold, and checks every
+// byte: the cache holds none of it after the restart.
+func readBack(r *runner.Run, set runner.Set, remote string) {
+	r.T.Helper()
+	r.RestartCold()
+	back := r.Dir("back")
+	r.Measure("read cold", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return r.B.WebApp().Get(r.Ctx, runner.Job{Local: back, Remote: remote, Names: set.Names()})
+	})
+	if err := set.Verify(back); err != nil {
+		r.Fatalf("read back: %v", err)
+	}
+}
+
+// spareDrive is the Drive account the topology keeps out of the pool.
+func spareDrive(r *runner.Run) string {
+	r.T.Helper()
+	clouds, err := r.B.CloudAccounts(r.Ctx)
+	if err != nil {
+		r.Fatalf("cloudsim's accounts: %v", err)
+	}
+	for _, c := range clouds {
+		if c.Spare {
+			return c.Name
+		}
+	}
+	r.T.Skip("the topology has no spare account")
+	return ""
+}
+
+func pool(r *runner.Run) runner.Pool {
+	r.T.Helper()
+	p, err := r.B.Pool(r.Ctx)
+	if err != nil || p.Space == nil {
+		r.Fatalf("the pool: %+v, %v", p.Space, err)
+	}
+	return p
+}
+
+// cloudStored is what each Drive account's cloud holds now.
+func cloudStored(r *runner.Run) map[string]int64 {
+	r.T.Helper()
+	clouds, err := r.B.CloudAccounts(r.Ctx)
+	if err != nil {
+		r.Fatalf("cloudsim's accounts: %v", err)
+	}
+	out := map[string]int64{}
+	for _, c := range clouds {
+		out[c.Name] = c.Stored
+	}
+	return out
+}
+
+// sizeOf reads a size from cloudsim's conditions: bytes, as a string.
+func sizeOf(v any) int64 {
+	switch v := v.(type) {
+	case string:
+		n, _ := strconv.ParseInt(v, 10, 64)
+		return n
+	case float64:
+		return int64(v)
+	}
+	return 0
+}
+
+// near reports whether a cloud's count of bytes moved is the run's, give or
+// take 2% and 32 MiB for snapshots.
+func near(cloud, moved int64) bool {
+	d := cloud - moved
+	return d <= moved/50+32<<20 && -d <= moved/50+32<<20
+}
+
+func isIn(name string, names []string) bool {
+	for _, n := range names {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
