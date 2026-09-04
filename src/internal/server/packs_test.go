@@ -50,7 +50,7 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 		s.Setup(ctx, "admin", "correct horse")
 		names := []string{"m1", "m2", "m3"}
 		for _, n := range names {
-			if _, err := s.AddAccount(ctx, AccountRequest{Name: n, Provider: "memory", Settings: map[string]string{"latency": "50ms"}}); err != nil {
+			if _, err := s.AddAccount(ctx, AccountRequest{Name: n, Provider: "memory", Settings: map[string]string{"latency": "50ms"}, Quota: 1 << 40}); err != nil {
 				t.Fatal(err)
 			}
 		}

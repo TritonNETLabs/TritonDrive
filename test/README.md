@@ -55,6 +55,9 @@ its own that never imports TritonDrive's code. `make e2e-smoke` (or
 cold and warm, under cloud profiles, fio, browsing, files crossing
 protocols, and many clients at once, under two hours (`E2E_SCALE=0.05` for a
 quick run); `test/e2e/baselines/` keeps a run's figures.
+`make e2e-pool` fills four Drive accounts and checks rebalancing and the
+daily limits: after adding an account, after an account grows, pausing at
+a day's limit, and automatic rebalancing, in about five minutes.
 `make e2e-conformance` runs TritonDrive's S3 and Drive drivers against
 cloudsim: `backendtest`, and the error each fault becomes (`TestCloudsim`,
 which skips without `TD_CLOUDSIM`). Its [README](e2e/README.md) says what

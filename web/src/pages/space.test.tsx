@@ -19,7 +19,7 @@ function day(d: string, extra: Partial<Day> = {}): Day {
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "gdrive", domain: `g/${name}`, quota: 0, in_pool: true, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: 30 * GB, shards: 3, healthy: true,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 30 * GB, shards: 3, healthy: true,
     daily_upload: 750 * GB, daily_download: 10 * 1024 * GB, auto_rebalance: false, reserve: 2 * GB, target: 30 * GB, auto_target: 30 * GB,
     today: day("2026-11-30"),
     ...extra,
@@ -104,11 +104,26 @@ describe("space", () => {
     expect(screen.getByText("Nothing")).toBeInTheDocument();
     expect(screen.getByText(/Nothing to move now\. Automatic rebalancing finished .* after moving 5.00 GB\./)).toBeInTheDocument();
     expect(screen.getByText(/Tick accounts to let TritonDrive rebalance them on its own/)).toBeInTheDocument();
+    expect(screen.queryByText(/no size/)).not.toBeInTheDocument();
+  });
+
+  it("says why rebalancing gains nothing while members have no size", () => {
+    const members = [account("a"), account("b", { total: 0, free: -1, needs_size: true }), account("c", { total: 0, free: -1, needs_size: true })];
+    const { unmount } = render(<SpaceCard pool={pool(members, space({ after: 100 * GB }))} onChanged={() => {}} />);
+    expect(screen.getByText("Nothing")).toBeInTheDocument();
+    expect(screen.getByText("until every account has a size")).toBeInTheDocument();
+    expect(screen.getByText("b, c have no size.")).toBeInTheDocument();
+    expect(screen.getByText(/They report none, so the pool can't count their room, and rebalancing would fill them as if they never ran out\. Set the most/)).toBeInTheDocument();
+    expect(screen.getAllByText(/· no size set/)).toHaveLength(2);
+    unmount();
+    // Enough of them for any stripe: the room is unlimited.
+    render(<SpaceCard pool={pool(members.slice(1), space({ room: -1, after: -1, auto_after: -1 }))} onChanged={() => {}} />);
+    expect(screen.getByText(/which leaves the pool's room unlimited and nothing for rebalancing to even out/)).toBeInTheDocument();
   });
 });
 
 describe("limits and traffic", () => {
-  const google: Provider = { id: "gdrive", label: "Google Drive", description: "", oauth: true, fields: null, daily_upload: 750 * GB, daily_download: 10 * 1024 * GB };
+  const google: Provider = { id: "gdrive", label: "Google Drive", description: "", oauth: true, fields: null, reports_size: true, daily_upload: 750 * GB, daily_download: 10 * 1024 * GB };
 
   it("sets daily limits with the provider's shown, and shows today's traffic", async () => {
     const calls = fakeServer({
@@ -131,7 +146,7 @@ describe("limits and traffic", () => {
     await user.clear(within(dialog).getByLabelText(/Daily download limit/));
     await user.type(within(dialog).getByLabelText(/Daily download limit/), "much");
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter sizes such as 500 GB");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Enter the daily limits as sizes such as 500 GB");
     await user.clear(within(dialog).getByLabelText(/Daily download limit/));
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 0, daily_upload: 500 * GB, daily_download: 0 }));

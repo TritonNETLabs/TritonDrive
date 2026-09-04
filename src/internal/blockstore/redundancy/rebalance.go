@@ -25,11 +25,14 @@ import (
 // what the destination lacks of its own come to more than the shard, so
 // the sum of each backend's distance from its target, squared, falls with
 // every move and a run cannot go round in circles. Moves go from backends
-// over their target by half a shard or more. Near the end, the blocks a
-// backend under its target lacks may be held only by backends at their
-// target, while those over it hold only blocks it has: then, and only
-// then, a backend within half a shard of its target gives one up, and
-// takes another from one over.
+// over their target by half a shard or more to backends under theirs by as
+// much. Near the end, the blocks a backend under its target lacks may be
+// held only by backends near their target, while those over it hold only
+// blocks it has: then, and only then, the half shards drop. A backend
+// within half a shard of its target may give one up, and one less than
+// half a shard under it may take one: the backend over its target passes
+// a shard to one a little under its target, which then gives the backend
+// that lacks blocks one of them.
 
 // RebalanceOptions controls Rebalance.
 type RebalanceOptions struct {
@@ -286,7 +289,8 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 	// a move left another backend short -- a source is worth trying again.
 	tried := map[string]string{}
 	// relaxed: nothing over its target could move, so a backend within
-	// half a shard of its target may give one up.
+	// half a shard of its target may give one up, and one less than half a
+	// shard under it may take one.
 	relaxed := false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -358,7 +362,7 @@ func (s *Store) rebalance(ctx context.Context, opts RebalanceOptions, sum Summar
 				fits := 0
 				for _, d := range dsts {
 					short := target[d] - s.usedOf(d)
-					if short < x/2 || over+short <= x || s.budget(d, true, opts.Auto) < x || s.available(d) < x {
+					if short < x/2 && !relaxed || over+short <= x || s.budget(d, true, opts.Auto) < x || s.available(d) < x {
 						continue
 					}
 					fits++

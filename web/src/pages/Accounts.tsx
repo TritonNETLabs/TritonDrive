@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { ChartColumn, ChevronRight, Cloud, Gauge, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, type Account, type Probe, type Provider } from "../api";
 import {
@@ -21,7 +21,7 @@ import {
   useLoad,
   useToast,
 } from "../components";
-import { formatAgo, formatBytes, formatFree, parseSize } from "../format";
+import { formatAgo, formatBytes, parseSize } from "../format";
 import { AccountSpeed, usePerformance } from "../speed";
 import { TodayLine, restText } from "./Space";
 import { TrafficDialog } from "./Traffic";
@@ -49,6 +49,17 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const added = query.get("added");
   const failed = query.get("error");
   const label = (id: string) => providers.data?.find((p) => p.id === id)?.label ?? id;
+
+  // A Google account that reports no limit is added after the sign-in;
+  // its size is asked for at once (ADR-0014).
+  const [askedSize, setAskedSize] = useState(false);
+  const addedAccount = accounts.data?.find((a) => a.name === added);
+  useEffect(() => {
+    if (!askedSize && addedAccount?.needs_size) {
+      setAskedSize(true);
+      setEditing(addedAccount);
+    }
+  }, [askedSize, addedAccount]);
 
   const refresh = async (a: Account) => {
     setRefreshing(a.name);
@@ -132,8 +143,8 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   <div className="fact-value">{a.in_pool ? formatBytes(a.stored) : "—"}</div>
                 </div>
                 <div>
-                  <div className="fact-label">Storage limit</div>
-                  <div className="fact-value">{a.quota > 0 ? formatBytes(a.quota) : "None"}</div>
+                  <div className="fact-label">Pool may store</div>
+                  <div className="fact-value">{a.quota > 0 ? formatBytes(a.quota) : a.needs_size ? "Not set" : "All it has free"}</div>
                 </div>
                 <div>
                   <div className="fact-label">Last checked</div>
@@ -144,6 +155,18 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                 <div className="fact-label">Today (UTC)</div>
                 <TodayLine account={a} />
               </div>
+              {a.needs_size && (
+                <Alert
+                  tone="warn"
+                  action={
+                    <Button size="sm" onClick={() => setEditing(a)}>
+                      Set a size
+                    </Button>
+                  }
+                >
+                  {noSize(a.provider)}. Set the most the pool may store here{a.in_pool ? ", so the pool can count its room" : " before adding it to the pool"}.
+                </Alert>
+              )}
               {a.rest && <Alert tone="warn">{restText(a.rest)}.</Alert>}
               {a.error && (
                 <Alert tone="bad">
@@ -193,9 +216,76 @@ function sizeText(n: number) {
   return n > 0 ? formatBytes(n) : "";
 }
 
+/** noSize says that an account reports no size of its own. */
+function noSize(provider: string) {
+  return provider === "gdrive" ? "Google reports no storage limit for this account" : provider === "s3" ? "S3 reports no size" : "This account reports no size";
+}
+
+const workspace = "For a Google Workspace account, Google reports the whole organisation's storage: set a size instead.";
+
+/** chosenSize reads a SizeField: 0 for all the account has free. */
+function chosenSize(reports: boolean, all: boolean, text: string): number {
+  if (reports && all) return 0;
+  const n = parseSize(text);
+  if (n === null || n <= 0) throw new Error("Enter the most the pool may store here as a size, such as 500 GB.");
+  return n;
+}
+
+/** SizeField asks how much the pool may store in an account: all it has
+ * free, for an account that reports its size, or up to a size. An account
+ * that reports none must be given a size (ADR-0014). */
+function SizeField({
+  reports,
+  all,
+  onAll,
+  size,
+  onSize,
+  allHelp,
+  sizeHelp,
+  autoFocus,
+}: {
+  reports: boolean;
+  all: boolean;
+  onAll: (all: boolean) => void;
+  size: string;
+  onSize: (v: string) => void;
+  allHelp: ReactNode;
+  sizeHelp?: ReactNode;
+  autoFocus?: boolean;
+}) {
+  if (!reports) {
+    return <TextField label="Most the pool may store here" value={size} onChange={onSize} placeholder="500 GB" required help={sizeHelp} autoFocus={autoFocus} />;
+  }
+  const choices = [
+    { all: true, title: "All the space the account has free", help: allHelp },
+    { all: false, title: "Up to a size", help: "However much the account has, the pool stores no more than this." },
+  ];
+  return (
+    <>
+      <fieldset>
+        <legend>How much the pool may store here</legend>
+        <div className="choices">
+          {choices.map((c) => (
+            <label key={String(c.all)} className={`choice${all === c.all ? " selected" : ""}`}>
+              <input type="radio" name="pool-size" checked={all === c.all} onChange={() => onAll(c.all)} />
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span className="choice-title">{c.title}</span>
+                <small>{c.help}</small>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      {!all && <TextField label="Most the pool may store here" value={size} onChange={onSize} placeholder="500 GB" required autoFocus />}
+    </>
+  );
+}
+
 /** LimitsDialog sets what the pool may store in an account, and the
  * provider's daily transfer limits (ADR-0037). */
 function LimitsDialog({ account, provider, onClose, onSaved }: { account: Account; provider?: Provider; onClose: () => void; onSaved: () => void }) {
+  const reports = account.total > 0;
+  const [all, setAll] = useState(account.quota <= 0);
   const [quota, setQuota] = useState(sizeText(account.quota));
   const [up, setUp] = useState(sizeText(account.daily_upload));
   const [down, setDown] = useState(sizeText(account.daily_download));
@@ -205,14 +295,22 @@ function LimitsDialog({ account, provider, onClose, onSaved }: { account: Accoun
     provider?.daily_upload || provider?.daily_download
       ? `${provider.label} allows ${formatBytes(provider.daily_upload ?? 0)} of uploads and about ${formatBytes(provider.daily_download ?? 0)} of downloads a day.`
       : "Leave them empty if the provider sets none.";
+  const reported = `${provider?.label ?? "The provider"} reports ${formatBytes(account.total)}, ${formatBytes(account.free)} free. A little of it, 2% and at least 1 GB, stays free for the owner.`;
   const save = async (e: FormEvent) => {
     e.preventDefault();
-    const sizes = [quota, up, down].map(parseSize);
-    if (sizes.some((n) => n === null)) {
-      act.setError("Enter sizes such as 500 GB, or leave a field empty for no limit.");
+    let q: number;
+    try {
+      q = chosenSize(reports, all, quota);
+    } catch (err) {
+      act.setError(err instanceof Error ? err.message : String(err));
       return;
     }
-    const [q, u, d] = sizes as number[];
+    const sizes = [up, down].map(parseSize);
+    if (sizes.some((n) => n === null)) {
+      act.setError("Enter the daily limits as sizes such as 500 GB, or leave them empty for none.");
+      return;
+    }
+    const [u, d] = sizes as number[];
     if (
       await act.run(async () => {
         await api.updateAccount(account.name, { quota: q, daily_upload: u, daily_download: d });
@@ -227,7 +325,16 @@ function LimitsDialog({ account, provider, onClose, onSaved }: { account: Accoun
     <Modal title={`Limits for ${account.name}`} description="What the pool may store here, and how much the provider lets the account move in a day." icon={Gauge} onClose={onClose}>
       <form onSubmit={save}>
         <div className="modal-body">
-          <TextField label="Most the pool may store here" value={quota} onChange={setQuota} placeholder="No limit" help="For example 500 GB. Leave it empty to use all the free space." autoFocus />
+          <SizeField
+            reports={reports}
+            all={all}
+            onAll={setAll}
+            size={quota}
+            onSize={setQuota}
+            allHelp={account.provider === "gdrive" ? `${reported} ${workspace}` : reported}
+            sizeHelp={`${noSize(account.provider)}, so set how much TritonDrive may store in it, for example 500 GB.`}
+            autoFocus
+          />
           <TextField label="Daily upload limit" value={up} onChange={setUp} placeholder="No limit" help={defaults} />
           <TextField label="Daily download limit" value={down} onChange={setDown} placeholder="No limit" />
           <p className="muted small" style={{ margin: 0 }}>
@@ -254,6 +361,7 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
   const [provider, setProvider] = useState<Provider | null>(null);
   const [name, setName] = useState("");
   const [settings, setSettings] = useState<Record<string, string>>({});
+  const [all, setAll] = useState(true);
   const [quota, setQuota] = useState("");
   const [probe, setProbe] = useState<Probe | null>(null);
   const act = useAction();
@@ -288,11 +396,11 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
     for (const [k, v] of Object.entries(settings)) if (v !== "" && v !== "false") out[k] = v;
     return out;
   };
-  const limit = () => {
-    const q = parseSize(quota);
-    if (q === null) throw new Error("Enter the limit as a size such as 500 GB, or leave it empty.");
-    return q;
-  };
+  const limit = () => chosenSize(provider.reports_size, all, quota);
+  const allHelp =
+    provider.id === "gdrive"
+      ? `As much as Google reports free, less 2% (at least 1 GB) kept for the owner. If Google reports no limit, you'll be asked for a size. ${workspace}`
+      : "As much as the account reports free, less 2% (at least 1 GB) kept for the owner.";
   const test = () => act.run(async () => setProbe(await api.testAccount(provider.id, values())));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -328,11 +436,19 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
               />
             ),
           )}
-          <TextField label="Most the pool may store here" value={quota} onChange={setQuota} placeholder="No limit" help="Optional, for example 200 GB." />
+          <SizeField
+            reports={provider.reports_size}
+            all={all}
+            onAll={setAll}
+            size={quota}
+            onSize={setQuota}
+            allHelp={allHelp}
+            sizeHelp={`${provider.label} reports no size, so set how much TritonDrive may store in the account, for example 500 GB.`}
+          />
           {provider.oauth && <Alert>You'll be sent to Google to sign in and allow access, then brought back here.</Alert>}
           {probe && (
             <Alert tone="ok" title="Connected.">
-              {probe.total > 0 ? `${formatBytes(probe.free)} free of ${formatBytes(probe.total)}.` : `${formatFree(-1)}: the provider reports no capacity limit.`}
+              {probe.total > 0 ? `${formatBytes(probe.free)} free of ${formatBytes(probe.total)}.` : "It reports no size, so the pool needs one."}
               {probe.pools && probe.pools.length > 0 && " It already holds a TritonDrive pool, which you can import from the Storage pool page."}
             </Alert>
           )}

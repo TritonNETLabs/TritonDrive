@@ -21,6 +21,7 @@ const folder: Provider = {
   label: "Local or mounted folder",
   description: "A directory on this server.",
   oauth: false,
+  reports_size: true,
   fields: [{ key: "path", label: "Folder path", kind: "text", required: true }],
 };
 const s3: Provider = {
@@ -28,18 +29,19 @@ const s3: Provider = {
   label: "S3-compatible storage",
   description: "Buckets.",
   oauth: false,
+  reports_size: false,
   fields: [
     { key: "endpoint", label: "Endpoint", kind: "text", required: true },
     { key: "secret_key", label: "Secret access key", kind: "secret", required: true },
     { key: "path_style", label: "Path-style requests", kind: "bool", required: false },
   ],
 };
-const google: Provider = { id: "gdrive", label: "Google Drive", description: "Sign in with Google.", oauth: true, fields: null };
+const google: Provider = { id: "gdrive", label: "Google Drive", description: "Sign in with Google.", oauth: true, fields: null, reports_size: true };
 
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "folder", domain: `folder/${name}`, quota: 0, in_pool: false, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, created: "", stored: 0, shards: 0, healthy: true,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 0, shards: 0, healthy: true,
     daily_upload: 0, daily_download: 0, auto_rebalance: false, reserve: 0, target: 0, auto_target: 0,
     today: { day: "2026-11-30", bytes_up: 0, bytes_down: 0, upkeep_up: 0, upkeep_down: 0, upload_bps: 0, download_bps: 0, requests: 0, errors: 0, throttled: 0 },
     ...extra,
@@ -75,7 +77,7 @@ describe("Accounts", () => {
     expect(within(card).getByText("60.0 GB")).toBeInTheDocument();
     expect(within(card).getByText("40.0 GB of 100 GB used")).toBeInTheDocument();
     expect(within(card).getByText("5.00 GB")).toBeInTheDocument(); // pool data
-    expect(within(card).getByText("50.0 GB")).toBeInTheDocument(); // storage limit
+    expect(within(card).getByText("50.0 GB")).toBeInTheDocument(); // the pool may store
     expect(within(card).getByRole("meter")).toHaveAccessibleName("40.0 GB of 100 GB used");
     expect(screen.getByText(/Account “g1” was added/)).toBeInTheDocument();
 
@@ -88,6 +90,10 @@ describe("Accounts", () => {
     await user.click(within(dialog).getByRole("button", { name: "Test connection" }));
     expect(await within(dialog).findByText(/1.00 GB free of 2.00 GB/)).toBeInTheDocument();
     expect(within(dialog).getByText(/already holds a TritonDrive pool/)).toBeInTheDocument();
+    // A folder reports its size: all its free space, unless a size is set.
+    expect(within(dialog).getByRole("radio", { name: /All the space the account has free/ })).toBeChecked();
+    expect(within(dialog).queryByLabelText(/Most the pool may store here/)).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("radio", { name: /Up to a size/ }));
     await user.type(within(dialog).getByLabelText(/Most the pool may store here/), "lots");
     await user.click(within(dialog).getByRole("button", { name: "Add account" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("as a size");
@@ -132,8 +138,100 @@ describe("Accounts", () => {
     await user.click(screen.getAllByRole("button", { name: "Add account" })[0]);
     await user.click(screen.getByRole("button", { name: /Google Drive/ }));
     await user.type(screen.getByLabelText(/Account name/), "gdrive-alex");
+    expect(screen.getByRole("radio", { name: /All the space the account has free/ })).toHaveAccessibleName(/Google Workspace/);
     await user.click(screen.getByRole("button", { name: "Sign in with Google" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o?x"));
+  });
+
+  it("adds an S3 account only with a size", async () => {
+    let list: Account[] = [];
+    const calls = fakeServer({
+      "GET /api/accounts": () => list,
+      "GET /api/providers": [s3],
+      "POST /api/accounts": (body: unknown) => {
+        const b = body as { name: string; quota: number };
+        list = [account(b.name, { provider: "s3", total: 0, used: 0, free: -1, quota: b.quota })];
+        return list[0];
+      },
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0]);
+    await user.click(screen.getByRole("button", { name: /S3-compatible storage/ }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument(); // no "all it has free"
+    expect(within(dialog).getByText(/S3-compatible storage reports no size/)).toBeInTheDocument();
+    const size = within(dialog).getByLabelText(/Most the pool may store here/);
+    expect(size).toBeRequired();
+    await user.type(within(dialog).getByLabelText(/Account name/), "r2");
+    await user.type(within(dialog).getByLabelText(/Endpoint/), "r2.example.com");
+    await user.type(within(dialog).getByLabelText(/Secret access key/), "s3cr3t");
+    fireEvent.submit(size.closest("form") as HTMLFormElement); // past the browser's own check of the field
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("as a size");
+    expect(calls.some((c) => c.method === "POST" && c.path === "/api/accounts")).toBe(false);
+    await user.type(size, "500 GB");
+    await user.click(within(dialog).getByRole("button", { name: "Add account" }));
+    const card = await screen.findByRole("article", { name: "r2" });
+    expect(within(card).getByText("500 GB")).toBeInTheDocument(); // the pool may store
+    expect(calls.find((c) => c.method === "POST" && c.path === "/api/accounts")?.body).toMatchObject({ name: "r2", provider: "s3", quota: 500 * GB });
+  });
+
+  it("asks for the size of a Google account that reports no limit, once signed in", async () => {
+    let list = [account("g1", { provider: "gdrive", domain: "google/g1@example.com", total: 0, used: GB, free: -1, needs_size: true })];
+    const calls = fakeServer({
+      "GET /api/accounts": () => list,
+      "GET /api/providers": [google],
+      "PATCH /api/accounts/g1": (body: unknown) => {
+        list = [account("g1", { provider: "gdrive", total: 0, used: GB, free: -1, quota: (body as { quota: number }).quota })];
+      },
+    });
+    render(<Accounts query={new URLSearchParams("added=g1")} />);
+    const dialog = await screen.findByRole("dialog", { name: "Limits for g1" });
+    expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+    expect(within(dialog).getByText(/Google reports no storage limit for this account, so set/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    fireEvent.submit(within(dialog).getByLabelText(/Most the pool may store here/).closest("form") as HTMLFormElement);
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("as a size");
+    await user.type(within(dialog).getByLabelText(/Most the pool may store here/), "1 TB");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 1024 ** 4, daily_upload: 0, daily_download: 0 });
+    const card = await screen.findByRole("article", { name: "g1" });
+    await waitFor(() => expect(within(card).queryByText(/Set the most the pool may store here/)).not.toBeInTheDocument());
+    expect(within(card).getByText("1.00 TB")).toBeInTheDocument();
+  });
+
+  it("warns about an account with no size, and sets one from its card", async () => {
+    fakeServer({
+      "GET /api/accounts": [account("g1", { provider: "gdrive", total: 0, free: -1, needs_size: true })],
+      "GET /api/providers": [google],
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const card = await screen.findByRole("article", { name: "g1" });
+    expect(within(card).getByText("Not set")).toBeInTheDocument();
+    expect(within(card).getByText(/Google reports no storage limit for this account. Set the most the pool may store here before adding it to the pool/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument(); // not just added: no dialog on its own
+    await userEvent.setup().click(within(card).getByRole("button", { name: "Set a size" }));
+    expect(screen.getByRole("dialog", { name: "Limits for g1" })).toBeInTheDocument();
+  });
+
+  it("goes back from a size to all the free space of an account that reports one", async () => {
+    const calls = fakeServer({
+      "GET /api/accounts": [account("disk1", { quota: 50 * GB })],
+      "GET /api/providers": [folder],
+      "PATCH /api/accounts/disk1": undefined,
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    await screen.findByRole("article", { name: "disk1" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for disk1", "Limits");
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("radio", { name: /Up to a size/ })).toBeChecked();
+    expect(within(dialog).getByLabelText(/Most the pool may store here/)).toHaveValue("50.0 GB");
+    expect(within(dialog).getByRole("radio", { name: /All the space/ })).toHaveAccessibleName(/reports 100 GB, 60.0 GB free/);
+    await user.click(within(dialog).getByRole("radio", { name: /All the space/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ quota: 0, daily_upload: 0, daily_download: 0 }));
   });
 
   it("refreshes, limits and removes accounts from the actions menu", async () => {
@@ -152,6 +250,7 @@ describe("Accounts", () => {
     expect(await screen.findByText("50.0 GB of 100 GB used")).toBeInTheDocument();
     expect(screen.queryByText(/Last check failed/)).not.toBeInTheDocument();
     await pick(user, "Actions for disk1", "Limits");
+    await user.click(screen.getByRole("radio", { name: /Up to a size/ }));
     await user.type(screen.getByLabelText(/Most the pool may store here/), "10 GB");
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(calls.some((c) => c.method === "PATCH")).toBe(true));
@@ -201,6 +300,33 @@ describe("Pool", () => {
     await user.click(screen.getByRole("button", { name: "Create pool" }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     expect(calls.find((c) => c.path === "/api/pool" && c.method === "POST")?.body).toEqual({ name: "home", accounts: ["a", "b"] });
+  });
+
+  it("keeps accounts with no size out of a new pool and points to their limits", async () => {
+    fakeServer({
+      "GET /api/pool": { exists: false },
+      "GET /api/accounts": [account("a"), account("s3", { provider: "s3", total: 0, free: -1, quota: 500 * GB }), account("g", { provider: "gdrive", total: 0, free: -1, needs_size: true })],
+      "GET /api/profiles": [profile("single", 1, true)],
+    });
+    render(<Pool onChange={() => {}} />);
+    expect(await screen.findByText("Create a new pool")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: /^a/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /^s3.*up to 500 GB/ })).toBeChecked();
+    const g = screen.getByRole("checkbox", { name: /^g.*Reports no size: set one under Cloud accounts first/ });
+    expect(g).not.toBeChecked();
+    expect(g).toBeDisabled();
+    expect(screen.getByText(/With 2 accounts volumes can use mirroring/)).toBeInTheDocument();
+  });
+
+  it("sends an account with no size to its limits instead of adding it to the pool", async () => {
+    fakeServer({
+      "GET /api/pool": { exists: true, name: "home", id: "p1", health: "healthy", accounts: [account("a", { in_pool: true })], blocks: 0, logical_bytes: 0, stored_bytes: 0, degraded_blocks: 0, repair_queue: 0 },
+      "GET /api/accounts": [account("a", { in_pool: true }), account("g", { provider: "gdrive", total: 0, free: -1, needs_size: true })],
+      "GET /api/profiles": [profile("single", 1, true)],
+    });
+    render(<Pool onChange={() => {}} />);
+    expect(await screen.findByRole("link", { name: "g: set its size first" })).toHaveAttribute("href", "#/accounts");
+    expect(screen.queryByRole("button", { name: "Add g to the pool" })).not.toBeInTheDocument();
   });
 
   it("shows a running pool, its work and profiles, and manages accounts", async () => {

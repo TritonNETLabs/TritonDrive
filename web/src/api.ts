@@ -143,6 +143,8 @@ export interface Provider {
   description: string;
   oauth: boolean;
   fields: Field[] | null;
+  /** The provider reports how much an account holds; without it (S3) an account is added with a size (ADR-0014). */
+  reports_size: boolean;
   /** Daily transfer limits a new account starts with (ADR-0037). */
   daily_upload?: number;
   daily_download?: number;
@@ -152,12 +154,16 @@ export interface Account {
   name: string;
   provider: string;
   domain: string;
+  /** The most the pool may store here; 0 is all the account has free. */
   quota: number;
   in_pool: boolean;
   draining: boolean;
+  /** The provider's report; total 0 when it reports no size. */
   total: number;
   used: number;
   free: number;
+  /** It reports no size and has none set: it cannot join the pool until it has one. */
+  needs_size: boolean;
   checked?: string;
   error?: string;
   created: string;

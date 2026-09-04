@@ -37,6 +37,11 @@ type Provider struct {
 	// OAuth providers sign in through the browser instead of fields.
 	OAuth  bool    `json:"oauth"`
 	Fields []Field `json:"fields"`
+	// ReportsSize is set for providers that report how much an account
+	// holds, as a disk or Google does. An account of one that does not,
+	// such as S3, is added with the most the pool may store in it
+	// (ADR-0014).
+	ReportsSize bool `json:"reports_size"`
 	// DailyUpload and DailyDownload are the daily transfer limits a new
 	// account starts with (ADR-0037); 0 is none.
 	DailyUpload   int64 `json:"daily_upload,omitempty"`
@@ -59,12 +64,16 @@ func builtinProviders() map[string]Provider {
 	return map[string]Provider{
 		gdrive.Provider: {
 			ID: gdrive.Provider, Label: "Google Drive", OAuth: true,
+			// Google reports an account's storage, but not when it has no
+			// limit: such an account needs a size after the sign-in.
+			ReportsSize: true,
 			// Google lets an account upload 750 GiB a day; downloads stop
 			// at about 10 TiB, a limit it does not publish.
 			DailyUpload: 750 << 30, DailyDownload: 10 << 40,
 			Description: "Sign in with Google. TritonDrive keeps its encrypted data in the account's hidden application folder and cannot see your own files.",
 		},
 		"s3": {
+			// S3 has no way to ask how much a bucket may hold.
 			ID: "s3", Label: "S3-compatible storage",
 			Description: "Amazon S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO and other S3-compatible services.",
 			Fields: []Field{
@@ -90,7 +99,7 @@ func builtinProviders() map[string]Provider {
 			},
 		},
 		"folder": {
-			ID: "folder", Label: "Local or mounted folder",
+			ID: "folder", Label: "Local or mounted folder", ReportsSize: true,
 			Description: "A directory on this server: a second disk, a USB drive or a network mount.",
 			Fields: []Field{
 				{Key: "path", Label: "Folder path", Kind: "text", Required: true, Placeholder: "/mnt/disk2/tritondrive",
@@ -127,7 +136,8 @@ type Account struct {
 	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	Domain   string `json:"domain"`
-	// Quota is the most the pool may store in the account; 0 = no limit.
+	// Quota is the most the pool may store in the account; 0 = as much as
+	// the account has free.
 	Quota    int64 `json:"quota"`
 	InPool   bool  `json:"in_pool"`
 	Draining bool  `json:"draining"`
@@ -136,6 +146,10 @@ type Account struct {
 	Total int64 `json:"total"`
 	Used  int64 `json:"used"`
 	Free  int64 `json:"free"`
+	// NeedsSize is set when the account reports no size and has no Quota:
+	// the pool could not count its room, so it cannot join the pool until
+	// it is given one (ADR-0014).
+	NeedsSize bool `json:"needs_size"`
 	// Checked is when the account was last reached; Error why it failed.
 	Checked *time.Time `json:"checked,omitempty"`
 	Error   string     `json:"error,omitempty"`
@@ -274,20 +288,29 @@ func (s *Server) AddAccount(ctx context.Context, req AccountRequest) (Account, e
 	if err != nil {
 		return Account{}, err
 	}
+	if !p.ReportsSize && req.Quota == 0 {
+		return Account{}, invalid("%s reports no size: set the most the pool may store in the account", p.Label)
+	}
 	domain, err := p.Domain(settings)
 	if err != nil {
 		return Account{}, err
 	}
-	return s.register(ctx, req.Name, p.ID, domain, settings, req.Quota)
+	return s.register(ctx, req.Name, p.ID, domain, settings, req.Quota, false)
 }
 
-func (s *Server) register(ctx context.Context, name, provider, domain string, settings map[string]string, quota int64) (Account, error) {
+// register probes an account and records it. An account that reports no
+// size needs a quota, unless sizeLater: one signed in to already, whose
+// size the administrator is asked for next.
+func (s *Server) register(ctx context.Context, name, provider, domain string, settings map[string]string, quota int64, sizeLater bool) (Account, error) {
 	if err := s.unusedAccount(ctx, name, domain); err != nil {
 		return Account{}, err
 	}
 	pr, err := s.probe(ctx, backend.Config{Name: name, Provider: provider, Domain: domain, Settings: settings})
 	if err != nil {
 		return Account{}, err
+	}
+	if needsSize(quota, pr.Total) && !sizeLater {
+		return Account{}, invalid("the account reports no size: set the most the pool may store in it")
 	}
 	raw, _ := json.Marshal(settings)
 	sealed, err := s.seal(ctx, raw)
@@ -342,7 +365,23 @@ func toAccountRow(r systemstore.Account) accountRow {
 		a.Checked = &t
 	}
 	a.Free = free(a.Total, a.Used)
+	a.NeedsSize = needsSize(a.Quota, a.Total)
 	return a
+}
+
+// needsSize reports whether an account must be given a quota: it reports
+// no size of its own (ADR-0014).
+func needsSize(quota, total int64) bool { return quota <= 0 && total <= 0 }
+
+// sized refuses accounts that report no size and have none set: the pool
+// could not count their room.
+func sized(rows []accountRow) error {
+	for _, r := range rows {
+		if r.NeedsSize {
+			return invalid("%s reports no size: set the most the pool may store in it first", r.Name)
+		}
+	}
+	return nil
 }
 
 // accountRows lists the registered accounts the filter selects, by name.
@@ -411,6 +450,7 @@ func (s *Server) Accounts(ctx context.Context) ([]Account, error) {
 			a.Stored, a.Shards, a.Healthy = b.Bytes, b.Shards, b.Healthy
 			if b.ProviderTotal > 0 || b.ProviderUsed > 0 {
 				a.Total, a.Used, a.Free = b.ProviderTotal, b.ProviderUsed, free(b.ProviderTotal, b.ProviderUsed)
+				a.NeedsSize = needsSize(a.Quota, a.Total)
 			}
 			a.Reserve, a.DownloadRest = b.Reserve, b.DownloadResting
 			if b.Rest != nil {
@@ -487,7 +527,8 @@ func (s *Server) SetAccountQuota(ctx context.Context, name string, quota int64) 
 
 // AccountChange changes an account's pool settings; nil fields stay.
 type AccountChange struct {
-	// Quota is the most the pool may store in the account; 0 = no limit.
+	// Quota is the most the pool may store in the account; 0 = as much as
+	// it has free, for an account that reports its size.
 	Quota *int64 `json:"quota,omitempty"`
 	// DailyUpload and DailyDownload are the provider's daily transfer
 	// limits; 0 = none (ADR-0037).
@@ -498,11 +539,21 @@ type AccountChange struct {
 }
 
 // UpdateAccount changes an account's pool settings. A new quota reopens
-// the pool; daily limits and automatic rebalancing apply at once.
+// the pool; daily limits and automatic rebalancing apply at once. An
+// account that reports no size keeps a quota.
 func (s *Server) UpdateAccount(ctx context.Context, name string, c AccountChange) error {
 	for _, v := range []*int64{c.Quota, c.DailyUpload, c.DailyDownload} {
 		if v != nil && *v < 0 {
 			return invalid("negative limit")
+		}
+	}
+	if c.Quota != nil && *c.Quota == 0 {
+		a, err := s.Account(ctx, name) // a pool member's live size
+		if err != nil {
+			return err
+		}
+		if a.Total <= 0 {
+			return invalid("%s reports no size, so it needs the most the pool may store in it", name)
 		}
 	}
 	s.poolMu.Lock()
@@ -725,5 +776,7 @@ func (s *Server) FinishGoogle(ctx context.Context, admin, state, code string) (A
 	if s.cfg.Google.TokenURL != "" {
 		settings["token_url"] = s.cfg.Google.TokenURL
 	}
-	return s.register(ctx, name, gdrive.Provider, "google/"+strings.ToLower(email), settings, quota)
+	// An account Google reports no limit for is added all the same -- the
+	// sign-in is done -- and the web app asks for its size next.
+	return s.register(ctx, name, gdrive.Provider, "google/"+strings.ToLower(email), settings, quota, true)
 }

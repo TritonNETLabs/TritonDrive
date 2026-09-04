@@ -298,6 +298,40 @@ func TestRebalanceFinishesTheLastBlocks(t *testing.T) {
 	}
 }
 
+// TestRebalanceRelaysTheLastShard: the pool suite's first scenario at its
+// shape -- four backends half full of 512 blocks, a large one added -- for
+// 25 ways of placing them. In about one in eight, the last blocks the new
+// backend lacks are held only by backends a little under their target, and
+// the one over its target holds none of them: it gives a shard to a backend
+// under its target, which gives the new one a block it lacks. Every run
+// finishes balanced, each backend within a shard of its target, having
+// moved at most a few shards more than the estimate.
+func TestRebalanceRelaysTheLastShard(t *testing.T) {
+	for seed := uint64(1); seed <= 25; seed++ {
+		ms := mems(5)
+		pl := NewMemoryPlacements()
+		four := map[string]int64{"b0": 768_000, "b1": 768_000, "b2": 768_000, "b3": 768_000}
+		blocks := newFixture(t, ms[:4], []Profile{rs21}, withPlacements(pl), withQuotas(four)).putMany(512, 2000, seed*100_000)
+		five := map[string]int64{"b0": 768_000, "b1": 768_000, "b2": 768_000, "b3": 768_000, "b4": 3_840_000}
+		f := newFixture(t, ms, []Profile{rs21}, withPlacements(pl), withQuotas(five))
+		bal, _ := f.store.Balance(ctx)
+		rep, err := f.store.Rebalance(ctx, RebalanceOptions{})
+		if err != nil || rep.Stopped != StoppedBalanced || rep.BytesMoved > bal.ToMove+6_000 {
+			t.Fatalf("seed %d: rebalance = %+v, %v; estimate %d", seed, rep, err, bal.ToMove)
+		}
+		after, _ := f.store.Balance(ctx)
+		if after.ToMove != 0 || after.Gain(false) != 0 {
+			t.Fatalf("seed %d: after the run the estimate still moves %d for %d of room", seed, after.ToMove, after.Gain(false))
+		}
+		for _, b := range after.Backends {
+			if d := b.Stored - b.Target; d > 1000 || -d > 1000 {
+				t.Fatalf("seed %d: %+v is more than a shard from its target", seed, b)
+			}
+		}
+		f.verifyAll(blocks, rs21)
+	}
+}
+
 // TestRebalanceStopsWithLessThanAShardLeft: a day's budget that ends part
 // way through a shard is spent: the run stops for the day, or waits for the
 // next, rather than trying every shard and ending stuck.

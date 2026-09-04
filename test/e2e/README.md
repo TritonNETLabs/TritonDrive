@@ -82,6 +82,7 @@ accounts:
     conditions: { latency: 80ms, jitter: 20ms, up: 20Mbit, down: 100Mbit }
   - kind: s3
     count: 3
+    size: 1TiB           # the most TritonDrive may store in each
     conditions: { latency: 40ms }
   - kind: disk           # a folder for TritonDrive's folder provider
     count: 2
@@ -90,7 +91,10 @@ accounts:
 Accounts are named for their kind and number (`s3-1`, `drive-2`, `disk-1`);
 their keys and tokens follow from the name, so they are the same every run.
 A group marked `spare: true` is registered in TritonDrive but left out of
-the bench's pool, for a scenario to add.
+the bench's pool, for a scenario to add. `size` is what the bench tells
+TritonDrive it may store in each account when it adds it: S3 accounts and
+Drive accounts without a `quota` report no size, and TritonDrive adds them
+to a pool only with one (ADR-0038).
 
 - **S3**: one embedded versitygw (ADR-0032) on its file-system backend, each
   account a bucket and an access key, every object a plain file. A proxy in
@@ -203,6 +207,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3 and Drive account answered TritonDrive |
 | `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
 | `TestSmokeDailyUploadLimit` (`limits_test.go`) | A Drive account given a daily upload limit in TritonDrive, 16 MiB over what it took today: it rests until midnight UTC before its cloud refuses anything, takes nothing while it rests as writes go on, and raising the limit ends the rest at once |
+| `TestSmokeAccountsHaveASize` (`sizes_test.go`) | Every account in the pool has a size: the disks report theirs, and the S3 and Drive accounts, which report none, carry the topology's. Adding an S3 account without one, and clearing one's size, are refused (ADR-0038) |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3 and Drive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Pool** (`pool_test.go`, topology `pool.yaml`: four Drive accounts of

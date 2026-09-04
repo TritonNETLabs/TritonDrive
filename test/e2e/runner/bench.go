@@ -186,6 +186,9 @@ type CloudAccount struct {
 	Path      string `json:"path"`
 	// Spare accounts are registered but left out of the pool.
 	Spare bool `json:"spare"`
+	// Size is the most TritonDrive may store in the account, given when it
+	// is added; 0 for all the account has free.
+	Size int64 `json:"size,string,omitempty"`
 	// Conditions are cloudsim's: durations as "40ms", sizes in bytes,
 	// rates from 0 to 1.
 	Conditions map[string]any `json:"conditions"`
@@ -243,7 +246,7 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 	var start struct {
 		URL string `json:"url"`
 	}
-	if err := b.API(ctx, "POST", "/api/accounts/google", map[string]any{"name": a.Name}, &start); err != nil {
+	if err := b.API(ctx, "POST", "/api/accounts/google", map[string]any{"name": a.Name, "quota": a.Size}, &start); err != nil {
 		return err
 	}
 	u, err := url.Parse(start.URL)
@@ -326,7 +329,7 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 	var names []string
 	google := false
 	for _, a := range clouds {
-		req := map[string]any{"name": a.Name}
+		req := map[string]any{"name": a.Name, "quota": a.Size}
 		switch a.Kind {
 		case "s3":
 			req["provider"] = "s3"

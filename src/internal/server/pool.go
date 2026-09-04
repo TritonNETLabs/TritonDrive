@@ -635,6 +635,9 @@ func (s *Server) CreatePool(ctx context.Context, name string, accounts []string)
 	if err != nil {
 		return err
 	}
+	if err := sized(rows); err != nil {
+		return err
+	}
 	cfg, err := s.stackConfig(ctx, name, rows)
 	if err != nil {
 		return err
@@ -699,6 +702,9 @@ func (s *Server) AddToPool(ctx context.Context, name string) error {
 	}
 	if r.InPool {
 		return fmt.Errorf("%w: %s is already in the pool", ErrConflict, name)
+	}
+	if err := sized([]accountRow{r}); err != nil {
+		return err
 	}
 	if err := s.setMembership(ctx, name, true, false); err != nil {
 		return err
@@ -1152,6 +1158,9 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 	}
 	rows, err := s.selectAccounts(ctx, accounts)
 	if err != nil {
+		return rep, err
+	}
+	if err := sized(rows); err != nil {
 		return rep, err
 	}
 	cfg, backends, err := s.backendsFor(ctx, rows)

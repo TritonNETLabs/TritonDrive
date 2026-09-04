@@ -1,6 +1,8 @@
 # ADR-0014: Real provider drivers, and how accounts are added
 
-**Status:** Accepted — 2026-11-26
+**Status:** Accepted — 2026-11-26. Amended by ADR-0038: an account that
+reports no size, S3 among them, is added with the most the pool may store
+in it.
 
 ## Context
 
@@ -19,7 +21,7 @@ works and how much space it has, without touching anything it does not own.
     `Retry-After`, removes duplicate names Drive allows, and reports the
     account's storage quota.
   - `s3` uses minio-go for AWS, R2, B2, Wasabi and MinIO. Buckets report no
-    capacity; an operator quota bounds them.
+    capacity; an operator quota bounds them, and is required (ADR-0038).
   - `folder` stores objects as files under a directory and reports the
     filesystem's size and free space.
 - **Google sign-in uses the operator's own OAuth client** (a "web

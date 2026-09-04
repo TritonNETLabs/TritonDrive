@@ -6,6 +6,7 @@ import {
   CircleX,
   Clock,
   Database,
+  Gauge,
   Layers,
   LoaderCircle,
   Package,
@@ -41,7 +42,7 @@ import {
   useLoad,
   useToast,
 } from "../components";
-import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime } from "../format";
+import { agoInSentence, formatAgo, formatBytes, formatTime } from "../format";
 import { PoolSpeed, SpeedCell, usePerformance } from "../speed";
 import { SpaceCard } from "./Space";
 
@@ -176,11 +177,17 @@ export function Pool({ onChange }: { onChange: () => void }) {
             outside.length > 0 && (
               <div className="row" style={{ flexWrap: "wrap" }}>
                 <span className="muted small">Add to the pool:</span>
-                {outside.map((a) => (
-                  <Button key={a.name} size="sm" icon={Plus} aria-label={`Add ${a.name} to the pool`} onClick={() => run(() => api.addToPool(a.name), `${a.name} added to the pool`)} disabled={act.busy}>
-                    {a.name}
-                  </Button>
-                ))}
+                {outside.map((a) =>
+                  a.needs_size ? (
+                    <LinkButton key={a.name} size="sm" icon={Gauge} href="#/accounts">
+                      {a.name}: set its size first
+                    </LinkButton>
+                  ) : (
+                    <Button key={a.name} size="sm" icon={Plus} aria-label={`Add ${a.name} to the pool`} onClick={() => run(() => api.addToPool(a.name), `${a.name} added to the pool`)} disabled={act.busy}>
+                      {a.name}
+                    </Button>
+                  ),
+                )}
               </div>
             )
           }
@@ -382,7 +389,7 @@ function Profiles({ profiles }: { profiles: Profile[] }) {
 
 function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () => void }) {
   const [name, setName] = useState("home");
-  const [chosen, setChosen] = useState<string[]>(() => accounts.map((a) => a.name));
+  const [chosen, setChosen] = useState<string[]>(() => accounts.filter((a) => !a.needs_size).map((a) => a.name));
   const [found, setFound] = useState<FoundPool[] | null>(null);
   const [report, setReport] = useState<ImportReport | null>(null);
   const act = useAction();
@@ -436,13 +443,13 @@ function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () =>
               <div className="choices">
                 {accounts.map((a) => (
                   <label key={a.name} className={`choice${chosen.includes(a.name) ? " selected" : ""}`}>
-                    <input type="checkbox" checked={chosen.includes(a.name)} onChange={(e) => toggle(a.name, e.target.checked)} />
+                    <input type="checkbox" checked={chosen.includes(a.name)} disabled={a.needs_size} onChange={(e) => toggle(a.name, e.target.checked)} />
                     <span style={{ flex: 1, minWidth: 0 }}>
                       <span className="choice-title">{a.name}</span>
-                      <small className="truncate">{a.domain}</small>
+                      <small className="truncate">{a.needs_size ? "Reports no size: set one under Cloud accounts first" : a.domain}</small>
                     </span>
                     <span className="muted small nowrap" style={{ alignSelf: "center" }}>
-                      {formatFree(a.free)} free
+                      {a.needs_size ? "No size" : a.free >= 0 ? `${formatBytes(a.free)} free` : `up to ${formatBytes(a.quota)}`}
                     </span>
                   </label>
                 ))}

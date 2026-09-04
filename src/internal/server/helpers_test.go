@@ -168,6 +168,8 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 			fmt.Fprint(w, `{"error":{"code":401,"message":"no"}}`)
 		case r.URL.Path == "/drive/v3/about" && strings.Contains(r.URL.Query().Get("fields"), "user"):
 			fmt.Fprintf(w, `{"user":{"emailAddress":%q}}`, g.email)
+		case r.URL.Path == "/drive/v3/about" && g.limit == 0: // Google leaves out the limit of unlimited storage
+			fmt.Fprint(w, `{"storageQuota":{"usage":"1000"}}`)
 		case r.URL.Path == "/drive/v3/about":
 			fmt.Fprintf(w, `{"storageQuota":{"limit":"%d","usage":"1000"}}`, g.limit)
 		case r.URL.Path == "/drive/v3/files":

@@ -215,6 +215,8 @@ func TestProvidersAndAccounts(t *testing.T) {
 		"missing field":  {Name: "a", Provider: "folder", Settings: map[string]string{}},
 		"unknown field":  {Name: "a", Provider: "folder", Settings: map[string]string{"path": dir, "colour": "red"}},
 		"relative path":  {Name: "a", Provider: "folder", Settings: map[string]string{"path": "rel/dir"}},
+		"s3 without a size": {Name: "a", Provider: "s3", Settings: map[string]string{
+			"endpoint": "http://127.0.0.1:1", "bucket": "b", "access_key": "k", "secret_key": "s"}},
 	} {
 		if _, err := s.AddAccount(ctx, req); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: %v", name, err)
@@ -231,7 +233,8 @@ func TestProvidersAndAccounts(t *testing.T) {
 	}
 	// An S3 endpoint nobody answers: the test reports it, and nothing is saved.
 	s3 := AccountRequest{Name: "s3", Provider: "s3", Settings: map[string]string{
-		"endpoint": "http://127.0.0.1:1", "bucket": "b", "access_key": "k", "secret_key": "s", "prefix": "/td/", "path_style": "true", "region": ""}}
+		"endpoint": "http://127.0.0.1:1", "bucket": "b", "access_key": "k", "secret_key": "s", "prefix": "/td/", "path_style": "true", "region": ""},
+		Quota: 1 << 40}
 	if _, err := s.TestAccount(ctx, s3); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("unreachable S3: %v", err)
 	}

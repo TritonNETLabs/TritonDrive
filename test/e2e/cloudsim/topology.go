@@ -52,6 +52,7 @@ const (
 //	    conditions: { latency: 80ms, jitter: 20ms, up: 20Mbit, down: 100Mbit }
 //	  - kind: s3
 //	    count: 3
+//	    size: 1TiB
 //	    conditions: { latency: 40ms }
 //	  - kind: disk
 //	    count: 2
@@ -67,6 +68,11 @@ type Group struct {
 	Count int    `yaml:"count"`
 	// Quota is each account's storage; 0 for none.
 	Quota Size `yaml:"quota"`
+	// Size is the most TritonDrive is told it may store in each account,
+	// as an administrator sets it; 0 for all the account has free. An
+	// account that reports no size -- S3, or Drive without a Quota -- needs
+	// one (ADR-0014).
+	Size Size `yaml:"size"`
 	// TokenLifetime is how long a Drive account's access tokens last;
 	// short ones make TritonDrive refresh often. Default 10 minutes.
 	TokenLifetime Duration   `yaml:"token_lifetime"`
@@ -113,8 +119,9 @@ type Account struct {
 
 	// A disk account's folder, as TritonDrive and cloudsim both see it.
 	Path string `json:"path,omitempty"`
-	// Spare is a Group's.
+	// Spare and Size are a Group's.
 	Spare bool `json:"spare,omitempty"`
+	Size  Size `json:"size,omitempty"`
 
 	Conditions Conditions `json:"conditions"`
 	// Outage and Revoked are the account's state, set through the control
@@ -154,7 +161,7 @@ func (t Topology) Expand(s3Endpoint, disks string) ([]Account, error) {
 		for range max(g.Count, 1) {
 			n[g.Kind]++
 			name := fmt.Sprintf("%s-%d", g.Kind, n[g.Kind])
-			a := Account{Name: name, Kind: g.Kind, Conditions: g.Conditions, Spare: g.Spare}
+			a := Account{Name: name, Kind: g.Kind, Conditions: g.Conditions, Spare: g.Spare, Size: g.Size}
 			if g.Quota > 0 {
 				a.Conditions.Quota = g.Quota
 			}

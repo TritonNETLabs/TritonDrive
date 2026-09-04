@@ -110,3 +110,41 @@ Last runs: pool 4 of 4 in 4 min 16 s, the room after each run within
 15,296) and nothing left to gain; smoke 14 of 14; browsing 27 of 27,
 every figure within the baseline's noise; `make check`, the web app's
 130 tests and its build.
+
+## The last shard
+
+Later that day `TestPoolRebalanceAfterAddingAnAccount` ended `stuck` in 2
+of 8 runs, each having moved 506 of the estimate's 506.85 shards.
+Writes go in parallel, so where blocks land varies from run to run.
+
+**The cause.** At the bench's shape -- 512 blocks on four accounts, a
+large one added -- 26 of 200 placements ended stuck at a small scale, and
+3 copies did too; 2 of 200 when an account grew. Every one in the same
+state:
+
+- one old account 1.72 shards over its target, the other three 0.28
+  under, and the new account 0.88 under;
+- the six blocks the new account still lacked held only by the three a
+  little under their target.
+
+The account over its target held only blocks the new one had. A shard
+passed through one of the others would have finished the run: the account
+over its target gives it one, and it gives the new account a block it
+lacks. But the destination of the first move was less than half a shard
+short, and moving first from the other side widened the spread.
+
+**The fix.** When nothing over its target can move, the half-shard
+threshold now drops for destinations too, as it did for sources. A
+backend less than half a shard under its target may take a shard, still
+only by a move that narrows the spread. Across the same five layouts, 0 of
+1,000 placements end stuck, moving at most 5 shards more than the
+estimate. `TestRebalanceRelaysTheLastShard` runs 25 placements at the
+bench's shape. Without the fix it fails at the eighth, stuck after 506
+moves of an estimated 506.9 shards. The pool scenarios also log each
+account's figures before a run, and again when one does not end balanced.
+
+With the fix, the full pool suite passed 4 of 4 twice, and the first
+scenario alone passed every run after the fix was in. Several of those
+runs moved 1,016.1 MiB rather than the usual 1,014.1. That is one more
+shard, as two moves pass one through an account near its target, and the
+room still came within 0.003% of its estimate.

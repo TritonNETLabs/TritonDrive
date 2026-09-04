@@ -133,6 +133,7 @@ func TestTopology(t *testing.T) {
 	os.WriteFile(path, []byte(`accounts:
   - kind: s3
     count: 2
+    size: 1TiB
     conditions: { latency: 40ms, jitter: 5ms, up: 20Mbit, errors: 0.01 }
   - kind: drive
     count: 2
@@ -158,6 +159,14 @@ func TestTopology(t *testing.T) {
 	}
 	if list[0].Bucket != "bench-s3-1" || list[0].AccessKey != "SIMS31" || len(list[0].SecretKey) != 40 || list[0].SecretKey == list[1].SecretKey {
 		t.Errorf("an S3 account = %+v", list[0])
+	}
+	if list[1].Size != 1<<40 || list[2].Size != 0 {
+		t.Errorf("sizes: %s %d, %s %d", list[1].Name, list[1].Size, list[2].Name, list[2].Size)
+	}
+	// The control API gives the size as a string of bytes, as it does sizes
+	// in conditions.
+	if raw, _ := json.Marshal(list[1]); !strings.Contains(string(raw), `"size":"1099511627776"`) {
+		t.Errorf("an S3 account as the control API gives it: %s", raw)
 	}
 	c := list[0].Conditions
 	if time.Duration(c.Latency) != 40*time.Millisecond || time.Duration(c.Jitter) != 5*time.Millisecond || c.Up != 2_500_000 || c.Errors != 0.01 {

@@ -41,8 +41,12 @@ primitive Drain uses. It never rebuilds a shard it cannot read from the
 others: that costs several downloads for one. Every move narrows the
 spread -- the source's excess and the destination's lack come to more
 than the shard -- so a run cannot go round in circles. When nothing over
-its target can move, an account within half a shard of its target gives
-one up, and takes another from one over. A run ends balanced with every
+its target can move, the half-shard thresholds drop: an account within
+half a shard of its target may give one up, and one less than half a shard
+under it may take one. The account over its target can then pass a shard
+through one a little under its target, which gives the account that lacks
+blocks one of them: near the end those blocks may be held only by accounts
+near their target. A run ends balanced with every
 account within a shard of its target, and the estimate then has nothing
 to move.
 
@@ -99,6 +103,7 @@ account the provider reports the size of.
   `TestAutoRebalanceMovesOnlyBetweenTickedBackends`,
   `TestManualRebalanceTakesOver`, `TestPausedRebalanceGoesOnWhenALimitRises`,
   `TestRebalanceStopsWithLessThanAShardLeft`, `TestRebalanceFinishesTheLastBlocks`,
+  `TestRebalanceRelaysTheLastShard`,
   `TestTickingABackendAsksForACheck`,
   `TestDailyUploadLimitRestsABackend`, `TestRefusedUploadsRestABackend`,
   `TestDownloadLimitReadsOthersFirst`, `TestReserveKeepsRoomForTheOwner`,

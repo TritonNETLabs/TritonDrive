@@ -173,7 +173,9 @@ database at start-up, then live). Available space is the smaller of:
 
 The provider's figure leaves a reserve free for the account's owner: the
 larger of 1 GiB and 2% of the account (ADR-0037). Unknown on both counts
-means unlimited. A draining backend has none.
+means unlimited -- which the server keeps a pool from having: an account
+that reports no size joins only with a quota (ADR-0038). A draining backend
+has none.
 
 **Daily limits** (ADR-0037). A backend that moved its daily upload limit
 today, as the daemon counts it, rests until the next UTC day, and one that

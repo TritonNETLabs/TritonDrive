@@ -67,7 +67,7 @@ func TestAccountLimitsApplyAtOnce(t *testing.T) {
 // the pool its new size at once, not at the next usage refresh.
 func TestRefreshShowsThePoolANewSize(t *testing.T) {
 	var n atomic.Int64
-	sized := Provider{ID: "memory", Label: "Memory", Fields: []Field{{Key: "capacity", Kind: "text"}},
+	sized := Provider{ID: "memory", Label: "Memory", ReportsSize: true, Fields: []Field{{Key: "capacity", Kind: "text"}},
 		Domain: func(map[string]string) (string, error) { return fmt.Sprintf("memory/%d", n.Add(1)), nil }}
 	x := newFixture(t, func(c *Config) { c.ExtraProviders = []Provider{sized} })
 	x.admin()

@@ -211,6 +211,19 @@ func TestPoolAutoRebalance(t *testing.T) {
 	readBack(r, set, "pool/auto")
 }
 
+// logAccounts logs each account's figures as the pool gives them, to the
+// byte: what a run that does not end balanced leaves to explain.
+func logAccounts(r *runner.Run, what string, p runner.Pool) {
+	r.T.Helper()
+	for _, a := range p.Accounts {
+		r.T.Logf("%s: %s: %d shards, stored %d, target %d (%+d), reports %d of %d used, reserve %d",
+			what, a.Name, a.Shards, a.Stored, a.Target, a.Stored-a.Target, a.Used, a.Total, a.Reserve)
+	}
+	if p.Space != nil {
+		r.T.Logf("%s: room %d, after %d, to move %d", what, p.Space.Room, p.Space.After, p.Space.ToMove)
+	}
+}
+
 // rebalanceNow runs Rebalance now on a pool that has room to gain, as
 // before shows it, and checks the run: it ends balanced, having moved about
 // what the estimate said, from the accounts over their target to those
@@ -228,8 +241,10 @@ func rebalanceNow(r *runner.Run, before runner.Pool) {
 		under[a.Name] = a.Target > a.Stored
 	}
 	stored := cloudStored(r)
+	logAccounts(r, "before", before)
 	run := rebalance(r, "rebalance")
 	if run.Stopped != "balanced" || run.Error != "" {
+		logAccounts(r, "after", pool(r))
 		r.Fatalf("the run ended %+v", run)
 	}
 	if run.Moved < sp.ToMove*8/10 || run.Moved > sp.ToMove+sp.ToMove/10 {

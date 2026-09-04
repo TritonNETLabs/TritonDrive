@@ -136,12 +136,19 @@ rescues a forgotten password.
      in Settings (`<TD_PUBLIC_URL>/api/oauth/google/callback`). Then add each
      Google account by signing in. TritonDrive only sees its own hidden
      application folder (ADR-0014).
-   - **S3-compatible**: endpoint, bucket, access key and secret; *Test
-     connection* shows whether it works.
+   - **S3-compatible**: endpoint, bucket, access key and secret, and the
+     most the pool may store in the bucket: S3 cannot say how much a bucket
+     holds. *Test connection* shows whether it works.
    - **Folder**: a directory as the container sees it — mount disks into the
      container (see `deployments/compose.yaml`).
-   Each account shows its capacity, used and free space; *Limit* caps what
-   the pool may store there.
+   Each account shows its capacity, used and free space. For Google Drive
+   and folders the pool may use **all the space the account has free**, less
+   2% (at least 1 GB) kept for its owner, or **up to a size** you set; change
+   it later under the account's *Limits*. An account that reports no size --
+   S3, or a Google account with unlimited storage, which TritonDrive asks
+   about right after the sign-in -- needs a size, and joins the pool only
+   with one (ADR-0038). A Google Workspace account reports its whole
+   organisation's storage: give it a size too.
 2. **Storage pool** — choose the accounts and create it. Accounts are failure
    domains: redundancy places copies or parity shards on different ones.
 3. **Volumes** — choose redundancy per volume: *Mirror* (2 accounts, like
@@ -574,6 +581,10 @@ can use: every block needs room in several accounts at once.
 - When an account grows -- its owner bought storage or deleted their own
   files -- *Refresh* on its card shows the Space card the new size at once;
   otherwise TritonDrive looks every five minutes.
+- An account in the pool that stops reporting a size -- a Google account
+  moved to unlimited storage -- shows on the Space card as having none:
+  until it has one, the pool cannot count its room. Set it under the
+  account's *Limits*.
 - **Daily limits** are set under *Cloud accounts*, *Limits*. Google Drive
   accounts start with Google's: 750 GB of uploads and about 10 TB of
   downloads a day. When an account reaches its upload limit, new data goes

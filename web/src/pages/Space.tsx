@@ -104,6 +104,9 @@ export function SpaceCard({ pool, onChanged }: { pool: PoolStatus; onChanged: ()
   const autoGain = gainOf(sp.room, sp.auto_after);
   const run = sp.rebalance;
   const ticked = members.filter((a) => a.auto_rebalance);
+  // Members that report no size and have none set: the pool cannot count
+  // their room, so neither can rebalancing (ADR-0014).
+  const unsized = members.filter((a) => a.needs_size);
 
   const go = (fn: () => Promise<unknown>, done: string) =>
     act
@@ -127,9 +130,22 @@ export function SpaceCard({ pool, onChanged }: { pool: PoolStatus; onChanged: ()
             label="Rebalancing could add"
             value={gain >= worthIt ? `+${formatBytes(gain)}` : "Nothing"}
             tone={gain >= worthIt ? "ok" : "neutral"}
-            hint={gain >= worthIt ? `moves ${formatBytes(sp.to_move)}${sp.days > 1 ? `, about ${sp.days} days within the daily limits` : ""}` : "the data is spread as well as it can be"}
+            hint={
+              gain >= worthIt
+                ? `moves ${formatBytes(sp.to_move)}${sp.days > 1 ? `, about ${sp.days} days within the daily limits` : ""}`
+                : unsized.length > 0
+                  ? "until every account has a size"
+                  : "the data is spread as well as it can be"
+            }
           />
         </div>
+        {unsized.length > 0 && (
+          <Alert tone="warn" title={`${unsized.map((a) => a.name).join(", ")} ${unsized.length === 1 ? "has" : "have"} no size.`}>
+            {unsized.length === 1 ? "It reports" : "They report"} none, so the pool can't count {unsized.length === 1 ? "its" : "their"} room
+            {sp.room < 0 ? ", which leaves the pool's room unlimited and nothing for rebalancing to even out" : ", and rebalancing would fill them as if they never ran out"}. Set the most the
+            pool may store in each under Cloud accounts, in its Limits.
+          </Alert>
+        )}
 
         {run?.running ? (
           <div className="stack" style={{ gap: 6 }}>
@@ -203,6 +219,7 @@ export function SpaceCard({ pool, onChanged }: { pool: PoolStatus; onChanged: ()
                       {formatBytes(a.stored)} pool data
                       {a.total > 0 && ` · ${formatBytes(Math.max(0, a.used - a.stored))} owner's files · ${formatBytes(a.free)} free`}
                       {a.quota > 0 && ` · the pool may store ${formatBytes(a.quota)}`}
+                      {a.needs_size && " · no size set"}
                       {gain >= worthIt && Math.abs(a.target - a.stored) > Math.max(worthIt, a.stored / 100) && !a.draining && ` · ${formatBytes(a.target)} after rebalancing`}
                     </div>
                   </td>

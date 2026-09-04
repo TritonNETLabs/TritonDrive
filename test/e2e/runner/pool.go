@@ -19,15 +19,19 @@ type Pool struct {
 }
 
 // PoolAccount is an account in the pool: its size as the provider reports
-// it, the pool's data in it and the data rebalancing would leave there, its
-// daily limits and today's traffic, and why it takes no new data, if so.
+// it and the most the pool may store there, the pool's data in it and the
+// data rebalancing would leave there, its daily limits and today's
+// traffic, and why it takes no new data, if so.
 type PoolAccount struct {
 	Name          string `json:"name"`
 	Provider      string `json:"provider"`
 	Total         int64  `json:"total"`
 	Used          int64  `json:"used"`
 	Free          int64  `json:"free"`
+	Quota         int64  `json:"quota"`
+	NeedsSize     bool   `json:"needs_size"`
 	Stored        int64  `json:"stored"`
+	Shards        int64  `json:"shards"`
 	Reserve       int64  `json:"reserve"`
 	Target        int64  `json:"target"`
 	AutoTarget    int64  `json:"auto_target"`

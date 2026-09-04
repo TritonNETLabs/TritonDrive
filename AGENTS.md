@@ -199,6 +199,7 @@ docker compose -f build/docker/compose.test.yaml run --rm test \
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 sh test/e2e/run.sh smoke                                                 # the end-to-end bench (make e2e-smoke)
 E2E_SCALE=0.05 sh test/e2e/run.sh speed                                  # speed and browsing, quick (make e2e-speed: under two hours)
+sh test/e2e/run.sh pool                                                  # rebalancing and daily limits on Drive accounts that fill up (make e2e-pool: about five minutes)
 sh test/e2e/run.sh conformance                                           # the S3 and Drive drivers against cloudsim
 ```
 
