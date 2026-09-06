@@ -100,16 +100,21 @@ func Keys(t testing.TB) *keys.Ring {
 
 // New returns a filesystem in a temporary directory over a MemStore, closed
 // when the test ends. Volumes may use the profiles "standard" and "mirror".
-func New(t testing.TB) (*vfs.FS, *MemStore) {
+// tweak changes the options it opens with.
+func New(t testing.TB, tweak ...func(*vfs.Options)) (*vfs.FS, *MemStore) {
 	t.Helper()
 	store := NewMemStore()
-	f, err := vfs.Open(context.Background(), vfs.Options{
+	opts := vfs.Options{
 		MetaPath: filepath.Join(t.TempDir(), "metadata.db"),
 		Blocks:   store,
 		Keys:     Keys(t),
 		Crypto:   crypto.Options{FrameSize: 64, BlockFrames: 4},
 		Profiles: []string{"standard", "mirror"},
-	})
+	}
+	for _, fn := range tweak {
+		fn(&opts)
+	}
+	f, err := vfs.Open(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}

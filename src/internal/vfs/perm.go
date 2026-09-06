@@ -338,3 +338,15 @@ func (v *Volume) Access(ctx context.Context, p string) (acl.Mask, error) {
 	g, err := v.granted(ctx, n)
 	return g, pathErr("access", c, err)
 }
+
+// AccessID returns the rights ctx's actor has on the entry with the given
+// id, as Access does at its path, without walking the path (StatID).
+func (v *Volume) AccessID(ctx context.Context, id int64) (acl.Mask, error) {
+	where := fmt.Sprintf("#%d", id)
+	n, err := v.inode(ctx, id)
+	if err != nil {
+		return 0, pathErr("access", where, err)
+	}
+	g, err := v.granted(ctx, n)
+	return g, pathErr("access", where, err)
+}

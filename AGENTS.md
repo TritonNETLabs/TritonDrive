@@ -38,7 +38,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
   network, file handles from never-reused inode ids, unstable writes held
   until COMMIT, a listing kept while a client pages through it and its
-  first page with attributes short, for Linux's client (NFSv4 too,
+  first page with attributes short, for Linux's client, and a handle's
+  path found once a request, entries then read by id (NFSv4 too,
   ADR-0039). SMB is Samba over a FUSE mount (`adapter/fuse`) run by
   `adapter/smb`, in its own image (`runtime-smb`: root, `/dev/fuse`,
   `CAP_SYS_ADMIN`); each user has a random SMB password (sealed NT hash) and

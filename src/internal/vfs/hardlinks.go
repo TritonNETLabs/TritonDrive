@@ -151,7 +151,8 @@ func (v *Volume) joinUp(names []meta.Name) (string, bool) {
 // PathIn returns a path of the entry with the given id inside the folder
 // root -- root itself, or below it -- the first in order if it has several
 // there. It fails with fs.ErrNotExist if the entry has none there: a share
-// reaches a file through any of its names inside the share's folder.
+// reaches a file through any of its names inside the share's folder, and
+// never through the upload area (UploadArea).
 func (v *Volume) PathIn(ctx context.Context, id int64, root string) (string, error) {
 	r, err := clean(root)
 	if err != nil {
@@ -162,6 +163,9 @@ func (v *Volume) PathIn(ctx context.Context, id int64, root string) (string, err
 		return "", err
 	}
 	for _, p := range ps {
+		if v.inArea(p) {
+			continue
+		}
 		if p == r || r == "/" || strings.HasPrefix(p, r+"/") {
 			return p, nil
 		}

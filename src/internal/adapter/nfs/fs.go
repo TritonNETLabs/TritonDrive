@@ -34,9 +34,51 @@ type shareFS struct {
 	cred   nfsv3.UnixCred
 	snap   int64
 	folder bool
+	// ids are the entries the request found, by path: what its handles
+	// name, and the names it looked up in their folders. Only where each
+	// is: their attributes are read again, by id, so changes show. Dropped
+	// when the request changes names (ADR-0039).
+	ids map[string]int64
 }
 
 func (s *shareFS) key(id int64) fileKey { return fileKey{s.g.ID, s.snap, id} }
+
+// relKey is rel as ids keeps it.
+func relKey(rel string) string { return strings.Trim(path.Clean("/"+rel), "/") }
+
+// know records that the entry at rel is the one with the given id.
+func (s *shareFS) know(rel string, id int64) {
+	if s.ids == nil {
+		s.ids = map[string]int64{}
+	}
+	s.ids[relKey(rel)] = id
+}
+
+// forget drops what the request found by path, which a change of names
+// may have moved.
+func (s *shareFS) forget() { s.ids = nil }
+
+// find reads the entry at rel: by its id if the request found it, as a name
+// in its folder if the request found the folder, and by its path otherwise
+// -- one read of the store, where a path takes one a folder.
+func (s *shareFS) find(rel string) (vfs.Entry, error) {
+	k := relKey(rel)
+	p := s.g.Path(k)
+	if id, ok := s.ids[k]; ok {
+		return s.g.Volume.StatID(s.ctx, id, path.Base(p))
+	}
+	var e vfs.Entry
+	var err error
+	if dir, ok := s.ids[path.Dir("/" + k)[1:]]; ok && k != "" {
+		e, err = s.g.Volume.StatAt(s.ctx, dir, path.Base(k))
+	} else {
+		e, err = s.g.Volume.Stat(s.ctx, p)
+	}
+	if err == nil {
+		s.know(k, e.ID)
+	}
+	return e, err
+}
 
 // virtual reports whether name is the snapshots folder, in the live share.
 func (s *shareFS) virtual(name string) bool {
@@ -106,7 +148,7 @@ var (
 // stat describes rel. A file with writes not yet committed is described as
 // its open handle sees it, so the client sees its own unstable writes.
 func (s *shareFS) stat(rel string) (vfs.Entry, error) {
-	e, err := s.g.Volume.Stat(s.ctx, s.g.Path(rel))
+	e, err := s.find(rel)
 	if err != nil || e.IsDir {
 		return e, err
 	}
@@ -163,7 +205,7 @@ func (s *shareFS) writableAt(names ...string) error {
 // release closes an open handle of the file at rel, if there is one, before
 // the file is changed some other way.
 func (s *shareFS) release(rel string, abort bool) error {
-	e, err := s.g.Volume.Stat(s.ctx, s.g.Path(rel))
+	e, err := s.find(rel)
 	if err != nil || e.IsDir {
 		return nil
 	}
@@ -186,6 +228,7 @@ func (s *shareFS) Link(oldname, newname string) error {
 	if err := s.writableAt(newname); err != nil {
 		return err
 	}
+	defer s.forget()
 	return fsErr(s.g.Volume.Link(s.ctx, s.g.Path(oldname), s.g.Path(newname)))
 }
 
@@ -221,6 +264,9 @@ func (s *shareFS) OpenFile(name string, flag int, perm os.FileMode) (billy.File,
 			return nil, fsErr(err)
 		}
 	}
+	if flag&os.O_CREATE != 0 {
+		defer s.forget()
+	}
 	f, err := s.g.Volume.OpenFile(s.ctx, s.g.Path(name), flag, perm)
 	if err != nil {
 		return nil, fsErr(err)
@@ -253,6 +299,7 @@ func (s *shareFS) Rename(from, to string) error {
 	if err := s.release(to, true); err != nil {
 		return fsErr(err)
 	}
+	defer s.forget()
 	return fsErr(s.g.Volume.Rename(s.ctx, s.g.Path(from), s.g.Path(to)))
 }
 
@@ -264,6 +311,7 @@ func (s *shareFS) Remove(name string) error {
 	if err := s.release(name, true); err != nil {
 		return fsErr(err)
 	}
+	defer s.forget()
 	return fsErr(s.g.Volume.Remove(s.ctx, s.g.Path(name)))
 }
 
@@ -305,6 +353,7 @@ func (s *shareFS) MkdirAll(name string, perm os.FileMode) error {
 	if err := s.writableAt(name); err != nil {
 		return err
 	}
+	defer s.forget()
 	return fsErr(s.g.Volume.MkdirAll(s.ctx, s.g.Path(name), perm))
 }
 
@@ -314,6 +363,7 @@ func (s *shareFS) Symlink(target, link string) error {
 	if err := s.writableAt(link); err != nil {
 		return err
 	}
+	defer s.forget()
 	return fsErr(s.g.Volume.Symlink(s.ctx, target, s.g.Path(link)))
 }
 
@@ -354,7 +404,7 @@ func (s *shareFS) Lchown(name string, uid, gid int) error {
 		return err
 	}
 	p := s.g.Path(name)
-	e, err := s.g.Volume.Stat(s.ctx, p)
+	e, err := s.find(name)
 	if err != nil {
 		return fsErr(err)
 	}
@@ -378,12 +428,11 @@ func (s *shareFS) Access(name string, mask uint32) uint32 {
 	if s.folder || s.virtual(name) {
 		return mask & (nfsv3.AccessRead | nfsv3.AccessLookup | nfsv3.AccessExecute)
 	}
-	p := s.g.Path(name)
-	e, err := s.g.Volume.Stat(s.ctx, p)
+	e, err := s.find(name)
 	if err != nil {
 		return 0
 	}
-	m, err := s.g.Volume.Access(s.ctx, p)
+	m, err := s.g.Volume.AccessID(s.ctx, e.ID)
 	if err != nil {
 		return 0
 	}

@@ -270,6 +270,52 @@ func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 	return v.entry(ctx, n, path.Base(c)), nil
 }
 
+// StatID describes the entry with the given id (Entry.ID) as Stat describes
+// it at a path whose last element is name, in one read where Stat reads
+// each folder of the path: for a caller that found the entry's path
+// already (PathIn) and reads the entry again. It fails with
+// fs.ErrNotExist if there is no such entry in this volume.
+func (v *Volume) StatID(ctx context.Context, id int64, name string) (Entry, error) {
+	n, err := v.inode(ctx, id)
+	if err != nil {
+		return Entry{}, pathErr("stat", fmt.Sprintf("#%d", id), err)
+	}
+	return v.entry(ctx, n, name), nil
+}
+
+// StatAt describes the entry name in the directory with the given id, as
+// Stat describes the directory's path joined with name, in one read. name
+// is one element: not empty, ".", "..", nor holding a slash.
+func (v *Volume) StatAt(ctx context.Context, dir int64, name string) (Entry, error) {
+	where := fmt.Sprintf("#%d/%s", dir, name)
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
+		return Entry{}, pathErr("stat", where, fs.ErrInvalid)
+	}
+	n, err := v.child(ctx, dir, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		// No such name, or no such directory: which, as Stat would say.
+		if d, derr := v.inode(ctx, dir); derr != nil {
+			err = derr
+		} else if d.Kind != meta.Dir {
+			err = ErrNotDir
+		}
+	}
+	if err != nil {
+		return Entry{}, pathErr("stat", where, err)
+	}
+	return v.entry(ctx, n, name), nil
+}
+
+// inode reads the entry with the given id, failing with fs.ErrNotExist if
+// it is not in this volume.
+func (v *Volume) inode(ctx context.Context, id int64) (meta.Inode, error) {
+	n, err := v.get(ctx, id)
+	if err == nil && n.Volume != v.rec.ID {
+		err = fs.ErrNotExist
+	}
+	return n, err
+}
+
 // PathOf returns the current path of the file or directory with the given
 // id (Entry.ID): "/" for the root, and for a file with hard links the path
 // of its first name. It fails with fs.ErrNotExist if there is no such entry

@@ -72,6 +72,18 @@ Changes from upstream, most of them in files of their own
   which `find` does not; before Linux 6.8 they ask for no file types
   either, and `find` then looks every file up. Pages after the first are
   filled as before.
+- **The FS's own data for a COMPOUND** (`Request.FSData`, ADR-0039). Every
+  COMPOUND gets a Request of its own, so an FS can keep what one operation
+  found for the next: TritonDrive keeps where each handle PUTFH put is,
+  for the LOOKUP, OPEN, ACCESS and READ after it.
+- **Attributes reused across a COMPOUND** (`AttrOmitter`, ADR-0039). An FS
+  whose GetAttr and Lookup return every attribute but a few, whatever they
+  are asked for, says which; a GETATTR after PUTFH, LOOKUP or OPEN then
+  uses what they fetched unless it asks for one of those. Upstream reused
+  PUTFH's only for the basic attributes, so Linux's GETATTR, which asks for
+  space_used, rawdev and mounted_on_fileid besides, called GetAttr again;
+  and it took LOOKUP's attributes for all of them, ACLs included, which
+  Lookup does not return.
 - The implementation id is TritonDrive's. Upstream's command, conformance
   tests, local-directory filesystem (`osfs`) and kernel mount tests are
   left out; its protocol tests stay, with the in-memory filesystems they

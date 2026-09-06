@@ -5,8 +5,9 @@ its answers to share requests until anything changes, and the SMB mount
 answers the requests that follow a listing from the listing, and an NFS
 client's listing is read once, not once for each page, its first page short
 enough for Linux's client to read the rest with attributes (amended
-2026-12-01, for NFSv4 too); and ADR-0016: hot queries keep every parameter
-in a term the plan looks up by.
+2026-12-01, for NFSv4 too), and an NFS request finds a handle's path once,
+then reads entries by id (amended 2026-12-01); and ADR-0016: hot queries
+keep every parameter in a term the plan looks up by.
 
 ## Context
 
@@ -50,6 +51,15 @@ the first page of each folder without attributes, which before Linux 6.8
 include no file types, and `find` then looked up every file, 250 µs each.
 The NFSv4 server, a fork of tailscale/nfsv4, also read a folder again for
 every page: 1.8 ms a page for 1,000 entries, 22 ms for 10,000.
+
+Then each NFS request found its handle's path from the inode up
+(`NamesUp`) and walked it down again from the share's folder, a read a
+folder, for every path it touched. Over NFS 4.2, a lookup of a file four
+folders down took the server 135 µs of a 256 µs round trip: PUTFH found the
+folder's path and walked it (84 µs), and LOOKUP did both again and walked
+on to the file (51 µs). A GETATTR after PUTFH asked for the attributes
+again (31 to 41 µs), as Linux's asks for more than PUTFH fetched; ACCESS
+took 112 µs. NFSv3's LOOKUP walked paths five times.
 
 ## Decision
 
@@ -122,6 +132,31 @@ every page: 1.8 ms a page for 1,000 entries, 22 ms for 10,000.
   root. `Volume.PathIn`, `PathsOf` and `PathOf` use it for the live volume;
   a snapshot's view, the view's root, an entry without names, and a name the
   view's root is not above walk up as before, which says why.
+- **An NFS request finds a handle's path once, and reads entries by id.**
+  The volume reads an entry by its id (`Volume.StatID`), a name in a
+  folder by the folder's id (`StatAt`) and an actor's rights by id
+  (`AccessID`), as `Stat` and `Access` do by path, in one read. A request
+  keeps what it found (`shareFS.ids`): where each path it found is -- its
+  handles' entries, and the names it looked up in their folders -- and
+  reads entries again by id, so attributes are never kept and its own
+  writes show. An NFSv4 COMPOUND keeps its handles for all its operations
+  (`handles4`, in the fork's `Request.FSData`): LOOKUP, OPEN, ACCESS and
+  READ use what PUTFH found. Either forgets it all when the request changes
+  names. `PathIn` passes over paths in the upload area, which a path walk
+  used to refuse. Grants are still checked on every request: once a
+  COMPOUND, as before for a COMPOUND's first operation.
+  - Only where entries are is kept, not their attributes: a request's
+    writes, NFSv3's commits behind the open files, and other clients'
+    changes show at the next read. Kept for a request only, it needs no
+    word of changes; another client's rename during a COMPOUND is seen at
+    the next, as a rename between finding a path and walking it was.
+- **A GETATTR reuses what PUTFH, LOOKUP or OPEN fetched.** fs4's GetAttr
+  returns every attribute but the ACL whatever it is asked for, and says so
+  (`nfsv4.AttrOmitter`); the fork then counts what an operation fetched as
+  all of those. Upstream reused PUTFH's attributes only for the basic ones,
+  so Linux's GETATTR, which asks for space_used, rawdev and
+  mounted_on_fileid besides, fetched them all again; and it took LOOKUP's
+  for every attribute, ACLs included, which LOOKUP never returns.
 - **Hot queries keep every parameter in a term the plan looks up by.** The
   inode query (`getSQL`) finds the inode's first name with subqueries
   instead of a join, so its one parameter is the inode's id, which the plan
@@ -153,6 +188,18 @@ every page: 1.8 ms a page for 1,000 entries, 22 ms for 10,000.
   before.
 - With the short first page, listing a folder of more than 17 entries
   with attributes can take one request more, for every client.
+- In the NFS tests, with Linux's client and 2,000 files four folders down,
+  `stat` by name takes 210 µs a file instead of 303 over NFS 4.2, and 209
+  instead of 332 over NFS 3; `cat` of each 716 µs instead of 1,019 over
+  NFS 4.2; with `actimeo=0`, a first `stat` 476 µs instead of 847 and a
+  second 523 instead of 640. The server takes 13 µs for LOOKUP instead of
+  51, 16 for ACCESS instead of 112, 1 for the GETATTR after PUTFH instead of
+  32 to 41. PUTFH still takes 56 to 66 µs, most of it finding the handle's
+  path; the rest of a round trip, about 120 µs, is the client's and the
+  network's (`docs/history/2026-12-01-nfs-lookups.md`). On the bench, NFS 3
+  lists 10,000 files in 0.56 s instead of 0.79, NFS 4.1 and 4.2 in 0.43
+  to 0.45 s instead of 0.54, and NFS 4.2 walks the tree of 100,000 files
+  in 0.58 to 0.78 s; the rest within the runs' spread.
 - A path costs one read: 31 µs a request instead of 105 for the requests a
   folder cannot answer. Reading the inode alternately with the root went
   from 18.7 µs to 4.2; `NamesUp` takes 7.5 µs where walking up a
@@ -189,4 +236,17 @@ every page: 1.8 ms a page for 1,000 entries, 22 ms for 10,000.
   check the short first page; `TestKernelFindNFS3` and
   `TestKernelFindNFSv42` run Linux's `find` over a folder of 500 files and
   count the client's lookups: with a first page one entry longer, it looks
-  483 files up, over either version (Linux 6.6).
+  483 files up, over either version (Linux 6.6). `vfs.TestStatByID` checks
+  `StatID`, `StatAt` and `AccessID` against `Stat` and `Access` for readers
+  with different rights, live and in a snapshot's view, and their
+  failures; `TestUploadAreaHidden`, that no handle reaches the upload area.
+  `TestNFSv4ReadsByID` and `TestNFSv3ReadsByID` count the store's reads of
+  a lookup, a check again and a read of an open file: the same six folders
+  down as at the top, with the handle's path found once a request;
+  `TestNFSv4NamesChangedInACompound` renames onto a name the COMPOUND
+  looked up, and `TestShareFSForgetsNames` removes and renames within a
+  request; `nfsv4.TestAttrOmitter` counts GetAttr's calls. Finding a path
+  for each operation, walking paths, keeping what was found across a
+  rename or removal, keeping a file in another volume or in the upload
+  area, or counting LOOKUP's attributes as holding the ACL, each fails one
+  of them.

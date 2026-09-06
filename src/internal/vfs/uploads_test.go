@@ -68,6 +68,24 @@ func TestUploadAreaHidden(t *testing.T) {
 	if got, err := v.Resolve(asAdmin, "/", area+"/part", true); err == nil {
 		t.Errorf("resolve reached %s", got)
 	}
+	// Nor by id: a handle names an inode, and no share reaches the area.
+	part, err := u.Stat(asUploader, "part")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := v.PathIn(ctx, part.ID, "/"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("PathIn of a file in the area = %q, %v; want not found", got, err)
+	}
+	root, err := v.Stat(asAdmin, "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.StatAt(asAdmin, root.ID, UploadArea); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("StatAt of the area: %v; want not found", err)
+	}
+	if got, err := u.PathIn(ctx, part.ID, "/"); err != nil || got != "/part" {
+		t.Errorf("the area's own PathIn = %q, %v; want /part", got, err)
+	}
 	// Deleting everything in the volume leaves the area, and uploads in it.
 	ok(t, "remove all", v.RemoveAll(asAlice, "/"))
 	if got := names(t, u, "/"); len(got) != 2 {

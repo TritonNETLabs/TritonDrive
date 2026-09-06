@@ -292,7 +292,7 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 		cp.setFH(fh, nil)
 	} else {
 		cp.setFHEpoch(fh, attrs, epoch)
-		cp.curAttrsWant = openAttrsWant
+		cp.curAttrsWant = cp.fetched(openAttrsWant)
 	}
 	cp.curSID = &sid
 	cp.s.debugf("nfsv4: client %#x opened %x (claim %d, owner %x): stateid %v", cl.id, fh, claimType, owner, sid)

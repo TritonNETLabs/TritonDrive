@@ -97,6 +97,16 @@ type FS interface {
 	ReadLink(r *Request, fh FileHandle) (string, error)
 }
 
+// AttrOmitter is implemented by an FS whose GetAttr and Lookup return
+// every attribute, whatever they are asked for, but those OmittedAttrs
+// holds, which GetAttr returns only when asked (TritonDrive). A GETATTR
+// that asks for none of those then reuses the attributes an earlier
+// operation of the COMPOUND fetched -- PUTFH's, LOOKUP's, OPEN's -- instead
+// of calling GetAttr again.
+type AttrOmitter interface {
+	OmittedAttrs() AttrMask
+}
+
 // ReadDirArgs are the arguments to FS.ReadDir.
 type ReadDirArgs struct {
 	// Cookie is where to resume listing. Zero means the beginning of the
@@ -261,6 +271,11 @@ type Request struct {
 
 	// MinorVersion is the NFSv4 minor version (1 or 2) of the request.
 	MinorVersion uint32
+
+	// FSData is the FS's own, kept from one of the COMPOUND's operations
+	// to the next (TritonDrive): every COMPOUND gets a Request of its own,
+	// with FSData nil.
+	FSData any
 }
 
 // Context returns the request's context. It's canceled when the client's

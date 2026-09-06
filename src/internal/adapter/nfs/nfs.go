@@ -414,6 +414,7 @@ func (h *handler) FromHandle(ctx context.Context, fh []byte) (billy.Filesystem, 
 		return nil, nil, fmt.Errorf("nfs: inode %d is not in share %s: %w", hd.inode, g.Share, err) // stale
 	}
 	rel := relIn(p, g.Root)
+	fsys.know(rel, hd.inode)
 	var elems []string
 	if rel != "" {
 		elems = strings.Split(rel, "/")
@@ -557,7 +558,7 @@ func (h *handler) open(sf *shareFS, rel string, e vfs.Entry, write bool) (*openF
 	// An open file is shared by every client: one whose ACL lets this
 	// client's user in is used only if it may (ADR-0026).
 	if e.HasACL {
-		m, err := sf.g.Volume.Access(sf.ctx, sf.g.Path(rel))
+		m, err := sf.g.Volume.AccessID(sf.ctx, e.ID)
 		if err != nil {
 			return nil, err
 		}

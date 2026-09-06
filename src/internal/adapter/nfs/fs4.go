@@ -53,6 +53,8 @@ var (
 	_ nfsv4.Accesser = (*fs4)(nil)
 	_ nfsv4.StatFSer = (*fs4)(nil)
 	_ nfsv4.Opener   = (*fs4)(nil)
+
+	_ nfsv4.AttrOmitter = (*fs4)(nil)
 )
 
 // clientAddr is the address a request came from.
@@ -102,10 +104,38 @@ type target struct {
 // for the client, or it is in a snapshot.
 func (t target) readOnly() bool { return !t.sf.g.Writable || t.sf.folder || t.sf.snap != 0 }
 
-// resolve finds what fh names, for a client that may still use its share.
-// A handle of a share the client may no longer use, or of something gone
-// from it, is stale.
+// handles4 are the handles a COMPOUND resolved, for its later operations
+// (nfsv4.Request.FSData): LOOKUP, OPEN, ACCESS and READ use the handle
+// PUTFH put. Where each names, as shareFS.ids keeps it -- not attributes;
+// dropped when the COMPOUND changes names (ADR-0039).
+type handles4 map[string]target
+
+// namesChanged drops the handles the COMPOUND resolved, which a change of
+// names may have moved.
+func namesChanged(r *nfsv4.Request) { r.FSData = nil }
+
+// resolve finds what fh names, for a client that may still use its share:
+// once a COMPOUND (handles4). A handle of a share the client may no longer
+// use, or of something gone from it, is stale.
 func (f *fs4) resolve(r *nfsv4.Request, fh nfsv4.FileHandle) (target, error) {
+	hs, _ := r.FSData.(handles4)
+	if t, ok := hs[string(fh)]; ok {
+		return t, nil
+	}
+	t, err := f.find(r, fh)
+	if err != nil {
+		return t, err
+	}
+	if hs == nil {
+		hs = handles4{}
+		r.FSData = hs
+	}
+	hs[string(fh)] = t
+	return t, nil
+}
+
+// find is resolve, without the COMPOUND's handles.
+func (f *fs4) find(r *nfsv4.Request, fh nfsv4.FileHandle) (target, error) {
 	hd, ok := decodeAnyHandle(fh)
 	if !ok {
 		return target{}, nfsv4.ErrBadHandle
@@ -135,7 +165,15 @@ func (f *fs4) resolve(r *nfsv4.Request, fh nfsv4.FileHandle) (target, error) {
 	if err != nil {
 		return target{}, nfsv4.ErrStale
 	}
-	return target{sf: sf, rel: relIn(p, g.Root)}, nil
+	rel := relIn(p, g.Root)
+	sf.know(rel, hd.inode)
+	return target{sf: sf, rel: rel}, nil
+}
+
+// OmittedAttrs implements nfsv4.AttrOmitter: GetAttr reads an entry's ACL
+// only when asked.
+func (f *fs4) OmittedAttrs() nfsv4.AttrMask {
+	return nfsv4.MakeAttrMask(nfsv4.AttrACL, nfsv4.AttrDACL)
 }
 
 // relIn is the path p, inside the folder root, relative to it.
@@ -589,12 +627,11 @@ func (f *fs4) Access(r *nfsv4.Request, fh nfsv4.FileHandle, _ *nfsv4.Attrs, requ
 	if sf.folder {
 		return requested & (read | lookup | exec | xaRead | xaList), nil
 	}
-	p := sf.g.Path(t.rel)
-	e, err := sf.g.Volume.Stat(sf.ctx, p)
+	e, err := sf.find(t.rel)
 	if err != nil {
 		return 0, err4(err)
 	}
-	m, err := sf.g.Volume.Access(sf.ctx, p)
+	m, err := sf.g.Volume.AccessID(sf.ctx, e.ID)
 	if err != nil {
 		return 0, err4(err)
 	}
@@ -670,7 +707,7 @@ func (f *fs4) Open(r *nfsv4.Request, fh nfsv4.FileHandle, _ *nfsv4.Attrs, access
 	if err != nil || !e.HasACL {
 		return err4(err)
 	}
-	m, err := sf.g.Volume.Access(sf.ctx, sf.g.Path(t.rel))
+	m, err := sf.g.Volume.AccessID(sf.ctx, e.ID)
 	if err != nil {
 		return err4(err)
 	}
@@ -707,6 +744,7 @@ func (f *fs4) writable(r *nfsv4.Request, fh nfsv4.FileHandle) (target, error) {
 
 // Create implements nfsv4.Writer: folders and symbolic links.
 func (f *fs4) Create(r *nfsv4.Request, dir nfsv4.FileHandle, name string, typ nfsv4.FileType, linkTarget string, sa *nfsv4.SetAttrs) (nfsv4.FileHandle, nfsv4.AttrMask, error) {
+	defer namesChanged(r)
 	t, err := f.writable(r, dir)
 	if err != nil {
 		return nil, nfsv4.AttrMask{}, err
@@ -745,6 +783,7 @@ func (f *fs4) Create(r *nfsv4.Request, dir nfsv4.FileHandle, name string, typ nf
 
 // CreateFile implements nfsv4.Writer.
 func (f *fs4) CreateFile(r *nfsv4.Request, dir nfsv4.FileHandle, name string, exclusive bool, sa *nfsv4.SetAttrs) (nfsv4.FileHandle, bool, nfsv4.AttrMask, error) {
+	defer namesChanged(r)
 	var set nfsv4.AttrMask
 	t, err := f.writable(r, dir)
 	if err != nil {
@@ -765,7 +804,7 @@ func (f *fs4) CreateFile(r *nfsv4.Request, dir nfsv4.FileHandle, name string, ex
 		return entryNode(sf, e).fh, false, set, nil
 	}
 	if !exclusive {
-		if _, err := sf.g.Volume.Stat(sf.ctx, sf.g.Path(rel)); err == nil {
+		if _, err := sf.find(rel); err == nil {
 			return existing()
 		}
 	}
@@ -804,6 +843,7 @@ func (f *fs4) CreateFile(r *nfsv4.Request, dir nfsv4.FileHandle, name string, ex
 
 // Remove implements nfsv4.Writer.
 func (f *fs4) Remove(r *nfsv4.Request, dir nfsv4.FileHandle, name string) error {
+	defer namesChanged(r)
 	t, err := f.writable(r, dir)
 	if err != nil {
 		return err
@@ -816,6 +856,7 @@ func (f *fs4) Remove(r *nfsv4.Request, dir nfsv4.FileHandle, name string) error 
 // Rename implements nfsv4.Writer: within a share, and not in or out of its
 // snapshots.
 func (f *fs4) Rename(r *nfsv4.Request, fromDir nfsv4.FileHandle, from string, toDir nfsv4.FileHandle, to string) error {
+	defer namesChanged(r)
 	src, err := f.writable(r, fromDir)
 	if err != nil {
 		return err
@@ -834,6 +875,7 @@ func (f *fs4) Rename(r *nfsv4.Request, fromDir nfsv4.FileHandle, from string, to
 
 // Link implements nfsv4.Writer: another name, in the same share (ADR-0025).
 func (f *fs4) Link(r *nfsv4.Request, fh, dir nfsv4.FileHandle, name string) error {
+	defer namesChanged(r)
 	file, err := f.writable(r, fh)
 	if err != nil {
 		return err

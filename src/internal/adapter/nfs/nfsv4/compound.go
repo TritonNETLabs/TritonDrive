@@ -404,10 +404,29 @@ func (cp *compound) setFHEpoch(fh FileHandle, attrs *Attrs, attrsEpoch uint64) {
 	cp.curSID = nil
 	cp.curAttrs = attrs
 	if attrs != nil {
-		cp.curAttrsWant = allAttrs
+		cp.curAttrsWant = cp.unasked()
 	} else {
 		cp.curAttrsWant = AttrMask{}
 	}
+}
+
+// fetched is what the attributes the FS returned when asked for want hold:
+// want itself, and from an AttrOmitter every attribute but those it omits
+// unless asked.
+func (cp *compound) fetched(want AttrMask) AttrMask {
+	if o, ok := cp.s.FS.(AttrOmitter); ok {
+		return allAttrs.AndNot(o.OmittedAttrs()).Or(want)
+	}
+	return want
+}
+
+// unasked is what attributes the FS returned unasked -- Lookup's -- hold:
+// all of them, and from an AttrOmitter all but those it omits.
+func (cp *compound) unasked() AttrMask {
+	if o, ok := cp.s.FS.(AttrOmitter); ok {
+		return allAttrs.AndNot(o.OmittedAttrs())
+	}
+	return allAttrs
 }
 
 // basicAttrs are the attributes always included in the want mask passed to
@@ -455,7 +474,7 @@ func (cp *compound) getAttrs(want AttrMask) (*Attrs, Status) {
 		return nil, ErrServerFault
 	}
 	cp.curAttrs = a
-	cp.curAttrsWant = want
+	cp.curAttrsWant = cp.fetched(want)
 	cp.curAttrsEpoch = epoch
 	return a, OK
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 )
@@ -21,6 +22,12 @@ const UploadArea = ".tritondrive-uploads"
 // which this view does not show.
 func (v *Volume) hides(parent int64, name string) bool {
 	return !v.uploads && parent == v.rec.Root && name == UploadArea
+}
+
+// inArea reports whether the path p is the upload area or in it, which
+// this view does not show.
+func (v *Volume) inArea(p string) bool {
+	return !v.uploads && (p == "/"+UploadArea || strings.HasPrefix(p, "/"+UploadArea+"/"))
 }
 
 // withoutArea leaves the upload area out of the entries of parent.

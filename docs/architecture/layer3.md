@@ -170,8 +170,13 @@ forgets it when the password changes.
   client address (`adapter.HostDirectory`): each share lists networks, and
   the most specific one holding the address decides. MOUNT and every later
   request ask again. A file handle is the share's id and the inode's id
-  (20 bytes); `Volume.PathOf` finds the inode's path and the handle works
-  only while that is inside the share's folder. Files stay open between
+  (20 bytes); `Volume.PathIn` finds the inode's path and the handle works
+  only while that is inside the share's folder. A request finds each
+  handle's path once -- an NFSv4 COMPOUND once for all its operations --
+  and then reads entries by id (`Volume.StatID`), and names by their
+  folder's id (`StatAt`), instead of walking the path from the share's
+  folder; it keeps only where entries are, and forgets that when it changes
+  names (ADR-0039). Files stay open between
   requests: READs share a handle and read ahead; unstable WRITEs gather in
   its buffers until COMMIT, a stable write, or ten idle seconds, and a
   failed background commit is reported at the client's next COMMIT. A
@@ -243,7 +248,10 @@ keyed by (directory, name), and do not read the root's record except for
 "/".
 
 NFS handles and FUSE nodes, which name inodes, stay valid while any of the
-inode's names is inside the share (`Volume.PathIn`).
+inode's names is inside the share (`Volume.PathIn`), never one in the
+upload area. Once a caller has an entry's path, `Volume.StatID`, `StatAt`
+and `AccessID` read the entry, a name in a folder, and the caller's rights
+by id, as `Stat` and `Access` do by path, in one read.
 
 ### Symbolic links and extended attributes (ADR-0024)
 
@@ -334,7 +342,10 @@ the rest to NFSv3.
 `fs4.go` is the fork's FS. The pseudo-root (a handle of its own) lists the
 shares the client's address may use; a share's handles are NFSv3's (share
 and inode ids, the snapshot ones of ADR-0029), resolved and checked on
-every request; each share is an fsid of its own. Reads and writes go
+every request, once for all of a COMPOUND's operations (`handles4`,
+ADR-0039); each share is an fsid of its own. GetAttr returns every
+attribute but the ACL, which it reads only when asked, so a GETATTR after
+PUTFH, LOOKUP or OPEN uses what they fetched (`nfsv4.AttrOmitter`). Reads and writes go
 through NFSv3's open files. The change attribute hashes the entry's change
 time (the inode's ctime, `vfs.Entry.ChangeTime`), modification time and
 size. Folders list in id order, with ids as cookies. ACLs map entry for
@@ -459,6 +470,7 @@ storage backend:
 | Linux's NFSv4 client at 4.2 and 4.1: files, folders, links, truncation, changes elsewhere, extended attributes both ways (none at 4.1), read-only shares; snapshots; locks binding and bound by other protocols and NLM, reads and writes refused under SMB's; a lock across a restart, reclaimed, released by an administrator; nfs4_getfacl and nfs4_setfacl | `nfs.TestKernelNFSv4Files`, `TestKernelNFSv4Snapshots`, `TestKernelNFSv4Locks`, `TestKernelNFSv4LocksAcrossRestarts`, `TestKernelNFSv4ACLs` (shares service) |
 | Answers from memory (ADR-0039): the control plane's answers dropped at every change, each kind reaching the next request; a file's paths in one read; a listed folder answering as the volume does, for readers with different rights, and spoiled by the changes that make it wrong; the mount's folders kept by reader, dropped at changes through every protocol and its own, and kept across the volume opened again | `server.TestAccessCache`, `TestShareAccessChangesAtOnce`, `metatest` NamesUp, `vfs.TestFolderAnswersAsTheVolume`, `TestFolderSpoiled`, `fuse.TestListedFolders`, `TestFoldersNeedChanges`, `TestFoldersKept` |
 | NFS listings (ADR-0039): every name once, in pages of several sizes within the client's limits, from one read kept while the client pages, for its reader only; NFSv3's verifiers; NFSv4 pages going on after a listing is dropped; a listing's short first page with attributes; Linux's NFS 3 and 4.2 clients running find over a folder without looking its files up | `nfs.TestListingInPages`, `TestListingVerifiers`, `TestListingFirstPagePlus`, `TestNFSv4ListingInPages`, `nfsv4.TestReadDirFirstPageWithHandles`; `nfs.TestKernelFindNFS3`, `TestKernelFindNFSv42` (shares service) |
+| NFS entries by id (ADR-0039): StatID, StatAt and AccessID answering as Stat and Access, for readers with different rights, in the live volume and a snapshot's view, and failing as they do; no handle reaching the upload area; a lookup, a check again and a read of an open file reading the same of the store six folders down as at the top, finding the handle's path once a request; a COMPOUND renaming onto a name it looked up; a request forgetting where entries are when it removes or renames; GETATTR reusing PUTFH's and LOOKUP's attributes, and fetching an ACL they lack | `vfs.TestStatByID`, `TestUploadAreaHidden`, `nfs.TestNFSv4ReadsByID`, `TestNFSv3ReadsByID`, `TestNFSv4NamesChangedInACompound`, `TestShareFSForgetsNames`, `nfsv4.TestAttrOmitter` |
 | The fork's sessions, COMPOUND, attributes and reply cache, as upstream tests them | `nfsv4` package tests |
 | Changes told through the mount: files and folders made, renamed, moved away and here, changed (known to the kernel or not), deleted (known or not), links made and dropped, each once; the mount's own not again; nothing changed by replaying; a replay's answers for its own thread only | `fuse.TestOtherProtocolsChangesAreTold`, `TestReplayAnswersOnlyItsThread` |
 | Change notifications through Samba: an SMB client watching a folder told of files made, changed, renamed and deleted, folders made, over another protocol | `smb.TestChangeNotifications` |

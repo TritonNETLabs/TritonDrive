@@ -48,7 +48,7 @@ func (cp *compound) opPutFH(d *xdr.Decoder, e *xdr.Encoder) Status {
 		return ErrServerFault
 	}
 	cp.setFHEpoch(FileHandle(fh), a, epoch)
-	cp.curAttrsWant = basicAttrs
+	cp.curAttrsWant = cp.fetched(basicAttrs)
 	return OK
 }
 

@@ -63,7 +63,17 @@ type env struct {
 }
 
 func newEnv(t *testing.T, idle time.Duration, tweak ...func(*Config)) *env {
-	f, store := vfstest.New(t)
+	return newEnvOn(t, idle, nil, tweak...)
+}
+
+// newEnvOn is newEnv, with the filesystem's options changed by opts, if it
+// is not nil.
+func newEnvOn(t *testing.T, idle time.Duration, opts func(*vfs.Options), tweak ...func(*Config)) *env {
+	var fsTweak []func(*vfs.Options)
+	if opts != nil {
+		fsTweak = append(fsTweak, opts)
+	}
+	f, store := vfstest.New(t, fsTweak...)
 	vol := vfstest.Volume(t, f, "v")
 	vol.MkdirAll(ctx, "media/sub", 0o755)
 	vol.WriteFile(ctx, "outside.txt", []byte("not shared"), 0o644)
