@@ -318,6 +318,7 @@ func (s *Server) openFS(ctx context.Context) error {
 	s.fsMu.Lock()
 	s.fs = f
 	s.fsMu.Unlock()
+	s.access.changed()
 	return nil
 }
 
@@ -1239,6 +1240,7 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 	}
 	if gotSystem {
 		rep.Users, rep.Shares, err = s.sys.Merge(ctx, sysPath)
+		s.access.changed()
 		if err != nil {
 			s.log.Warn("restoring shares from the imported pool failed", "err", err)
 		}

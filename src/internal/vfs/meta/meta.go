@@ -129,6 +129,10 @@ type Name struct {
 	Name   string
 }
 
+// MaxDepth bounds a walk from an inode up to its volume's root, so a
+// damaged tree cannot loop: no path has more names.
+const MaxDepth = 4096
+
 // Inode is one directory, file or symbolic link. Parent and Name are the
 // name it was found by -- Lookup's, a listing's -- or, from Get, its first
 // name in (parent, name) order; the root has none.
@@ -331,6 +335,14 @@ type Store interface {
 	// volume's root. NamesAt lists those a snapshot saw.
 	Names(ctx context.Context, id int64) ([]Name, error)
 	NamesAt(ctx context.Context, at View, id int64) ([]Name, error)
+	// NamesUp reads, in one go, the way up from each of an inode's names to
+	// its volume's root, for finding its paths: a list for each name, in
+	// (parent, name) order, of that name, then the name of the directory it
+	// is in, and so on up to a name in a directory without one. A list
+	// stops after MaxDepth names. volume is the volume of the names. An
+	// inode without names -- a volume's root, one whose last name went, one
+	// that does not exist -- has none.
+	NamesUp(ctx context.Context, id int64) (volume int64, up [][]Name, err error)
 	// SetAttr changes an inode's mode and modification time.
 	SetAttr(ctx context.Context, id int64, mode uint32, mtime time.Time) error
 	// SetXattr sets one extended attribute of an inode, as how allows, and

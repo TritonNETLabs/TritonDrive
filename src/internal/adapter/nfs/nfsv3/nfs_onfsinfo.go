@@ -51,7 +51,8 @@ func onFSInfo(ctx context.Context, w *response, userHandle Handler) error {
 	}
 
 	// TritonDrive: 1 MiB reads and writes, the most Linux clients use;
-	// requests are capped at that size too (MaxRead, maxRequest).
+	// requests are capped at that size too (MaxRead, maxRequest). Clients
+	// read directories in DirPref pieces.
 	res := fsinfores{
 		Rtmax:       MaxRead,
 		Rtpref:      MaxRead,
@@ -59,7 +60,7 @@ func onFSInfo(ctx context.Context, w *response, userHandle Handler) error {
 		Wtmax:       MaxRead,
 		Wtpref:      MaxRead,
 		Wtmult:      4096,
-		Dtpref:      8192,
+		Dtpref:      DirPref,
 		Maxfilesize: 1 << 62, // wild guess. this seems big.
 		TimeDelta:   1,       // nanosecond precision.
 		Properties:  0,

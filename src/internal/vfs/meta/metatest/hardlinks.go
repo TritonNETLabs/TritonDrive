@@ -322,3 +322,70 @@ func (x *suite) concurrentLinks(t *testing.T) {
 	}
 	checkRefs(t, s)
 }
+
+func upOf(t *testing.T, s meta.Store, id int64) (int64, [][]meta.Name) {
+	t.Helper()
+	vol, up, err := s.NamesUp(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vol, up
+}
+
+func sameUp(a, b [][]meta.Name) bool {
+	return slices.EqualFunc(a, b, func(x, y []meta.Name) bool { return slices.Equal(x, y) })
+}
+
+// namesUp: the way up from each of an inode's names, for its paths.
+func (x *suite) namesUp(t *testing.T) {
+	s, _ := x.store(t)
+	v := mustVolume(t, s, "v", 0)
+	d := mustCreate(t, s, v, v.Root, "d", meta.Dir)
+	e := mustCreate(t, s, v, v.Root, "e", meta.Dir)
+	sub := mustCreate(t, s, v, d.ID, "s", meta.Dir)
+	f := mustCreate(t, s, v, sub.ID, "f", meta.File)
+	mustLink(t, s, v, f, e.ID, "g")
+
+	if vol, up := upOf(t, s, f.ID); vol != v.ID || !sameUp(up, [][]meta.Name{
+		{{Parent: e.ID, Name: "g"}, {Parent: v.Root, Name: "e"}},
+		{{Parent: sub.ID, Name: "f"}, {Parent: d.ID, Name: "s"}, {Parent: v.Root, Name: "d"}},
+	}) {
+		t.Fatalf("a file with two names: volume %d, %v", vol, up)
+	}
+	if vol, up := upOf(t, s, d.ID); vol != v.ID || !sameUp(up, [][]meta.Name{{{Parent: v.Root, Name: "d"}}}) {
+		t.Fatalf("a directory in the root: volume %d, %v", vol, up)
+	}
+	for name, id := range map[string]int64{"the root": v.Root, "a missing inode": f.ID + 1000} {
+		if vol, up := upOf(t, s, id); vol != 0 || len(up) != 0 {
+			t.Fatalf("%s: volume %d, %v", name, vol, up)
+		}
+	}
+
+	// Moving a directory moves what is below it.
+	mustApply(t, s, meta.Change{Volume: v.ID, Rename: &meta.RenameUpdate{Inode: sub.ID, OldParent: d.ID, OldName: "s", NewParent: e.ID, NewName: "t"}})
+	if _, up := upOf(t, s, f.ID); !sameUp(up, [][]meta.Name{
+		{{Parent: e.ID, Name: "g"}, {Parent: v.Root, Name: "e"}},
+		{{Parent: sub.ID, Name: "f"}, {Parent: e.ID, Name: "t"}, {Parent: v.Root, Name: "e"}},
+	}) {
+		t.Fatalf("after moving its folder: %v", up)
+	}
+
+	// Another volume's inode says so.
+	w := mustVolume(t, s, "w", 0)
+	h := mustCreate(t, s, w, w.Root, "h", meta.File)
+	if vol, up := upOf(t, s, h.ID); vol != w.ID || !sameUp(up, [][]meta.Name{{{Parent: w.Root, Name: "h"}}}) {
+		t.Fatalf("another volume's file: volume %d, %v", vol, up)
+	}
+
+	// An inode whose last name went has none.
+	mustApply(t, s, meta.Change{Volume: v.ID, Unlink: []meta.Name{{Parent: e.ID, Name: "g"}}})
+	if _, up := upOf(t, s, f.ID); !sameUp(up, [][]meta.Name{
+		{{Parent: sub.ID, Name: "f"}, {Parent: e.ID, Name: "t"}, {Parent: v.Root, Name: "e"}},
+	}) {
+		t.Fatalf("after removing a name: %v", up)
+	}
+	mustApply(t, s, meta.Change{Volume: v.ID, Unlink: []meta.Name{{Parent: sub.ID, Name: "f"}}})
+	if vol, up := upOf(t, s, f.ID); vol != 0 || len(up) != 0 {
+		t.Fatalf("after removing the last name: volume %d, %v", vol, up)
+	}
+}

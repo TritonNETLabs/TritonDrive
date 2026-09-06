@@ -227,6 +227,7 @@ func (c *config) watch(changes func(func(vfs.Change)) func()) (stop func()) {
 	q := make(chan queued, changeQueue)
 	r := make(chan []vfs.Change, changeQueue)
 	unsub := changes(func(ch vfs.Change) {
+		c.folders.changed(ch) // the mount's own changes too
 		if ch.Protocol == c.Protocol {
 			return // the kernel saw it happen
 		}

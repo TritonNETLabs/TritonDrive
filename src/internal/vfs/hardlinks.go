@@ -66,6 +66,13 @@ func (v *Volume) names(ctx context.Context, id int64) ([]meta.Name, error) {
 // for each of a file's names, "/" for the root. It fails with
 // fs.ErrNotExist if there is no such entry in this volume.
 func (v *Volume) PathsOf(ctx context.Context, id int64) ([]string, error) {
+	if ps, ok, err := v.pathsUp(ctx, id, false); ok {
+		if err != nil {
+			return nil, pathErr("lookup", fmt.Sprintf("#%d", id), err)
+		}
+		slices.Sort(ps)
+		return ps, nil
+	}
 	n, err := v.get(ctx, id)
 	if err == nil && n.Volume != v.rec.ID {
 		err = fs.ErrNotExist
@@ -90,6 +97,55 @@ func (v *Volume) PathsOf(ctx context.Context, id int64) ([]string, error) {
 	}
 	slices.Sort(out)
 	return out, nil
+}
+
+// pathsUp finds a live entry's paths in one read of the store, from the
+// names on the way up from each of its names (meta.Store.NamesUp), where
+// walking up reads each folder in turn: one path for each name, in the
+// order of the names, or only the first name's. Every SMB and NFS request
+// finds its file's path again. ok is false when the names do not settle
+// it -- a snapshot's view, the view's root, an entry without names, or a
+// name the view's root is not above -- and walking up says why.
+func (v *Volume) pathsUp(ctx context.Context, id int64, first bool) (paths []string, ok bool, err error) {
+	if v.at != nil || id == v.rec.Root {
+		return nil, false, nil
+	}
+	volume, up, err := v.fs.meta.NamesUp(ctx, id)
+	if err != nil {
+		return nil, true, err
+	}
+	if len(up) == 0 {
+		return nil, false, nil
+	}
+	if volume != v.rec.ID {
+		return nil, true, fs.ErrNotExist
+	}
+	if first {
+		up = up[:1]
+	}
+	for _, names := range up {
+		p, found := v.joinUp(names)
+		if !found {
+			return nil, false, nil
+		}
+		paths = append(paths, p)
+	}
+	return paths, true, nil
+}
+
+// joinUp makes a path of names going up, from the one in the view's root;
+// false if none is.
+func (v *Volume) joinUp(names []meta.Name) (string, bool) {
+	for i, nm := range names {
+		if nm.Parent == v.rec.Root {
+			parts := make([]string, 0, i+1)
+			for j := i; j >= 0; j-- {
+				parts = append(parts, names[j].Name)
+			}
+			return "/" + strings.Join(parts, "/"), true
+		}
+	}
+	return "", false
 }
 
 // PathIn returns a path of the entry with the given id inside the folder

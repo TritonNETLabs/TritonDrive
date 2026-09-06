@@ -162,7 +162,8 @@ Bottom up, and resist adding adapters early:
    ✅ (ADR-0033); reading only what is read ✅ (ADR-0034); storing each block
    once ✅ (ADR-0035); SMB caching off for new shares ✅ (ADR-0036);
    rebalancing, daily limits and daily traffic ✅ (ADR-0037); every account
-   in the pool has a size ✅ (ADR-0038). Next: cloud KMS.
+   in the pool has a size ✅ (ADR-0038); share requests answered from
+   memory ✅ (ADR-0039). Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

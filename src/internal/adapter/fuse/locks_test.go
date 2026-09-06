@@ -73,7 +73,9 @@ func (e *env) lockPy() string {
 	return p
 }
 
-// hold runs lock.py as uid until the returned function is called.
+// hold runs lock.py as uid until the returned function is called. That
+// waits for the locks to go: the kernel tells the mount the file closed,
+// and the mount drops its locks, after the process has gone.
 func (e *env) hold(uid int, py, mode, path string, start, length int) (release func()) {
 	e.t.Helper()
 	c := e.command(uid, "exec python3 "+py+" "+mode+" "+path+" "+strconv.Itoa(start)+" "+strconv.Itoa(length))
@@ -93,6 +95,15 @@ func (e *env) hold(uid int, py, mode, path string, start, length int) (release f
 		in.Close()
 		io.Copy(io.Discard, out)
 		c.Wait()
+		ent, err := e.vol.Stat(ctx, path)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); len(e.vol.FileLocks(ent.ID)) > 0; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				e.t.Fatalf("%s lock on %s: still held 5 s after its file closed: %+v", mode, path, e.vol.FileLocks(ent.ID))
+			}
+		}
 	}
 }
 

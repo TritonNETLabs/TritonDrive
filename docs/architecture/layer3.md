@@ -132,7 +132,9 @@ Versions. They are read-only and grant-checked on every request.
 
 Adapters ask an `adapter.Directory` (the control plane) on every request who
 the user is and which `Grant`s — share name, volume, folder, writable — they
-hold, so access changes apply to open sessions at once. `Grant.Path` maps a
+hold, so access changes apply to open sessions at once. The control plane
+keeps its answers until anything changes, and answers from memory
+(ADR-0039). `Grant.Path` maps a
 client path into the share's folder; `..` can never climb out. Adapters that
 follow links use `Volume.Resolve` with the share's folder as the root
 instead (ADR-0024).
@@ -172,15 +174,22 @@ forgets it when the password changes.
   only while that is inside the share's folder. Files stay open between
   requests: READs share a handle and read ahead; unstable WRITEs gather in
   its buffers until COMMIT, a stable write, or ten idle seconds, and a
-  failed background commit is reported at the client's next COMMIT.
+  failed background commit is reported at the client's next COMMIT. A
+  directory's listing is kept while a client reads it page by page, for
+  that client's share and user, over NFSv3 and NFSv4; a listing's first
+  page with attributes is short, so Linux's client reads the rest with
+  attributes too and `find` need not look each file up (ADR-0039).
 - **SMB** is Samba serving a FUSE mount of the shares (`adapter/fuse`), run
   by `adapter/smb`. Each SMB user has a Unix account `td-<name>` with a user
   id of its own; Samba acts as it, and the mount maps the id back to the
   user (`SMBDirectory.SMBUser`) and checks their grants on every operation,
   open files included. Root -- Samba resolving a share's path -- may look up
   names and read attributes, nothing else. Nodes keep their share and inode
-  id and find their path on every request, so renames by other protocols
-  are followed. Writes are committed when the client flushes, when the file
+  id and find their path on every request, in one read of the namespace
+  (`meta.Store.NamesUp`, ADR-0039), so renames by other protocols are
+  followed. A folder the mount lists is kept, for whoever listed it, until
+  a change spoils it (`vfs.Folder`): the lookups and extended attribute
+  reads Samba makes for each listed file are answered from it (ADR-0039). Writes are committed when the client flushes, when the file
   is closed, or when writes pause for two seconds. smb.conf, the password
   file, the user map and the accounts are rewritten at every change, and
   smbd reloads. `adapter/smb` also runs Samba's RPC servers -- share
@@ -448,6 +457,8 @@ storage backend:
 | Linux's NFS client mounted without nolock: its locks refusing other protocols, theirs refusing it, a waited lock granted by callback | `nfs.TestKernelClientLocks` (shares service) |
 | NFSv4 at the wire: the pseudo-root by client address, NFSv3's handles, stale ones once a share is taken away; files made by OPEN, unstable writes, COMMIT, SETATTR (over unstable writes too), folders, links, renames, removals, change attributes; exclusive, guarded and unchecked creates, a resent exclusive create, truncating opens; share reservations, OPENMODE; locks refused by an NFSv4 owner, NLM's and another protocol's holder, FREE_STATEID with locks held, NO_GRACE; extended attributes, pages of names, none over 4.1; read-only shares, ACCESS, a refused SETATTR's attributes; leases; saved locks held again, reclaimed, the grace period ended by RECLAIM_COMPLETE, locks not reclaimed released; listings in pages while names go | `nfs.TestNFSv4Shares`, `TestNFSv4Changes`, `TestNFSv4Creates`, `TestNFSv4ShareReservations`, `TestNFSv4Locks`, `TestNFSv4ExtendedAttributes`, `TestNFSv4ReadOnly`, `TestNFSv4LeasesAndGrace`, `TestNFSv4ListingPages` |
 | Linux's NFSv4 client at 4.2 and 4.1: files, folders, links, truncation, changes elsewhere, extended attributes both ways (none at 4.1), read-only shares; snapshots; locks binding and bound by other protocols and NLM, reads and writes refused under SMB's; a lock across a restart, reclaimed, released by an administrator; nfs4_getfacl and nfs4_setfacl | `nfs.TestKernelNFSv4Files`, `TestKernelNFSv4Snapshots`, `TestKernelNFSv4Locks`, `TestKernelNFSv4LocksAcrossRestarts`, `TestKernelNFSv4ACLs` (shares service) |
+| Answers from memory (ADR-0039): the control plane's answers dropped at every change, each kind reaching the next request; a file's paths in one read; a listed folder answering as the volume does, for readers with different rights, and spoiled by the changes that make it wrong; the mount's folders kept by reader, dropped at changes through every protocol and its own, and kept across the volume opened again | `server.TestAccessCache`, `TestShareAccessChangesAtOnce`, `metatest` NamesUp, `vfs.TestFolderAnswersAsTheVolume`, `TestFolderSpoiled`, `fuse.TestListedFolders`, `TestFoldersNeedChanges`, `TestFoldersKept` |
+| NFS listings (ADR-0039): every name once, in pages of several sizes within the client's limits, from one read kept while the client pages, for its reader only; NFSv3's verifiers; NFSv4 pages going on after a listing is dropped; a listing's short first page with attributes; Linux's NFS 3 and 4.2 clients running find over a folder without looking its files up | `nfs.TestListingInPages`, `TestListingVerifiers`, `TestListingFirstPagePlus`, `TestNFSv4ListingInPages`, `nfsv4.TestReadDirFirstPageWithHandles`; `nfs.TestKernelFindNFS3`, `TestKernelFindNFSv42` (shares service) |
 | The fork's sessions, COMPOUND, attributes and reply cache, as upstream tests them | `nfsv4` package tests |
 | Changes told through the mount: files and folders made, renamed, moved away and here, changed (known to the kernel or not), deleted (known or not), links made and dropped, each once; the mount's own not again; nothing changed by replaying; a replay's answers for its own thread only | `fuse.TestOtherProtocolsChangesAreTold`, `TestReplayAnswersOnlyItsThread` |
 | Change notifications through Samba: an SMB client watching a folder told of files made, changed, renamed and deleted, folders made, over another protocol | `smb.TestChangeNotifications` |

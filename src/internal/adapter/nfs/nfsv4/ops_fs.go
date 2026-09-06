@@ -300,6 +300,18 @@ func (cp *compound) opReadLink(d *xdr.Decoder, e *xdr.Encoder) Status {
 	return OK
 }
 
+// FirstPageWithHandles is the most entries the first page of a listing
+// holds when the client asks for the entries' handles (TritonDrive).
+// Linux's client ends a listing's first getdents call after 19 entries,
+// the "." and ".." it makes itself among them, if its first reply holds
+// more. Its later calls ask for attributes only once the process has
+// looked entries up, which find does not; before Linux 6.8 they ask for
+// no file types either, so find then looks every file up. With a first
+// page of 17, the first call goes on with attributes until its buffer is
+// full. Over 20 folders of 1,000 files, find took 0.32 s so, and 4.9 s
+// with first pages of 18 entries or more.
+const FirstPageWithHandles = 17
+
 func (cp *compound) opReadDir(d *xdr.Decoder, e *xdr.Encoder) Status {
 	cookie := d.Uint64()
 	verf := d.Uint64()
@@ -341,6 +353,10 @@ func (cp *compound) opReadDir(d *xdr.Decoder, e *xdr.Encoder) Status {
 	)
 	emit := func(ent DirEntry) bool {
 		if full || entryErr != OK {
+			return false
+		}
+		if cookie == 0 && wantFH && n == FirstPageWithHandles {
+			full = true
 			return false
 		}
 		if ent.Cookie < 3 {

@@ -63,6 +63,15 @@ Changes from upstream, most of them in files of their own
   Writer; cansettime is true then.
 - `Opener.Open` is told the access asked for, and a reopen for writing is
   checked again.
+- **A listing's short first page** (ADR-0039). A READDIR from cookie 0
+  that asks for the entries' handles returns at most 17 entries
+  (`FirstPageWithHandles`); upstream filled every page. Linux's client
+  ends a listing's first getdents call after 19 entries, the "." and ".."
+  it makes itself among them, when its first reply holds more. Its later
+  calls ask for attributes only once the process has looked entries up,
+  which `find` does not; before Linux 6.8 they ask for no file types
+  either, and `find` then looks every file up. Pages after the first are
+  filled as before.
 - The implementation id is TritonDrive's. Upstream's command, conformance
   tests, local-directory filesystem (`osfs`) and kernel mount tests are
   left out; its protocol tests stay, with the in-memory filesystems they

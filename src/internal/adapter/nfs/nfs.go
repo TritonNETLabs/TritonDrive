@@ -321,11 +321,14 @@ type handler struct {
 	mu     sync.Mutex
 	files  map[fileKey]*openFile
 	failed map[fileKey]failure // commits that failed after their client left
+
+	listings listings // directories as clients page through them
 }
 
 var (
-	_ nfsv3.Handler = (*handler)(nil)
-	_ nfsv3.FileIO  = (*handler)(nil)
+	_ nfsv3.Handler      = (*handler)(nil)
+	_ nfsv3.FileIO       = (*handler)(nil)
+	_ nfsv3.EntryHandler = (*handler)(nil)
 )
 
 // grant finds a share the client of ctx may use, by name or by id.
@@ -440,6 +443,20 @@ func (h *handler) ToHandle(f billy.Filesystem, p []string) []byte {
 		return encodeSnapshotHandle(sf.g.ID, sf.snap, e.ID)
 	}
 	return encodeHandle(sf.g.ID, e.ID)
+}
+
+// EntryHandle implements nfsv3.EntryHandler: a listed entry's handle, from
+// the inode id its listing has, without looking it up again.
+func (h *handler) EntryHandle(f billy.Filesystem, p []string, info fs.FileInfo) []byte {
+	sf, ok := f.(*shareFS)
+	fi, listed := info.(fileInfo)
+	if !ok || !listed || sf.folder || sf.virtual(path.Join(p...)) {
+		return h.ToHandle(f, p)
+	}
+	if sf.snap != 0 {
+		return encodeSnapshotHandle(sf.g.ID, sf.snap, fi.e.ID)
+	}
+	return encodeHandle(sf.g.ID, fi.e.ID)
 }
 
 // InvalidateHandle implements nfsv3.Handler: handles name inodes, so there

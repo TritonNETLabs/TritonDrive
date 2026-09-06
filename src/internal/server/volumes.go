@@ -36,6 +36,7 @@ func (s *Server) CreateVolume(ctx context.Context, name, profile string, quota i
 	} else if needs > len(members) {
 		return vfs.VolumeInfo{}, invalid("profile %s needs %d accounts in the pool; it has %d", profile, needs, len(members))
 	}
+	defer s.access.changed()
 	return f.CreateVolume(ctx, name, profile, quota)
 }
 
@@ -45,6 +46,7 @@ func (s *Server) SetVolumeQuota(ctx context.Context, name string, quota int64) e
 	if err != nil {
 		return err
 	}
+	defer s.access.changed()
 	return f.SetQuota(ctx, name, quota)
 }
 
@@ -66,6 +68,7 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	if n > 0 {
 		return fmt.Errorf("%w: %d shares expose volume %s; delete them first", ErrConflict, n, name)
 	}
+	defer s.access.changed()
 	return f.DeleteVolume(ctx, name)
 }
 

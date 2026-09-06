@@ -1,6 +1,9 @@
 # ADR-0016: Databases behind interfaces, with parallel reads
 
-**Status:** Accepted — 2026-11-27
+**Status:** Accepted — 2026-11-27. Amended by ADR-0039: a prepared
+statement is still re-prepared when a parameter in a term its plan does not
+look up by changes between 0 or 1 and another value, so hot queries keep
+every parameter in a term the plan looks up by.
 
 ## Context
 

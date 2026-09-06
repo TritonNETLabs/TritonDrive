@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -373,8 +374,8 @@ func (f *fs4) LookupParent(r *nfsv4.Request, dir nfsv4.FileHandle) (nfsv4.FileHa
 // off whatever is added or removed meanwhile.
 func cookieOf(id int64, k int) uint64 { return uint64(id)<<12 | uint64(min(k, 1<<12-1)) }
 
-// ReadDir implements nfsv4.FS. Entries come in order of their ids, so
-// those made during a listing come at its end.
+// ReadDir implements nfsv4.FS. Entries come in order of their ids, from
+// the folder as it was on the listing's first page (fs4.listing).
 func (f *fs4) ReadDir(r *nfsv4.Request, dir nfsv4.FileHandle, args nfsv4.ReadDirArgs, emit func(nfsv4.DirEntry) bool) (nfsv4.ReadDirResult, error) {
 	wantACL := args.Want.Has(nfsv4.AttrACL) || args.Want.Has(nfsv4.AttrDACL)
 	if isRoot(dir) {
@@ -409,64 +410,95 @@ func (f *fs4) ReadDir(r *nfsv4.Request, dir nfsv4.FileHandle, args nfsv4.ReadDir
 	if err != nil {
 		return nfsv4.ReadDirResult{}, err
 	}
-	type item struct {
-		c  uint64
-		n  node
-		t  target
-		nm string
-	}
-	var items []item
 	sf := t.sf
 	if sf.folder {
-		folders, err := sf.g.SnapshotFolders(sf.ctx)
-		if err != nil {
-			return nfsv4.ReadDirResult{}, err4(err)
-		}
-		for _, x := range folders {
-			g := sf.g
-			g.Volume, g.Writable = x.View, false
-			snap := &shareFS{h: sf.h, ctx: sf.ctx, g: g, cred: sf.cred, snap: x.Snapshot.ID}
-			e := x.Entry
-			n := node{fh: encodeSnapshotHandle(sf.g.ID, x.Snapshot.ID, e.ID), e: e, id: fileid(x.Snapshot.ID, e.ID), change: changeOf(e)}
-			items = append(items, item{cookieOf(x.Snapshot.ID, 0), n, target{sf: snap}, e.Name})
-		}
-	} else {
-		d, err := sf.stat(t.rel)
-		if err != nil {
-			return nfsv4.ReadDirResult{}, err4(err)
-		}
-		if !d.IsDir {
-			return nfsv4.ReadDirResult{}, nfsv4.ErrNotDir
-		}
-		list, err := sf.g.Volume.List(sf.ctx, sf.g.Path(t.rel))
-		if err != nil {
-			return nfsv4.ReadDirResult{}, err4(err)
-		}
-		slices.SortFunc(list, func(a, b vfs.Entry) int {
-			return cmp.Or(cmp.Compare(a.ID, b.ID), strings.Compare(a.Name, b.Name))
-		})
-		k := 0
-		for i, e := range list {
-			if i > 0 && list[i-1].ID == e.ID {
-				k++
-			} else {
-				k = 0
-			}
-			items = append(items, item{cookieOf(e.ID, k), entryNode(sf, e), target{sf: sf, rel: path.Join(t.rel, e.Name)}, e.Name})
-		}
+		return f.readSnapshots(sf, args, wantACL, emit)
 	}
-	slices.SortFunc(items, func(a, b item) int { return cmp.Compare(a.c, b.c) })
-	for _, it := range items {
-		if it.c <= args.Cookie {
-			continue
-		}
-		a := attrs(it.t.sf, it.n)
+	list, err := f.listing(sf, t.rel, args.Cookie)
+	if err != nil {
+		return nfsv4.ReadDirResult{}, err
+	}
+	start := sort.Search(len(list), func(i int) bool { return list[i].cookie > args.Cookie })
+	for _, x := range list[start:] {
+		n := entryNode(sf, x.e)
+		a := attrs(sf, n)
 		if wantACL {
-			if a.ACL, a.ACLFlags, err = f.aclOf(it.t, it.n.e); err != nil {
+			if a.ACL, a.ACLFlags, err = f.aclOf(target{sf: sf, rel: path.Join(t.rel, x.e.Name)}, n.e); err != nil {
 				return nfsv4.ReadDirResult{}, err
 			}
 		}
-		if !emit(nfsv4.DirEntry{Name: it.nm, Cookie: it.c, Handle: it.n.fh, Attrs: a}) {
+		if !emit(nfsv4.DirEntry{Name: x.e.Name, Cookie: x.cookie, Handle: n.fh, Attrs: a}) {
+			break
+		}
+	}
+	return nfsv4.ReadDirResult{}, nil
+}
+
+// listing is the folder rel of sf in cookie order. It is read on a
+// listing's first page, and kept while the client pages through it
+// (ADR-0039), so a client sees the folder as it was on the first page;
+// a listing no longer kept is read again. Cookies are the entries' ids,
+// so a page goes on where the last left off either way.
+func (f *fs4) listing(sf *shareFS, rel string, cookie uint64) ([]entry4, error) {
+	owner := listerOf(sf)
+	if cookie != 0 {
+		if k := f.h.listings.find(owner, rel, true, 0); k != nil {
+			return k.entries, nil
+		}
+	}
+	d, err := sf.stat(rel)
+	if err != nil {
+		return nil, err4(err)
+	}
+	if !d.IsDir {
+		return nil, nfsv4.ErrNotDir
+	}
+	list, err := sf.g.Volume.List(sf.ctx, sf.g.Path(rel))
+	if err != nil {
+		return nil, err4(err)
+	}
+	slices.SortFunc(list, func(a, b vfs.Entry) int {
+		return cmp.Or(cmp.Compare(a.ID, b.ID), strings.Compare(a.Name, b.Name))
+	})
+	entries := make([]entry4, len(list))
+	k := 0
+	for i, e := range list {
+		if i > 0 && list[i-1].ID == e.ID {
+			k++
+		} else {
+			k = 0
+		}
+		entries[i] = entry4{cookie: cookieOf(e.ID, k), e: e}
+	}
+	f.h.listings.keep(&listing{owner: owner, path: rel, v4: true, entries: entries})
+	return entries, nil
+}
+
+// readSnapshots lists a share's snapshots folder: a folder for each
+// snapshot, in order of their ids.
+func (f *fs4) readSnapshots(sf *shareFS, args nfsv4.ReadDirArgs, wantACL bool, emit func(nfsv4.DirEntry) bool) (nfsv4.ReadDirResult, error) {
+	folders, err := sf.g.SnapshotFolders(sf.ctx)
+	if err != nil {
+		return nfsv4.ReadDirResult{}, err4(err)
+	}
+	slices.SortFunc(folders, func(a, b adapter.SnapshotFolder) int { return cmp.Compare(a.Snapshot.ID, b.Snapshot.ID) })
+	for _, x := range folders {
+		c := cookieOf(x.Snapshot.ID, 0)
+		if c <= args.Cookie {
+			continue
+		}
+		g := sf.g
+		g.Volume, g.Writable = x.View, false
+		snap := &shareFS{h: sf.h, ctx: sf.ctx, g: g, cred: sf.cred, snap: x.Snapshot.ID}
+		e := x.Entry
+		n := node{fh: encodeSnapshotHandle(sf.g.ID, x.Snapshot.ID, e.ID), e: e, id: fileid(x.Snapshot.ID, e.ID), change: changeOf(e)}
+		a := attrs(snap, n)
+		if wantACL {
+			if a.ACL, a.ACLFlags, err = f.aclOf(target{sf: snap}, e); err != nil {
+				return nfsv4.ReadDirResult{}, err
+			}
+		}
+		if !emit(nfsv4.DirEntry{Name: e.Name, Cookie: c, Handle: n.fh, Attrs: a}) {
 			break
 		}
 	}

@@ -62,6 +62,7 @@ func Run(t *testing.T, open Opener) {
 		"RenamingLinks":                 s.renamingLinks,
 		"HardLinksInSnapshots":          s.hardLinksInSnapshots,
 		"ConcurrentLinks":               s.concurrentLinks,
+		"NamesUp":                       s.namesUp,
 		"Owners":                        s.owners,
 		"OwnersInSnapshots":             s.ownersInSnapshots,
 		"ConcurrentOwners":              s.concurrentOwners,

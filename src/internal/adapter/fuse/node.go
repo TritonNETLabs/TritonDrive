@@ -69,23 +69,40 @@ func needFor(writes bool) need {
 // node's share, and returns the grant and the node's current path in the
 // volume.
 func (n *node) resolve(ctx context.Context, w need) (adapter.Grant, string, syscall.Errno) {
-	g, err := n.c.grant(ctx, n.share, w == meta)
+	g, err := n.granted(ctx, w)
 	if err != 0 {
 		return g, "", err
 	}
+	p, err := n.place(ctx, g)
+	return g, p, err
+}
+
+// granted checks the caller may do what the operation needs with the
+// node's share, and returns the grant.
+func (n *node) granted(ctx context.Context, w need) (adapter.Grant, syscall.Errno) {
+	g, err := n.c.grant(ctx, n.share, w == meta)
+	if err != 0 {
+		return g, err
+	}
 	if g.ID != n.shareID {
-		return g, "", syscall.ESTALE // the share was deleted and made again
+		return g, syscall.ESTALE // the share was deleted and made again
 	}
 	if w == write && !g.Writable {
-		return g, "", syscall.EACCES
+		return g, syscall.EACCES
 	}
+	return g, 0
+}
+
+// place returns the node's current path in the volume, inside the grant's
+// folder.
+func (n *node) place(ctx context.Context, g adapter.Grant) (string, syscall.Errno) {
 	// Any of the inode's names inside the share will do: one moved out of
 	// it, or a hard link elsewhere, does not count (ADR-0025).
-	p, perr := g.Volume.PathIn(g.Context(ctx), n.id, g.Root)
-	if perr != nil {
-		return g, "", syscall.ESTALE // gone, or no longer in the share
+	p, err := g.Volume.PathIn(g.Context(ctx), n.id, g.Root)
+	if err != nil {
+		return "", syscall.ESTALE // gone, or no longer in the share
 	}
-	return g, p, 0
+	return p, 0
 }
 
 func (n *node) request(op string, err syscall.Errno) syscall.Errno {
@@ -181,7 +198,21 @@ func (n *node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*go
 		}
 		return n.child(ctx, *a.found, out), 0
 	}
-	g, p, err := n.resolve(ctx, meta)
+	g, err := n.granted(ctx, meta)
+	if err != 0 {
+		return nil, err
+	}
+	if f := n.c.folders.folder(readerOf(g), n.id); f != nil {
+		if name == adapter.SnapshotDir && f.Path() == path.Clean("/"+g.Root) {
+			return n.snapshotsDir(ctx, out), 0
+		}
+		e, found := f.Lookup(name)
+		if !found {
+			return nil, syscall.ENOENT
+		}
+		return n.child(ctx, e, out), 0
+	}
+	p, err := n.place(ctx, g)
 	if err != 0 {
 		return nil, err
 	}
@@ -200,15 +231,22 @@ func (n *node) Opendir(ctx context.Context) syscall.Errno {
 	return err
 }
 
+// Readdir lists the folder, and keeps it for the lookups and attribute
+// reads that follow (folders).
 func (n *node) Readdir(ctx context.Context) (gofs.DirStream, syscall.Errno) {
+	gen := n.c.folders.reading()
 	g, p, err := n.resolve(ctx, read)
 	if err != 0 {
 		return nil, n.request("list", err)
 	}
-	list, lerr := g.Volume.List(g.Context(ctx), p)
+	f, lerr := g.Volume.ReadFolder(g.Context(ctx), p)
 	if lerr != nil {
 		return nil, n.request("list", errno(lerr))
 	}
+	if f.ID() == n.id {
+		n.c.folders.keep(readerOf(g), f, gen)
+	}
+	list := f.Entries()
 	out := make([]fuse.DirEntry, len(list))
 	for i, e := range list {
 		out[i] = fuse.DirEntry{Name: e.Name, Mode: fileType(e), Ino: ino(n.shareID, e.ID)}

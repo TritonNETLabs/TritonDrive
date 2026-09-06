@@ -11,6 +11,7 @@ import (
 	"path"
 	"sort"
 
+	billy "github.com/go-git/go-billy/v5"
 	"github.com/willscott/go-nfs-client/nfs/xdr"
 )
 
@@ -27,6 +28,53 @@ type readDirEntity struct {
 	Cookie uint64
 	Next   bool
 }
+
+// TritonDrive: a page of a listing starts at its cookie instead of looking
+// for it from the top, and holds as many entries as the client's limits
+// allow, counted as they are encoded (the sizes below), where upstream
+// counted 512 bytes for each. With the listing kept while a client reads
+// it page by page (CachingHandler), a listing costs one read of the
+// directory, not one for each page.
+
+// DirPref is the size of READDIR and READDIRPLUS replies FSINFO says the
+// server prefers, which Linux's client asks for (TritonDrive: 8 KiB
+// upstream).
+const DirPref = 64 << 10
+
+// xdrOpaque is the size of variable-length opaque data of n bytes, as XDR
+// encodes it: its length, then the bytes padded to four.
+func xdrOpaque(n int) uint32 { return uint32(4 + (n+3)&^3) }
+
+// fattr3Size is the size of a FileAttribute, encoded.
+const fattr3Size = 84
+
+// postOpAttrSize is the size of post-op attributes, encoded.
+func postOpAttrSize(a *FileAttribute) uint32 {
+	if a == nil {
+		return 4
+	}
+	return 4 + fattr3Size
+}
+
+// replyHead is the size of a READDIR or READDIRPLUS reply without its
+// entries: the status, the directory's attributes, the verifier, whether
+// an entry follows, and the end-of-directory flag.
+func replyHead(dir *FileAttribute) uint32 { return 4 + postOpAttrSize(dir) + 8 + 4 + 4 }
+
+// size is the entry's size, encoded: its id, name and cookie, and whether
+// another follows.
+func (e readDirEntity) size() uint32 { return 8 + xdrOpaque(len(e.Name)) + 8 + 4 }
+
+// startAt returns the index in a listing of the first entry after cookie.
+// An entry's cookie is its index plus two, after "." (0) and ".." (1).
+func startAt(cookie uint64) int {
+	if cookie == 0 {
+		return 0
+	}
+	return int(min(cookie-1, uint64(maxInt)))
+}
+
+const maxInt = int(^uint(0) >> 1)
 
 func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 	w.errorFmt = opAttrErrorFormatter
@@ -45,7 +93,7 @@ func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 		return handleError(err)
 	}
 
-	contents, verifier, err := getDirListingWithVerifier(ctx, userHandle, obj.Handle, obj.CookieVerif)
+	contents, verifier, err := getDirListingWithVerifier(userHandle, fs, p, obj.CookieVerif)
 	if err != nil {
 		return err
 	}
@@ -53,11 +101,10 @@ func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusBadCookie, nil}
 	}
 
+	dir := tryStat(fs, p)
+	size := replyHead(dir)
 	entities := make([]readDirEntity, 0)
-	maxBytes := uint32(100) // conservative overhead measure
-
-	started := obj.Cookie == 0
-	if started {
+	if obj.Cookie == 0 {
 		// add '.' and '..' to entities
 		dotdotFileID := uint64(0)
 		if len(p) > 0 {
@@ -67,45 +114,40 @@ func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 			}
 		}
 		dotFileID := uint64(0)
-		da := tryStat(fs, p)
-		if da != nil {
-			dotFileID = da.Fileid
+		if dir != nil {
+			dotFileID = dir.Fileid
 		}
 		entities = append(entities,
 			readDirEntity{Name: []byte("."), Cookie: 0, Next: true, FileID: dotFileID},
 			readDirEntity{Name: []byte(".."), Cookie: 1, Next: true, FileID: dotdotFileID},
 		)
+		size += entities[0].size() + entities[1].size()
 	}
 
 	eof := true
 	maxEntities := userHandle.HandleLimit() / 2
-	for i, c := range contents {
-		// cookie equates to index within contents + 2 (for '.' and '..')
-		cookie := uint64(i + 2)
-		if started {
-			maxBytes += 512 // TODO: better estimation.
-			if maxBytes > obj.Count || len(entities) > maxEntities {
-				eof = false
-				break
+	listed := 0
+	for i := startAt(obj.Cookie); i < len(contents); i++ {
+		c := contents[i]
+		attrs := ToFileAttribute(c, path.Join(append(p, c.Name())...))
+		e := readDirEntity{FileID: attrs.Fileid, Name: []byte(c.Name()), Cookie: uint64(i + 2), Next: true}
+		if size+e.size() > obj.Count || len(entities) >= maxEntities {
+			if listed == 0 {
+				return &NFSStatusError{NFSStatusTooSmall, io.ErrShortBuffer}
 			}
-
-			attrs := ToFileAttribute(c, path.Join(append(p, c.Name())...))
-			entities = append(entities, readDirEntity{
-				FileID: attrs.Fileid,
-				Name:   []byte(c.Name()),
-				Cookie: cookie,
-				Next:   true,
-			})
-		} else if cookie == obj.Cookie {
-			started = true
+			eof = false
+			break
 		}
+		size += e.size()
+		entities = append(entities, e)
+		listed++
 	}
 
-	writer := bytes.NewBuffer([]byte{})
+	writer := bytes.NewBuffer(make([]byte, 0, size))
 	if err := xdr.Write(writer, uint32(NFSStatusOk)); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
-	if err := WritePostOpAttrs(writer, tryStat(fs, p)); err != nil {
+	if err := WritePostOpAttrs(writer, dir); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 
@@ -129,7 +171,6 @@ func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 	if err := xdr.Write(writer, eof); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
-	// TODO: track writer size at this point to validate maxcount estimation and stop early if needed.
 
 	if err := w.Write(writer.Bytes()); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
@@ -137,18 +178,17 @@ func onReadDir(ctx context.Context, w *response, userHandle Handler) error {
 	return nil
 }
 
-func getDirListingWithVerifier(ctx context.Context, userHandle Handler, fsHandle []byte, verifier uint64) ([]fs.FileInfo, uint64, error) {
-	// figure out what directory it is.
-	fs, p, err := userHandle.FromHandle(ctx, fsHandle)
-	if err != nil {
-		return nil, 0, handleError(err)
-	}
-
+// getDirListingWithVerifier returns the listing of the directory at p in
+// fs, sorted by name, and its cookie verifier: from the handler, if it
+// keeps listings and has the one the verifier names (TritonDrive: for this
+// filesystem and path), or read now. The verifier is a hash of the
+// listing, so a listing read again unchanged has the one it had: a client
+// part way through it carries on, whatever the handler kept.
+func getDirListingWithVerifier(userHandle Handler, fs billy.Filesystem, p []string, verifier uint64) ([]fs.FileInfo, uint64, error) {
 	path := fs.Join(p...)
-	// see if the verifier has this dir cached:
-	if vh, ok := userHandle.(CachingHandler); verifier != 0 && ok {
-		entries := vh.DataForVerifier(path, verifier)
-		if entries != nil {
+	vh, caching := userHandle.(CachingHandler)
+	if caching && verifier != 0 {
+		if entries := vh.Listing(fs, path, verifier); entries != nil {
 			return entries, verifier, nil
 		}
 	}
@@ -165,13 +205,10 @@ func getDirListingWithVerifier(ctx context.Context, userHandle Handler, fsHandle
 		return contents[i].Name() < contents[j].Name()
 	})
 
-	if vh, ok := userHandle.(CachingHandler); ok {
-		// let the user handler make a verifier if it can.
-		v := vh.VerifierFor(path, contents)
-		return contents, v, nil
-	}
-
 	id := hashPathAndContents(path, contents)
+	if caching {
+		vh.KeepListing(fs, path, id, contents)
+	}
 	return contents, id, nil
 }
 
@@ -187,5 +224,8 @@ func hashPathAndContents(path string, contents []fs.FileInfo) uint64 {
 	}
 
 	verify := vHash.Sum(nil)[0:8]
-	return binary.BigEndian.Uint64(verify)
+	if v := binary.BigEndian.Uint64(verify); v != 0 {
+		return v
+	}
+	return 1 // TritonDrive: a client sends 0 for none
 }

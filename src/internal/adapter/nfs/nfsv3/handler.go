@@ -86,11 +86,25 @@ type UnixChange interface {
 	Link(path string, link string) error
 }
 
-// CachingHandler represents the optional caching work that a user may wish to over-ride with
-// their own implementations, but which can be otherwise provided through defaults.
-type CachingHandler interface {
-	VerifierFor(path string, contents []fs.FileInfo) uint64
+// EntryHandler makes a listed entry's handle from what its listing knows of
+// it (TritonDrive): ToHandle looks the entry up by its path, for every
+// entry of every READDIRPLUS reply.
+type EntryHandler interface {
+	EntryHandle(filesystem billy.Filesystem, path []string, info fs.FileInfo) []byte
+}
 
-	// fs.FileInfo needs to be sorted by Name(), nil in case of a cache-miss
-	DataForVerifier(path string, verifier uint64) []fs.FileInfo
+// CachingHandler keeps a directory's listing while a client reads it page
+// by page, so later pages need not read the directory again.
+//
+// TritonDrive: the server computes the verifier, a hash of the listing,
+// and both methods take the filesystem FromHandle returned for the
+// request, so a handler keeps a listing only for whoever it was read for.
+type CachingHandler interface {
+	// KeepListing keeps a directory's listing, sorted by Name(), read
+	// through filesystem, under its cookie verifier.
+	KeepListing(filesystem billy.Filesystem, path string, verifier uint64, contents []fs.FileInfo)
+
+	// Listing returns the listing kept for filesystem, path and verifier;
+	// nil if none is.
+	Listing(filesystem billy.Filesystem, path string, verifier uint64) []fs.FileInfo
 }

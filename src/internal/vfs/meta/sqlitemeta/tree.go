@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,13 +32,22 @@ const (
 	named = `SELECT ` + iCols + `, n.parent, n.name FROM names n JOIN inodes i ON i.id = n.inode WHERE `
 	// lookupSQL selects the inode a name names. A scalar subquery, not a
 	// join: SQLite ran the join four times slower when lookups alternated
-	// between directories, as every path lookup does.
+	// between directories, as every path lookup does (see getSQL).
 	lookupSQL = `SELECT ` + inodeCols + ` FROM inodes WHERE id = (SELECT inode FROM names WHERE parent = ? AND name = ?)`
 	// getSQL selects an inode with its first name, if it has one:
 	// names_by_inode keeps an inode's names in (parent, name) order.
-	getSQL = `SELECT ` + iCols + `, COALESCE(n.parent, 0), COALESCE(n.name, '')
-		FROM inodes i LEFT JOIN names n ON n.inode = i.id
-		WHERE i.id = ? ORDER BY n.parent, n.name LIMIT 1`
+	//
+	// Subqueries, not a join. A parameter in a term the plan does not look
+	// up by is weighed as a possible true or false, and SQLite re-prepares
+	// the statement whenever it is next bound to 0 or 1 after another
+	// value, or the other way round. The first volume's root is inode 1,
+	// and finding a path reads the root after its folders: with the join,
+	// every such read was re-prepared, four times slower. Hot queries keep
+	// every parameter in a term the plan looks up by.
+	getSQL = `SELECT ` + iCols + `,
+		COALESCE((SELECT parent FROM names WHERE inode = i.id ORDER BY parent, name LIMIT 1), 0),
+		COALESCE((SELECT name FROM names WHERE inode = i.id ORDER BY parent, name LIMIT 1), '')
+		FROM inodes i WHERE i.id = ?`
 )
 
 type scanner interface{ Scan(...any) error }
@@ -174,6 +184,43 @@ func (s *Store) Names(ctx context.Context, id int64) ([]meta.Name, error) {
 	}
 	rows, err := nameRows(ctx, s.db, `SELECT parent, name, inode FROM names WHERE inode = ? ORDER BY parent, name`, id)
 	return justNames(rows), err
+}
+
+// namesUpSQL walks up from each of an inode's names, a row for each name on
+// the way: the inode's own at depth 0, then the name of the directory each
+// is in. A volume's root has no name, so each walk ends in it. Its one
+// parameter is looked up by, so binding it never re-prepares it (getSQL).
+var namesUpSQL = `WITH RECURSIVE up(first_parent, first_name, depth, volume, parent, name) AS (
+		SELECT parent, name, 0, volume, parent, name FROM names WHERE inode = ?
+		UNION ALL
+		SELECT up.first_parent, up.first_name, up.depth + 1, n.volume, n.parent, n.name
+		FROM up JOIN names n ON n.inode = up.parent
+		WHERE up.depth < ` + strconv.Itoa(meta.MaxDepth-1) + `
+	)
+	SELECT depth, volume, parent, name FROM up ORDER BY first_parent, first_name, depth`
+
+// NamesUp implements meta.Store.
+func (s *Store) NamesUp(ctx context.Context, id int64) (int64, [][]meta.Name, error) {
+	rows, err := s.db.QueryContext(ctx, namesUpSQL, id)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var volume int64
+	var up [][]meta.Name
+	for rows.Next() {
+		var depth, vol int64
+		var nm meta.Name
+		if err := rows.Scan(&depth, &vol, &nm.Parent, &nm.Name); err != nil {
+			return 0, nil, err
+		}
+		if depth == 0 {
+			volume = vol
+			up = append(up, nil)
+		}
+		up[len(up)-1] = append(up[len(up)-1], nm)
+	}
+	return volume, up, rows.Err()
 }
 
 // VolumeFiles implements meta.Store.

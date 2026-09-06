@@ -8,11 +8,15 @@
 // TritonDrive user (Users.SMBUser) and asks for the user's grants
 // (Users.Grants) -- on every request, so a revoked share, a removed SMB
 // password or a read-only grant takes effect at once, whatever the kernel
-// or Samba cached. A caller without a user sees an empty directory.
+// or Samba cached. The control plane answers from memory until anything
+// changes (ADR-0039). A caller without a user sees an empty directory.
 //
 // Nodes remember their share and inode id and find their path again on
-// every request (vfs.Volume.PathOf), so a file renamed or moved by another
-// protocol is still found, and one moved out of the share is not.
+// every request (vfs.Volume.PathIn, one read of the namespace), so a file
+// renamed or moved by another protocol is still found, and one moved out of
+// the share is not. A folder the mount lists is kept, for whoever listed it,
+// until a change spoils it, and answers the lookups and extended attribute
+// reads that follow (folders.go, ADR-0039).
 //
 // Entries show their owners and groups (ADR-0026), and every permission
 // bit: the grants and ACLs decide, as the volume checks them for the user
@@ -149,6 +153,7 @@ func New(dir string, cfg Config) (*Mount, error) {
 	closeOnExec()
 	m := &Mount{srv: srv, dir: dir, c: c, stop: make(chan struct{}), done: make(chan struct{}), unwatch: func() {}}
 	if cfg.Changes != nil {
+		c.folders.on = true
 		m.unwatch = c.watch(cfg.Changes)
 	}
 	go m.commitPaused()
@@ -231,6 +236,7 @@ type config struct {
 	inodes  inodes   // the kernel's inodes, by volume entry
 	shares  sync.Map // the shares the kernel was asked for, by name
 	replays replays  // other protocols' changes, told through the mount
+	folders folders  // folders as listed, for the requests that follow
 
 	// pages holds the volume entries whose content the kernel may have
 	// cached: the mount read or wrote some of it since its last drop. Only

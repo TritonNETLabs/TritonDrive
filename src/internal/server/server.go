@@ -182,7 +182,8 @@ type Server struct {
 	metrics    *observability.Metrics
 	speedTests sync.Map // account name -> *sync.Mutex, one test at a time
 
-	changes notifier // users, shares and SMB passwords
+	changes notifier    // users, shares and SMB passwords
+	access  accessCache // what share requests ask, until a change
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -267,6 +268,7 @@ func (s *Server) Close() error {
 		s.fs = nil
 	}
 	s.fsMu.Unlock()
+	s.access.changed()
 	errs = append(errs, s.sys.Close())
 	return errors.Join(errs...)
 }
@@ -296,7 +298,10 @@ func (s *Server) view(ctx context.Context, fn func(systemstore.Tx) error) error 
 	return s.sys.View(ctx, fn)
 }
 
+// update forgets what share requests asked (accessCache) once the unit of
+// work is done, whatever it changed.
 func (s *Server) update(ctx context.Context, fn func(systemstore.Tx) error) error {
+	defer s.access.changed()
 	return s.sys.Update(ctx, fn)
 }
 

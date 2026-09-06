@@ -57,5 +57,24 @@ Changes from upstream:
   status and reply (`response.accepted`). The adapter serves the lock
   manager and the status monitor this way (ADR-0030). Upstream answered
   every program but NFS and MOUNT with PROC_UNAVAIL, and logged an error.
+- **Directory listings in pages** (ADR-0039). Upstream listed the whole
+  directory, sorted and hashed it for every READDIR and READDIRPLUS page,
+  and counted 512 bytes for each entry against the client's limit, with
+  FSINFO's preferred directory read at 8 KiB: Linux's client read 10,000
+  files 15 at a time, in 668 pages of 18 ms each. A page now starts at its
+  cookie, holds as many entries as the client's limits allow, counted as
+  they are encoded (`dircount` too), and FSINFO prefers 64 KiB (`DirPref`;
+  Linux's client reads no more than that anyway). A `CachingHandler` keeps
+  the listing while the client pages through it; its methods take the
+  filesystem `FromHandle` returned, so a listing is kept for whoever read
+  it, and the verifier stays upstream's hash of the names, so a listing
+  read again unchanged keeps it and the client carries on. A page that
+  fits no entry is NFS3ERR_TOOSMALL. A listing's first READDIRPLUS reply
+  holds at most 19 entries, "." and ".." among them (`FirstPagePlus`): a
+  fuller one ends Linux's first getdents call after 19, and the client
+  reads the rest of the directory with READDIR, which carries no file
+  types, so `find` then looks up every file. An `EntryHandler` makes
+  READDIRPLUS's handles from the listing, where `ToHandle` looked each
+  entry up by its path.
 - The package is renamed `nfsv3`; upstream's tests, helpers and examples
   are left out (the adapter's tests cover what is used).

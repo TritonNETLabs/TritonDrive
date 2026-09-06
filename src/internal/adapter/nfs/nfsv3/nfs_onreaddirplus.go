@@ -25,6 +25,34 @@ type readDirPlusEntity struct {
 	Next       bool
 }
 
+// size is the entry's size, encoded: its id, name and cookie, its
+// attributes and handle if it has them, and whether another follows.
+func (e readDirPlusEntity) size() uint32 {
+	n := 8 + xdrOpaque(len(e.Name)) + 8 + 4 + 4 + 4
+	if e.Attributes != nil {
+		n += fattr3Size
+	}
+	if e.Handle != nil {
+		n += xdrOpaque(len(*e.Handle))
+	}
+	return n
+}
+
+// dirSize is the part of the entry dircount counts: what READDIR would
+// return of it, without the attributes and handle.
+func (e readDirPlusEntity) dirSize() uint32 { return 8 + xdrOpaque(len(e.Name)) + 8 }
+
+// FirstPagePlus is the most entries, "." and ".." among them, the first
+// READDIRPLUS reply of a listing holds (TritonDrive). Linux's client ends
+// a listing's first getdents call after 19 entries if its first reply
+// holds more; its later calls use READDIRPLUS only once the process has
+// looked entries up, which find does not, and READDIR gives no file
+// types, so find then looks every file up. With a first reply of 19, the
+// first call goes on with READDIRPLUS until its buffer is full. With a
+// first reply of 20, find over a folder of 500 files looked 483 of them
+// up (TestKernelFindNFS3; ADR-0039).
+const FirstPagePlus = 19
+
 func joinPath(parent []string, elements ...string) []string {
 	joinedPath := make([]string, 0, len(parent)+len(elements))
 	joinedPath = append(joinedPath, parent...)
@@ -51,7 +79,7 @@ func onReadDirPlus(ctx context.Context, w *response, userHandle Handler) error {
 		return handleError(err)
 	}
 
-	contents, verifier, err := getDirListingWithVerifier(ctx, userHandle, obj.Handle, obj.CookieVerif)
+	contents, verifier, err := getDirListingWithVerifier(userHandle, fs, p, obj.CookieVerif)
 	if err != nil {
 		return err
 	}
@@ -59,12 +87,10 @@ func onReadDirPlus(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusBadCookie, nil}
 	}
 
+	dir := tryStat(fs, p)
+	size, dirBytes := replyHead(dir), uint32(0)
 	entities := make([]readDirPlusEntity, 0)
-	dirBytes := uint32(0)
-	maxBytes := uint32(100) // conservative overhead measure
-
-	started := obj.Cookie == 0
-	if started {
+	if obj.Cookie == 0 {
 		// add '.' and '..' to entities
 		dotdotFileID := uint64(0)
 		if len(p) > 0 {
@@ -74,54 +100,60 @@ func onReadDirPlus(ctx context.Context, w *response, userHandle Handler) error {
 			}
 		}
 		dotFileID := uint64(0)
-		da := tryStat(fs, p)
-		if da != nil {
-			dotFileID = da.Fileid
+		if dir != nil {
+			dotFileID = dir.Fileid
 		}
 		entities = append(entities,
-			readDirPlusEntity{Name: []byte("."), Cookie: 0, Next: true, FileID: dotFileID, Attributes: da},
+			readDirPlusEntity{Name: []byte("."), Cookie: 0, Next: true, FileID: dotFileID, Attributes: dir},
 			readDirPlusEntity{Name: []byte(".."), Cookie: 1, Next: true, FileID: dotdotFileID},
 		)
+		for _, e := range entities {
+			size, dirBytes = size+e.size(), dirBytes+e.dirSize()
+		}
 	}
 
 	eof := true
 	maxEntities := userHandle.HandleLimit() / 2
-	fb := 0
-	fss := 0
-	for i, c := range contents {
-		// cookie equates to index within contents + 2 (for '.' and '..')
-		cookie := uint64(i + 2)
-		fb++
-		if started {
-			fss++
-			dirBytes += uint32(len(c.Name()) + 20)
-			maxBytes += 512 // TODO: better estimation.
-			if dirBytes > obj.DirCount || maxBytes > obj.MaxCount || len(entities) > maxEntities {
-				eof = false
-				break
-			}
-
-			filePath := joinPath(p, c.Name())
-			handle := userHandle.ToHandle(fs, filePath)
-			attrs := ToFileAttribute(c, path.Join(filePath...))
-			entities = append(entities, readDirPlusEntity{
-				FileID:     attrs.Fileid,
-				Name:       []byte(c.Name()),
-				Cookie:     cookie,
-				Attributes: attrs,
-				Handle:     &handle,
-				Next:       true,
-			})
-		} else if cookie == obj.Cookie {
-			started = true
+	listed := 0
+	for i := startAt(obj.Cookie); i < len(contents); i++ {
+		c := contents[i]
+		filePath := joinPath(p, c.Name())
+		var handle []byte
+		if eh, ok := userHandle.(EntryHandler); ok {
+			handle = eh.EntryHandle(fs, filePath, c)
+		} else {
+			handle = userHandle.ToHandle(fs, filePath)
 		}
+		attrs := ToFileAttribute(c, path.Join(filePath...))
+		e := readDirPlusEntity{
+			FileID:     attrs.Fileid,
+			Name:       []byte(c.Name()),
+			Cookie:     uint64(i + 2),
+			Attributes: attrs,
+			Handle:     &handle,
+			Next:       true,
+		}
+		if obj.Cookie == 0 && len(entities) == FirstPagePlus {
+			eof = false
+			break
+		}
+		if size+e.size() > obj.MaxCount || dirBytes+e.dirSize() > obj.DirCount || len(entities) >= maxEntities {
+			if listed == 0 {
+				return &NFSStatusError{NFSStatusTooSmall, nil}
+			}
+			eof = false
+			break
+		}
+		size, dirBytes = size+e.size(), dirBytes+e.dirSize()
+		entities = append(entities, e)
+		listed++
 	}
 
-	writer := bytes.NewBuffer([]byte{})
+	writer := bytes.NewBuffer(make([]byte, 0, size))
 	if err := xdr.Write(writer, uint32(NFSStatusOk)); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
-	if err := WritePostOpAttrs(writer, tryStat(fs, p)); err != nil {
+	if err := WritePostOpAttrs(writer, dir); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 	if err := xdr.Write(writer, verifier); err != nil {
@@ -144,7 +176,6 @@ func onReadDirPlus(ctx context.Context, w *response, userHandle Handler) error {
 	if err := xdr.Write(writer, eof); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
-	// TODO: track writer size at this point to validate maxcount estimation and stop early if needed.
 
 	if err := w.Write(writer.Bytes()); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}

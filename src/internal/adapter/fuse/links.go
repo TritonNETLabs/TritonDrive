@@ -136,7 +136,15 @@ func (n *node) Getxattr(ctx context.Context, attr string, dest []byte) (uint32, 
 	if !stored(attr) {
 		return 0, syscall.ENODATA
 	}
-	g, p, err := n.resolve(ctx, meta)
+	g, err := n.granted(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	if f := n.c.folders.holding(readerOf(g), n.id); f != nil && !isACLAttr(attr) {
+		val, _, verr := f.GetXattr(n.id, attr)
+		return attrValue(val, verr, dest)
+	}
+	p, err := n.place(ctx, g)
 	if err != 0 {
 		return 0, err
 	}
@@ -168,6 +176,12 @@ func (n *snapNode) Getxattr(ctx context.Context, attr string, dest []byte) (uint
 // ERANGE, as go-fuse expects.
 func getxattr(ctx context.Context, v *vfs.Volume, p, attr string, dest []byte) (uint32, syscall.Errno) {
 	val, err := v.GetXattr(ctx, p, attr)
+	return attrValue(val, err, dest)
+}
+
+// attrValue copies an attribute's value, or the error reading it, as
+// getxattr does.
+func attrValue(val []byte, err error, dest []byte) (uint32, syscall.Errno) {
 	if err != nil {
 		return 0, errno(err)
 	}
@@ -178,7 +192,15 @@ func getxattr(ctx context.Context, v *vfs.Volume, p, attr string, dest []byte) (
 }
 
 func (n *node) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.Errno) {
-	g, p, err := n.resolve(ctx, meta)
+	g, err := n.granted(ctx, meta)
+	if err != 0 {
+		return 0, err
+	}
+	if f := n.c.folders.holding(readerOf(g), n.id); f != nil {
+		names, _, lerr := f.ListXattrs(n.id)
+		return attrNames(names, lerr, dest)
+	}
+	p, err := n.place(ctx, g)
 	if err != 0 {
 		return 0, err
 	}
@@ -196,6 +218,12 @@ func (n *snapNode) Listxattr(ctx context.Context, dest []byte) (uint32, syscall.
 // listxattr writes the attributes' names into dest, each ending in a NUL.
 func listxattr(ctx context.Context, v *vfs.Volume, p string, dest []byte) (uint32, syscall.Errno) {
 	names, err := v.ListXattrs(ctx, p)
+	return attrNames(names, err, dest)
+}
+
+// attrNames writes attribute names, or the error listing them, as listxattr
+// does.
+func attrNames(names []string, err error, dest []byte) (uint32, syscall.Errno) {
 	if err != nil {
 		return 0, errno(err)
 	}

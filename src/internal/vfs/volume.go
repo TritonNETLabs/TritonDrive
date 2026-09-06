@@ -114,6 +114,26 @@ type Volume struct {
 // Name returns the volume's name.
 func (v *Volume) Name() string { return v.rec.Name }
 
+// VolumeIdent identifies what a Volume shows, comparably: the same for
+// every Volume opened for the same volume -- or the same snapshot's view,
+// or upload area -- of the same filesystem. Grants open their volumes anew
+// each time they are read, so the pointers differ.
+type VolumeIdent struct {
+	fs      *FS
+	id      int64
+	gen     int64 // the snapshot's generation; 0 for the live volume
+	uploads bool
+}
+
+// Ident returns what the Volume shows.
+func (v *Volume) Ident() VolumeIdent {
+	id := VolumeIdent{fs: v.fs, id: v.rec.ID, uploads: v.uploads}
+	if v.at != nil {
+		id.gen = v.at.Gen
+	}
+	return id
+}
+
 // ReadOnly reports whether this is a snapshot's view.
 func (v *Volume) ReadOnly() bool { return v.at != nil }
 
@@ -250,17 +270,19 @@ func (v *Volume) Stat(ctx context.Context, p string) (Entry, error) {
 	return v.entry(ctx, n, path.Base(c)), nil
 }
 
-// maxDepth bounds the walk from an inode up to the root, so a damaged tree
-// cannot loop.
-const maxDepth = 4096
-
 // PathOf returns the current path of the file or directory with the given
 // id (Entry.ID): "/" for the root, and for a file with hard links the path
 // of its first name. It fails with fs.ErrNotExist if there is no such entry
 // in this volume.
 func (v *Volume) PathOf(ctx context.Context, id int64) (string, error) {
+	if ps, ok, err := v.pathsUp(ctx, id, true); ok {
+		if err != nil {
+			return "", pathErr("lookup", fmt.Sprintf("#%d", id), err)
+		}
+		return ps[0], nil
+	}
 	var names []string
-	for range maxDepth {
+	for range meta.MaxDepth {
 		n, err := v.get(ctx, id)
 		if err == nil && n.Volume != v.rec.ID {
 			err = fs.ErrNotExist

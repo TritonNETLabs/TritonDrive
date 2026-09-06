@@ -37,11 +37,16 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
   network, file handles from never-reused inode ids, unstable writes held
-  until COMMIT. SMB is Samba over a FUSE mount (`adapter/fuse`) run by
+  until COMMIT, a listing kept while a client pages through it and its
+  first page with attributes short, for Linux's client (NFSv4 too,
+  ADR-0039). SMB is Samba over a FUSE mount (`adapter/fuse`) run by
   `adapter/smb`, in its own image (`runtime-smb`: root, `/dev/fuse`,
   `CAP_SYS_ADMIN`); each user has a random SMB password (sealed NT hash) and
   a Unix account `td-<name>` whose id the mount maps back to the user, so
-  grants are checked on every request. `adapter/smb` also runs Samba's RPC
+  grants are checked on every request. The mount keeps each folder it lists
+  (`vfs.Folder`), per share and actor, for the lookups and extended
+  attribute reads that follow, until a change spoils it (ADR-0039).
+  `adapter/smb` also runs Samba's RPC
   servers (share lists; names and SIDs), one samba-dcerpcd each
   (ADR-0027): Docker Desktop holds every `bind()` ~10 ms in a seccomp
   filter, and one samba-dcerpcd's own SIGCHLDs then interrupt its binds.
@@ -176,8 +181,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
-    leader (ADR-0016). Prepared statements cover autocommit queries and the
-    hot reads inside transactions; write transactions still parse theirs.
+    leader (ADR-0016), and nodes telling each other of changes, since each
+    keeps its answers to share requests until one (ADR-0039). Prepared
+    statements cover autocommit queries and the hot reads inside
+    transactions; write transactions still parse theirs. SQLite re-prepares a statement when a parameter outside the
+    terms its plan looks up by changes between 0 or 1 and another value:
+    hot queries keep every parameter in a looked-up term (ADR-0039).
   - S3: copies that share the source's blocks, multipart parts written in
     place, keeping uploads' checksums to return later (ADR-0032).
   - `tritonctl`, tracing, provider logout (RP-initiated). `config` is
@@ -290,8 +299,11 @@ Tooling notes:
     period; never compute a delete's block list outside the transaction.
 11. **Adapters ask the control plane on every request** (`adapter.Directory`;
     `HostDirectory` by client address for NFS; `SMBDirectory` by Unix user id
-    for the FUSE mount) and map paths with `Grant.Path`; never cache grants,
-    never join paths by hand.
+    for the FUSE mount) and map paths with `Grant.Path`; adapters never cache
+    grants, never join paths by hand. The control plane keeps its answers
+    only until the next change (`server.accessCache`, ADR-0039): every write
+    to the system database goes through `Server.update`, and every change to
+    volumes or the pool's filesystem calls `access.changed`.
 12. **Secrets are sealed before they are stored** (ADR-0012). Never log or
     return provider credentials; account details show only non-secret
     fields. Mutating API requests require the `X-TritonDrive: 1` header.
@@ -363,6 +375,13 @@ Tooling notes:
     An NFSv4 lock owner is `nfsv4.LockOwnerOf` the client's and the lock
     owner's names, which outlive restarts: never derive it from anything a
     restart changes (client ids, stateids, connections).
+23. **Every change is told before its call returns** (ADR-0039). A `Volume`
+    operation that changes anything a listing shows -- a name, attributes,
+    extended attributes, an owner, an ACL, content -- tells of it (`tell`)
+    with the inode and the directory entry it changed, before it returns.
+    The mount's folders are kept until a change spoils them
+    (`vfs.Folder.Spoiled`): a change not told leaves them answering as
+    before it, while they are in use.
 
 ## Where knowledge lives
 

@@ -65,6 +65,7 @@ func (s *Server) SetSnapshotPolicy(ctx context.Context, volume string, p vfs.Pol
 	if err != nil {
 		return err
 	}
+	defer s.access.changed()
 	if err := f.SetPolicy(ctx, volume, p); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"unicode/utf16"
@@ -95,13 +96,18 @@ func toStoreNFS(in []NFSAccess) []systemstore.NFSAccess {
 // HostGrants implements adapter.HostDirectory: the shares an NFS client at
 // addr may use. When several of a share's networks hold the address, the
 // most specific one decides, so a single computer can be given more -- or
-// less -- than its network.
+// less -- than its network. Kept until the next change (accessCache).
 func (s *Server) HostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Grant, error) {
+	addr = addr.Unmap()
+	gs, err := remember(&s.access, &s.access.hosts, addr, func() ([]adapter.Grant, error) { return s.hostGrants(ctx, addr) })
+	return slices.Clone(gs), err
+}
+
+func (s *Server) hostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Grant, error) {
 	f, err := s.FS()
 	if err != nil {
 		return nil, nil // no pool: nothing to share
 	}
-	addr = addr.Unmap()
 	var all []systemstore.NFSGrant
 	actors := map[string]vfs.Actor{}
 	err = s.view(ctx, func(tx systemstore.Tx) (err error) {
@@ -240,8 +246,13 @@ func (s *Server) SMBGroups(ctx context.Context) ([]adapter.SMBGroup, error) {
 	return out, err
 }
 
-// SMBUser implements adapter.SMBDirectory.
+// SMBUser implements adapter.SMBDirectory. Kept until the next change
+// (accessCache).
 func (s *Server) SMBUser(ctx context.Context, uid int64) (string, error) {
+	return remember(&s.access, &s.access.users, uid, func() (string, error) { return s.smbUser(ctx, uid) })
+}
+
+func (s *Server) smbUser(ctx context.Context, uid int64) (string, error) {
 	var u systemstore.User
 	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
 		u, err = tx.UserByUID(uid)
@@ -253,8 +264,13 @@ func (s *Server) SMBUser(ctx context.Context, uid int64) (string, error) {
 	return u.Name, err
 }
 
-// ShareGrant implements adapter.SMBDirectory.
+// ShareGrant implements adapter.SMBDirectory. Kept until the next change
+// (accessCache).
 func (s *Server) ShareGrant(ctx context.Context, share string) (adapter.Grant, error) {
+	return remember(&s.access, &s.access.shares, share, func() (adapter.Grant, error) { return s.shareGrant(ctx, share) })
+}
+
+func (s *Server) shareGrant(ctx context.Context, share string) (adapter.Grant, error) {
 	f, err := s.FS()
 	if err != nil {
 		return adapter.Grant{}, adapter.ErrDenied

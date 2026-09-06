@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -277,8 +278,14 @@ func (s *Server) Actor(ctx context.Context, user string) (a vfs.Actor, err error
 }
 
 // Grants implements adapter.Directory: the shares a user may access, with
-// their volumes opened. Shares whose volume is gone are left out.
+// their volumes opened. Shares whose volume is gone are left out. Kept until
+// the next change (accessCache).
 func (s *Server) Grants(ctx context.Context, user string) ([]adapter.Grant, error) {
+	gs, err := remember(&s.access, &s.access.grants, user, func() ([]adapter.Grant, error) { return s.readGrants(ctx, user) })
+	return slices.Clone(gs), err
+}
+
+func (s *Server) readGrants(ctx context.Context, user string) ([]adapter.Grant, error) {
 	f, err := s.FS()
 	if err != nil {
 		return nil, nil // no pool: nothing to share
