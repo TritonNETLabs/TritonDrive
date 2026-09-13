@@ -2,10 +2,13 @@ package redundancy
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
 )
 
@@ -299,5 +302,104 @@ func TestRangeReadIsNotVerified(t *testing.T) {
 	got, err = g.store.Get(ctx, id, 4000, 2000)
 	if err != nil || !bytes.Equal(got, data[4000:6000]) {
 		t.Fatalf("VerifyRangeReads returned corrupt data: %v", err)
+	}
+}
+
+// refusedFor is a refusal for rate carrying the provider's hint for how long
+// to wait, as Google's Retry-After.
+type refusedFor time.Duration
+
+func (r refusedFor) Error() string             { return "rate limit exceeded" }
+func (r refusedFor) Unwrap() error             { return backend.ErrThrottled }
+func (r refusedFor) RetryAfter() time.Duration { return time.Duration(r) }
+
+// TestThrottledReadWaits: a block that cannot be read only because accounts
+// refuse its shards for rate is asked for again after a wait, rather than
+// fail its reader (ADR-0041): about a second, then longer, or as long as the
+// provider asked. A block that waiting cannot give fails at once, and one
+// refused throughout fails once its waits would pass 30 s.
+func TestThrottledReadWaits(t *testing.T) {
+	f := newFixture(t, mems(3), []Profile{rs21})
+	var waits []time.Duration
+	f.store.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	refused := refusedFor(0)
+	unavailable := errors.New("down")
+	down := func(err error) error { return errors.Join(err, backend.ErrUnavailable) }
+
+	// Both data shards refused twice: two waits, then the block.
+	id, data := f.put(1, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 2, refused)
+	f.holder(id, 1).FailNext(memory.OpGet, 2, refused)
+	if got := mustGet(t, f.store, id); !bytes.Equal(got, data) {
+		t.Fatal("wrong bytes")
+	}
+	if len(waits) != 2 || waits[0] < 500*time.Millisecond || waits[0] > time.Second ||
+		waits[1] < time.Second || waits[1] > 2*time.Second {
+		t.Fatalf("waits %v; want one of 0.5-1 s, then one of 1-2 s", waits)
+	}
+	if n := f.store.Stats().ThrottledReads; n != 1 {
+		t.Fatalf("%d throttled reads counted, want 1", n)
+	}
+
+	// The provider asks for 5 s: the read waits that long.
+	waits = nil
+	id, data = f.put(2, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 1, refusedFor(5*time.Second))
+	f.holder(id, 1).FailNext(memory.OpGet, 1, refused)
+	if got := mustGet(t, f.store, id); !bytes.Equal(got, data) {
+		t.Fatal("wrong bytes")
+	}
+	if len(waits) != 1 || waits[0] != 5*time.Second {
+		t.Fatalf("waits %v; want the 5 s the provider asked for", waits)
+	}
+
+	// One data shard refused, the other's account down: the refused shard
+	// and the parity give the block, so the read waits for it.
+	waits = nil
+	id, data = f.put(3, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 1, refused)
+	f.holder(id, 1).FailNext(memory.OpGet, 1, down(unavailable))
+	if got := mustGet(t, f.store, id); !bytes.Equal(got, data) {
+		t.Fatal("wrong bytes")
+	}
+	if len(waits) != 1 {
+		t.Fatalf("waits %v; want one", waits)
+	}
+
+	// Two accounts down: nothing to wait for.
+	waits = nil
+	id, _ = f.put(4, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 1, down(unavailable))
+	f.holder(id, 1).FailNext(memory.OpGet, 1, down(unavailable))
+	if _, err := f.store.Get(ctx, id, 0, -1); !errors.Is(err, blockstore.ErrUnavailable) || len(waits) != 0 {
+		t.Fatalf("two accounts down: %v after waits %v; want unavailable at once", err, waits)
+	}
+
+	// One refused, two down: even answered, the refused shard is not enough.
+	id, _ = f.put(5, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 1, refused)
+	f.holder(id, 1).FailNext(memory.OpGet, 1, down(unavailable))
+	f.holder(id, 2).FailNext(memory.OpGet, 1, down(unavailable))
+	if _, err := f.store.Get(ctx, id, 0, -1); !errors.Is(err, blockstore.ErrUnavailable) || len(waits) != 0 {
+		t.Fatalf("one refused, two down: %v after waits %v; want unavailable at once", err, waits)
+	}
+
+	// Refused throughout: the read gives up before its waits pass 30 s.
+	id, _ = f.put(6, 2000)
+	f.holder(id, 0).FailNext(memory.OpGet, 1000, refused)
+	f.holder(id, 1).FailNext(memory.OpGet, 1000, refused)
+	_, err := f.store.Get(ctx, id, 0, -1)
+	if !errors.Is(err, blockstore.ErrUnavailable) || !errors.Is(err, backend.ErrThrottled) {
+		t.Fatalf("refused throughout: %v; want unavailable, throttled", err)
+	}
+	var sum time.Duration
+	for _, w := range waits {
+		sum += w
+	}
+	if sum > 30*time.Second || sum < 22*time.Second {
+		t.Fatalf("refused throughout: waited %v in all (%v); want 22-30 s", sum, waits)
 	}
 }

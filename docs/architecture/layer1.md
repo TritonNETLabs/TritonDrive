@@ -182,11 +182,14 @@ today, as the daemon counts it, rests until the next UTC day, and one that
 keeps refusing uploads for rate rests from 30 seconds to an hour: placement
 leaves it out. A stripe with no other failure domain is stored without that
 shard, never below the shards needed to read it, and repaired when the rest
-ends. A backend past its download limit is read last.
+ends; so is a shard refused for rate by the last domain it could go to,
+whose backend rests from that refusal on (ADR-0041). A backend past its
+download limit is read last.
 
 **Placement** ranks failure-domain groups by weighted rendezvous hashing,
 weight = available bytes (unlimited groups weigh as much as the largest known
-one). Healthy groups come first; full and draining ones are skipped. When too
+one). Healthy groups come first; full, draining and resting ones, and ones
+whose credentials are refused, are skipped. When too
 few domains can take a shard, the write fails with `blockstore.ErrNoSpace`.
 
 **Free space for a profile** with n shards of which k carry data: with domain
@@ -202,6 +205,30 @@ should show.
 provider's retry-after hint, and stopping at the context deadline. A `List`
 is retried only if it failed before delivering any object. Only after retries
 are exhausted does the redundancy layer see a failure.
+
+**No answer** (ADR-0041). The HTTP drivers watch their requests
+(`backend.Watch`): one that moves nothing, either way, for 20 s fails with
+`ErrNoAnswer`, a kind of `ErrUnavailable` that `WithRetry` does not retry,
+so a write's shard goes to another backend at once. A slow transfer that
+keeps moving never fails for it.
+
+**Throttled reads** (ADR-0041). A whole-block read that falls short only
+because backends refused shards for rate -- the shards it read and the ones
+refused would rebuild the block -- waits and asks for those shards again:
+about a second, doubling up to 8 s, or as long as the provider asked. It
+starts no wait that would end more than 30 s after the read began, then
+fails as unavailable. A read short for any other reason fails at once.
+Range reads fall back to a whole-block read, so they wait the same way;
+migrations and compaction, which read whole blocks too, as well.
+`Stats.ThrottledReads` counts the reads that waited.
+
+**Health** (ADR-0041). Each transient failure makes a backend unhealthy for
+a cool-down that doubles with each failure in a row, from 30 s to 8
+minutes; it is then tried after healthy ones, never left out. Refused
+credentials (`ErrCredentials`, never retried) make it unhealthy, and keep
+new shards off it, until a request to it succeeds. `Status` gives each
+backend's problem: refused or unreachable, since when, and what its latest
+failure said.
 
 ## Pool management (R10)
 
@@ -228,11 +255,20 @@ move.
 ## Status (R11)
 
 `Status` answers from the placement database and in-memory state: pool id,
-blocks and logical bytes, degraded blocks, per-backend shards, bytes, available
-space, health and draining state, per-profile usage and free space, repair
-queue depth, last scrub results, packs and pieces (and the space deleted
-pieces still hold), the cache's blocks waiting for a pack, and the event
-counters.
+blocks and logical bytes, degraded blocks, lost blocks, per-backend shards,
+bytes, available space, health, problem and draining state, per-profile
+usage and free space, repair queue depth, last scrub results, packs and
+pieces (and the space deleted pieces still hold), the cache's blocks waiting
+for a pack, and the event counters.
+
+**Lost blocks** (ADR-0040). A repair that finds fewer intact shards than a
+block needs, with no unreachable ones that could make up the count, records
+the block lost in the placement database and fails with
+`blockstore.ErrLost`, a kind of `ErrCorrupt`. A read fails so too, and
+queues that repair. A light scrub checks a lost block fully; a repair that
+finds it whole or rebuilds it, or a read that returns it, records it found;
+deleting it forgets it. `LostBlocks` lists them as Layer 3 knows them: a
+lost pack by its pieces.
 
 ## Scrub (R12)
 

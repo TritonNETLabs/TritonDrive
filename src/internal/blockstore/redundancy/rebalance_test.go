@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/blockstoretest"
@@ -562,6 +563,56 @@ func TestRefusedUploadsRestABackend(t *testing.T) {
 	f.store.uploaded("b2", errors.New("disk on fire"))
 	if _, ok := f.store.uploadRest("b2"); ok {
 		t.Fatal("a failure other than refusal rested the backend")
+	}
+}
+
+// TestRefusedForRateWithNowhereElse (ADR-0041, amending ADR-0037): a shard
+// refused for rate with no other failure domain to go to is left for repair,
+// as a resting domain's shard is -- its account rests from the refusal on --
+// and the write succeeds with the shards needed to read the block. Once the
+// rest ends it is written. With too few shards left to read the block, the
+// write fails.
+func TestRefusedForRateWithNowhereElse(t *testing.T) {
+	clk := &testClock{t: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)}
+	f := newFixture(t, mems(3), []Profile{rs21}, withClock(clk))
+	refused := fmt.Errorf("User rate limit exceeded: %w", backend.ErrThrottled)
+	f.mems[2].FailNext(memory.OpPut, 1, refused)
+	id, data := f.put(1, 2000)
+	if p := f.placement(id); p.MissingShards() != 1 || f.store.Stats().DegradedWrites != 1 {
+		t.Fatalf("a shard refused for rate, nowhere else to go: placement %+v", p)
+	}
+	if r, ok := f.store.uploadRest("b2"); !ok || r.Reason != RestRefusing {
+		t.Fatalf("b2 refused for rate: rest %+v %v", r, ok)
+	}
+	if got := mustGet(t, f.store, id); string(got) != string(data) {
+		t.Fatal("wrong bytes")
+	}
+
+	clk.advance(31 * time.Second)
+	if err := f.store.WakeRested(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.DrainRepairs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.placement(id); p.MissingShards() != 0 {
+		t.Fatalf("not repaired once b2's rest ended: %+v", p)
+	}
+
+	// Two of three refused: one shard cannot be read.
+	f.mems[1].FailNext(memory.OpPut, 1, refused)
+	f.mems[2].FailNext(memory.OpPut, 1, refused)
+	id, data = blockstoretest.NewBlock(2, 2000)
+	if err := f.store.Put(ctx, id, data); !errors.Is(err, blockstore.ErrUnavailable) {
+		t.Fatalf("two of three shards refused: %v; want the write refused", err)
+	}
+	// An account that fails otherwise does not rest: the profile's quorum
+	// stands, as before.
+	clk.advance(time.Hour)
+	f.mems[2].FailNext(memory.OpPut, 1, fmt.Errorf("down: %w", backend.ErrUnavailable))
+	id, data = blockstoretest.NewBlock(3, 2000)
+	if err := f.store.Put(ctx, id, data); !errors.Is(err, blockstore.ErrUnavailable) {
+		t.Fatalf("a shard's account down, nowhere else to go: %v; want the write refused", err)
 	}
 }
 

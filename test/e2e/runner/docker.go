@@ -135,13 +135,37 @@ func (d *docker) start(ctx context.Context, id string, within time.Duration) err
 	}
 }
 
+// waitStopped waits until a container is no longer running.
+func (d *docker) waitStopped(ctx context.Context, id string, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		s, err := d.inspect(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !s.State.Running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("docker: container still running %s after it was killed", within)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // runWith runs cmd in a throwaway container of image, with the volumes of
 // container from, and waits for it to succeed.
 func (d *docker) runWith(ctx context.Context, image, from string, cmd []string) error {
+	return d.runWithEnv(ctx, image, from, cmd, nil)
+}
+
+// runWithEnv is runWith with environment variables, such as a secret the
+// command needs, which stays off its command line.
+func (d *docker) runWithEnv(ctx context.Context, image, from string, cmd, env []string) error {
 	var made struct {
 		ID string `json:"Id"`
 	}
-	spec := map[string]any{"Image": image, "Entrypoint": cmd, "User": "0",
+	spec := map[string]any{"Image": image, "Entrypoint": cmd, "User": "0", "Env": env,
 		"Labels":     map[string]string{"com.docker.compose.project": d.project, "tritondrive.e2e": "helper"},
 		"HostConfig": map[string]any{"VolumesFrom": []string{from}}}
 	if err := d.do(ctx, "POST", "/containers/create", spec, &made); err != nil {

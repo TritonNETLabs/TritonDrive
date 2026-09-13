@@ -31,6 +31,10 @@ type fakeDrive struct {
 	foreign  int64 // other usage in the account
 	faults   []fault
 	calls    map[string]int
+	// stalled, while set, makes every request -- the token endpoint's too --
+	// take its body and send nothing back, or send part of a download, until
+	// the client goes or stalled is closed.
+	stalled chan struct{}
 }
 
 type fakeFile struct {
@@ -85,6 +89,24 @@ func driveErr(w http.ResponseWriter, status int, reason string) {
 var nameQuery = regexp.MustCompile(`name = '((?:[^'\\]|\\.)*)'`)
 
 func (d *fakeDrive) serve(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	stalled := d.stalled
+	d.mu.Unlock()
+	if stalled != nil {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/drive/v3/files/") {
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			w.Write(make([]byte, 100))
+			w.(http.Flusher).Flush()
+		} else {
+			io.Copy(io.Discard, r.Body)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stalled:
+		}
+		return
+	}
 	if r.URL.Path == "/token" {
 		d.token(w, r)
 		return

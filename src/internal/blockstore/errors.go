@@ -37,4 +37,14 @@ var (
 	// failed verification, so it cannot be returned. Unlike ErrUnavailable
 	// this does not heal on its own.
 	ErrCorrupt = errors.New("blockstore: block corrupt")
+
+	// ErrLost means too few of the block's shards are left anywhere --
+	// gone, or failing verification -- to rebuild it: it is lost for good,
+	// unless missing shards come back. It is a kind of ErrCorrupt.
+	ErrLost error = lost{}
 )
+
+type lost struct{}
+
+func (lost) Error() string        { return "blockstore: block lost" }
+func (lost) Is(target error) bool { return target == ErrCorrupt }

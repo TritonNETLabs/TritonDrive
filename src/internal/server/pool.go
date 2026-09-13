@@ -991,13 +991,18 @@ type PoolStatus struct {
 	ID      string    `json:"id,omitempty"`
 	Created time.Time `json:"created,omitempty"`
 	// Health is "healthy", "degraded" (some blocks lack redundancy, being
-	// repaired) or "attention" (an account is unreachable or full).
-	Health         string     `json:"health,omitempty"`
-	Accounts       []Account  `json:"accounts,omitempty"`
-	Blocks         int64      `json:"blocks"`
-	LogicalBytes   int64      `json:"logical_bytes"`
-	StoredBytes    int64      `json:"stored_bytes"`
-	DegradedBlocks int64      `json:"degraded_blocks"`
+	// repaired), "attention" (an account is unreachable, full or refuses
+	// its credentials) or "lost" (some blocks cannot be rebuilt: the files
+	// using them cannot be read, ADR-0040), the worst that applies.
+	Health         string    `json:"health,omitempty"`
+	Accounts       []Account `json:"accounts,omitempty"`
+	Blocks         int64     `json:"blocks"`
+	LogicalBytes   int64     `json:"logical_bytes"`
+	StoredBytes    int64     `json:"stored_bytes"`
+	DegradedBlocks int64     `json:"degraded_blocks"`
+	// LostBlocks are blocks too few of whose shards are left to rebuild
+	// them; LostFiles lists the files they leave unreadable.
+	LostBlocks     int64      `json:"lost_blocks"`
 	RepairQueue    int        `json:"repair_queue"`
 	LastLightScrub *time.Time `json:"last_light_scrub,omitempty"`
 	LastDeepScrub  *time.Time `json:"last_deep_scrub,omitempty"`
@@ -1050,7 +1055,7 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	if err != nil {
 		return PoolStatus{}, err
 	}
-	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks
+	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks, ps.LostBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks, full.LostBlocks
 	ps.RepairQueue, ps.LastSnapshot = full.RepairQueueDepth, full.LastSnapshot
 	ps.Space = spaceOf(full.Balance, full.Rebalance)
 	ps.Packs = &PackStatus{On: s.cfg.Pack && s.cfg.CacheBytes > 0, Packs: full.Packs, Pieces: full.Pieces,
@@ -1072,7 +1077,55 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 			ps.Health = "attention"
 		}
 	}
+	if ps.LostBlocks > 0 {
+		// Only those a file or a snapshot's version still uses count: a lost
+		// file deleted stops mattering at once, though its block waits for
+		// the grace period before it goes (ADR-0013).
+		if ps.LostBlocks, err = s.lostInUse(ctx, st); err != nil {
+			return PoolStatus{}, err
+		}
+	}
+	if ps.LostBlocks > 0 {
+		ps.Health = "lost"
+	}
 	return ps, nil
+}
+
+// lostInUse counts the lost blocks, as Layer 3 knows them, that a file or
+// a snapshot's version still uses.
+func (s *Server) lostInUse(ctx context.Context, st *stack.Stack) (int64, error) {
+	ids, err := st.Redundancy.LostBlocks(ctx)
+	if err != nil {
+		return 0, err
+	}
+	f, err := s.FS()
+	if err != nil {
+		return int64(len(ids)), nil // no file system yet: count them all
+	}
+	return f.Referenced(ctx, ids)
+}
+
+// LostFiles lists the files lost blocks leave unreadable (ADR-0040), in
+// every volume, as they are now. It reads every file's record: the pool
+// page asks only when the pool has lost blocks.
+func (s *Server) LostFiles(ctx context.Context) ([]vfs.BlockUser, error) {
+	st := s.store.current()
+	if st == nil {
+		return nil, ErrNoPool
+	}
+	ids, err := st.Redundancy.LostBlocks(ctx)
+	if err != nil || len(ids) == 0 {
+		return []vfs.BlockUser{}, err
+	}
+	f, err := s.FS()
+	if err != nil {
+		return nil, err
+	}
+	files, err := f.FilesUsing(ctx, ids)
+	if files == nil {
+		files = []vfs.BlockUser{}
+	}
+	return files, err
 }
 
 // ---- Import ---------------------------------------------------------------------------

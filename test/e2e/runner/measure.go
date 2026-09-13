@@ -167,14 +167,10 @@ func (b *Bench) RestartCold(ctx context.Context) error {
 	if _, err := b.Settle(ctx, 20*time.Minute); err != nil {
 		return err
 	}
-	if b.docker == nil {
-		d, err := newDocker(b.Project)
-		if err != nil {
-			return err
-		}
-		b.docker = d
+	d, err := b.engine()
+	if err != nil {
+		return err
 	}
-	d := b.docker
 	id, err := d.container(ctx, "tritond")
 	if err != nil {
 		return err
@@ -192,18 +188,7 @@ func (b *Bench) RestartCold(ctx context.Context) error {
 	if err := d.start(ctx, id, 3*time.Minute); err != nil {
 		return err
 	}
-	// The pool opens as TritonDrive starts; the session the runner signed
-	// in with is in its database, so it holds.
-	return b.waitFor(ctx, "TritonDrive's pool after its restart", func() error {
-		var pool poolState
-		if err := b.API(ctx, "GET", "/api/pool", nil, &pool); err != nil {
-			return err
-		}
-		if !pool.Exists || pool.Packs == nil {
-			return fmt.Errorf("the pool is not open")
-		}
-		return nil
-	})
+	return b.waitPoolOpen(ctx)
 }
 
 // Run is one scenario as it runs: its result, which the report gets

@@ -101,6 +101,7 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/pool/scan", a.scanPools)
 	auth("POST /api/pool/import", a.importPool)
 	auth("POST /api/pool/scrub", a.scrub)
+	auth("GET /api/pool/lost", a.lostFiles)
 	auth("POST /api/pool/rebalance", a.rebalance)
 	auth("DELETE /api/pool/rebalance", a.stopRebalance)
 	auth("POST /api/pool/snapshot", a.snapshot)
@@ -745,6 +746,12 @@ func (a *API) scrub(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &body) {
 		a.respond(w, r, 0, nil, a.S.Scrub(r.Context(), body.Deep))
 	}
+}
+
+// lostFiles lists the files lost blocks leave unreadable (ADR-0040).
+func (a *API) lostFiles(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.LostFiles(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
 }
 
 func (a *API) snapshot(w http.ResponseWriter, r *http.Request) {

@@ -171,6 +171,10 @@ export interface Account {
   stored: number;
   shards: number;
   healthy: boolean;
+  /** The provider refused a write for lack of space, until its next usage refresh. */
+  full: boolean;
+  /** What else is wrong with a pool member (ADR-0041). */
+  problem?: AccountProblem;
   /** The provider's daily transfer limits; 0 is none (ADR-0037). */
   daily_upload: number;
   daily_download: number;
@@ -192,6 +196,17 @@ export interface Account {
 export interface AccountRest {
   until: string;
   reason: "daily-limit" | "refusing";
+}
+
+/**
+ * AccountProblem is what is wrong with a pool member (ADR-0041): the provider
+ * refuses its credentials, or it fails or does not answer. Since is its first
+ * failure in a row; message what the latest said.
+ */
+export interface AccountProblem {
+  kind: "refused" | "unreachable";
+  since: string;
+  message: string;
 }
 
 /** Day is an account's traffic on one UTC day (ADR-0037). */
@@ -238,12 +253,15 @@ export interface PoolStatus {
   name?: string;
   id?: string;
   created?: string;
-  health?: "healthy" | "degraded" | "attention";
+  /** The worst that applies: lost is worse than attention, attention than degraded. */
+  health?: "healthy" | "degraded" | "attention" | "lost";
   accounts?: Account[];
   blocks: number;
   logical_bytes: number;
   stored_bytes: number;
   degraded_blocks: number;
+  /** Blocks too few of whose shards are left to rebuild them (ADR-0040); lostFiles lists the files they leave unreadable. */
+  lost_blocks?: number;
   repair_queue: number;
   last_light_scrub?: string;
   last_deep_scrub?: string;
@@ -251,6 +269,12 @@ export interface PoolStatus {
   jobs?: Job[];
   packs?: PackStatus;
   space?: Space;
+}
+
+/** LostFile is a file a lost block leaves unreadable (ADR-0040). */
+export interface LostFile {
+  volume: string;
+  path: string;
 }
 
 /** Space is the pool's room for data, and what rebalancing would gain (ADR-0037). */
@@ -542,6 +566,7 @@ export const api = {
   addToPool: (account: string) => request<void>("POST", "/api/pool/accounts", { account }),
   drain: (name: string, draining: boolean) => request<void>("POST", `/api/pool/accounts/${enc(name)}/drain`, { draining }),
   removeFromPool: (name: string) => request<void>("DELETE", `/api/pool/accounts/${enc(name)}`),
+  lostFiles: () => request<LostFile[]>("GET", "/api/pool/lost"),
   scanPools: (accounts: string[]) => request<FoundPool[]>("POST", "/api/pool/scan", { accounts }),
   importPool: (pool_id: string, accounts: string[]) => request<ImportReport>("POST", "/api/pool/import", { pool_id, accounts }),
   scrub: (deep: boolean) => request<void>("POST", "/api/pool/scrub", { deep }),

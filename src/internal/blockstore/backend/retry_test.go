@@ -73,6 +73,22 @@ func TestRetryGivesUpAfterAttempts(t *testing.T) {
 	}
 }
 
+// TestRetryLeavesNoAnswerToTheCaller (ADR-0041): a request that moved
+// nothing for its idle time is not tried again: the redundancy layer goes
+// to other accounts. It still counts as unavailable.
+func TestRetryLeavesNoAnswerToTheCaller(t *testing.T) {
+	m := memory.New("m", "d")
+	b, ns := retryOver(m, 4)
+	m.FailNext(memory.OpPut, 10, fmt.Errorf("m put: %w for 20s", backend.ErrNoAnswer))
+	err := b.Put(ctx, "a", []byte("x"))
+	if !errors.Is(err, backend.ErrNoAnswer) || !errors.Is(err, backend.ErrUnavailable) || !backend.IsTransient(err) {
+		t.Fatalf("Put: %v; want no answer, a kind of unavailable", err)
+	}
+	if n := m.Calls(memory.OpPut); n != 1 || len(ns.delays) != 0 {
+		t.Fatalf("%d attempts, %d waits; want 1, none", n, len(ns.delays))
+	}
+}
+
 func TestRetryDoesNotRetryPermanentErrors(t *testing.T) {
 	m := memory.New("m", "d", memory.WithCapacity(1))
 	b, ns := retryOver(m, 5)

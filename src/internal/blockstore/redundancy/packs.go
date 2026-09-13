@@ -349,6 +349,7 @@ func (s *Store) purgePack(ctx context.Context, id blockstore.BlockID) (bool, err
 	if err := s.placements.Delete(ctx, id); err != nil {
 		return false, err
 	}
+	s.forgetLost(id)
 	s.deleteShards(ctx, p)
 	s.stats.packsPurged.Add(1)
 	return true, nil

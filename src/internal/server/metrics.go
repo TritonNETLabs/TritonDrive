@@ -359,7 +359,7 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	g(poolPiecesDesc, float64(st.Pieces))
 	k := st.Counters
 	for ev, v := range map[string]uint64{
-		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "corrupt_shard": k.CorruptShards,
+		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "throttled_read": k.ThrottledReads, "corrupt_shard": k.CorruptShards,
 		"shard_rebuilt": k.ShardsRebuilt, "shard_moved": k.ShardsMoved, "repair_dropped": k.RepairsDropped, "unrecoverable": k.Unrecoverable,
 		"pack_written": k.PacksWritten, "piece_packed": k.PiecesPacked, "piece_moved": k.PiecesMoved, "pack_purged": k.PacksPurged,
 		"pack_read_whole": k.PacksReadWhole, "pack_read_shared": k.PackReadsShared,

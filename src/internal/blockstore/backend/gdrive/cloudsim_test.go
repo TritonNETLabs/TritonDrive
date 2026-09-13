@@ -138,11 +138,11 @@ func TestCloudsim(t *testing.T) {
 		})
 		t.Run("revoked", func(t *testing.T) {
 			sim.Revoke(t, a.Name)
-			if err := get(ctx, b); err == nil || errors.Is(err, backend.ErrUnavailable) || errors.Is(err, backend.ErrNotFound) {
-				t.Errorf("Get with a revoked token = %v", err)
+			if err := get(ctx, b); !errors.Is(err, backend.ErrCredentials) {
+				t.Errorf("Get with a revoked token = %v; want credentials refused", err)
 			}
 			err := get(ctx, open(t))
-			if err == nil || errors.Is(err, backend.ErrUnavailable) || !strings.Contains(err.Error(), "refused the account's credentials") {
+			if !errors.Is(err, backend.ErrCredentials) || !strings.Contains(err.Error(), "refused the account's credentials") {
 				t.Errorf("Get, signing in to a revoked account = %v", err)
 			}
 		})

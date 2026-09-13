@@ -96,11 +96,25 @@ func (s *Store) markFull(name string) {
 
 // RefreshUsage asks every backend that can report usage for it, and clears
 // "full" marks. Backends that fail keep their previous figures; the errors
-// are returned joined.
+// are returned joined. An unhealthy backend that reports no usage, such as
+// S3, is asked for the pool's superblock instead: whatever it answers, found
+// or not, ends a refusal or a run of failures (ADR-0041). Nothing else would
+// ask an account whose credentials were refused: placement leaves it out,
+// and reads ask it last.
 func (s *Store) RefreshUsage(ctx context.Context) error {
 	var errs []error
 	for _, b := range s.backends {
 		u, ok, err := backend.UsageOf(ctx, b)
+		switch {
+		case ok || err != nil:
+			s.health.observe(b.Name(), err) // a refused account found, or found well again
+		case !s.health.healthy(b.Name()):
+			_, serr := b.Stat(ctx, backend.ObjectID(PoolPrefix(s.poolID)+"sb"))
+			if errors.Is(serr, backend.ErrNotFound) {
+				serr = nil
+			}
+			s.health.observe(b.Name(), serr)
+		}
 		s.capMu.Lock()
 		if err == nil {
 			delete(s.cap.full, b.Name())

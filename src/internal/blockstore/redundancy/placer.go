@@ -50,9 +50,12 @@ func (s *Store) candidateGroups(p Profile, id blockstore.BlockID, size int64, ex
 		avail   int64
 		healthy bool
 	}
+	// Backends resting for their daily limits, and those whose credentials
+	// were refused, take no new shards: a shard with only them to go to is
+	// left for repair, once they take shards again.
 	rests := map[string]bool{}
 	for _, b := range s.backends {
-		if _, r := s.uploadRest(b.Name()); r {
+		if _, r := s.uploadRest(b.Name()); r || s.health.refused(b.Name()) {
 			rests[b.Name()] = true
 		}
 	}

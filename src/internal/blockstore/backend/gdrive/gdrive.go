@@ -121,7 +121,11 @@ func New(name, domain string, s map[string]string) (*Backend, error) {
 		api = DefaultAPI
 	}
 	cfg := OAuthConfig(s["client_id"], s["client_secret"], "", s["token_url"])
-	hc := cfg.Client(context.Background(), &oauth2.Token{RefreshToken: s["refresh_token"]})
+	// Requests to Drive and to Google's token endpoint alike fail as no
+	// answer once they move nothing for a while (ADR-0041).
+	watched := &http.Client{Transport: backend.Watch(http.DefaultTransport, backend.NoAnswerAfter)}
+	hc := cfg.Client(context.WithValue(context.Background(), oauth2.HTTPClient, watched),
+		&oauth2.Token{RefreshToken: s["refresh_token"]})
 	return &Backend{name: name, domain: domain, api: strings.TrimSuffix(api, "/"), hc: hc,
 		simpleLimit: simpleUploadLimit, ids: map[backend.ObjectID]string{}}, nil
 }
@@ -169,6 +173,10 @@ func (b *Backend) apiError(op string, id backend.ObjectID, resp *http.Response) 
 		kind = backend.ErrThrottled
 	case resp.StatusCode == http.StatusForbidden && reason == "storageQuotaExceeded":
 		kind = backend.ErrCapacity
+	case resp.StatusCode == http.StatusUnauthorized:
+		// The access token is refused: a revoked grant, until the token
+		// would have expired anyway.
+		kind = backend.ErrCredentials
 	case resp.StatusCode >= 500:
 		kind = backend.ErrUnavailable
 	}
@@ -198,9 +206,15 @@ func (b *Backend) do(ctx context.Context, method, u string, body io.Reader, head
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if errors.Is(err, backend.ErrNoAnswer) {
+			return nil, fmt.Errorf("%s: %w", b.name, err)
+		}
 		var rerr *oauth2.RetrieveError
+		if errors.As(err, &rerr) && rerr.Response != nil && rerr.Response.StatusCode == http.StatusTooManyRequests {
+			return nil, fmt.Errorf("%s: %w: Google's token endpoint: %v", b.name, backend.ErrThrottled, err)
+		}
 		if errors.As(err, &rerr) && rerr.Response != nil && rerr.Response.StatusCode < 500 {
-			return nil, fmt.Errorf("%s: Google refused the account's credentials: %v", b.name, err)
+			return nil, fmt.Errorf("%s: %w: Google refused the account's credentials: %v", b.name, backend.ErrCredentials, err)
 		}
 		return nil, fmt.Errorf("%s: %w: %v", b.name, backend.ErrUnavailable, err)
 	}
@@ -337,7 +351,9 @@ func (b *Backend) createdID(op string, id backend.ObjectID, resp *http.Response)
 		return "", b.apiError(op, id, resp)
 	}
 	var f driveFile
-	if err := json.NewDecoder(resp.Body).Decode(&f); err != nil || f.ID == "" {
+	if err := json.NewDecoder(resp.Body).Decode(&f); errors.Is(err, backend.ErrNoAnswer) {
+		return "", fmt.Errorf("%s %s %s: %w", b.name, op, id, err)
+	} else if err != nil || f.ID == "" {
 		return "", fmt.Errorf("%s %s %s: %w: unreadable response", b.name, op, id, backend.ErrUnavailable)
 	}
 	return f.ID, nil
@@ -428,7 +444,9 @@ func (b *Backend) Get(ctx context.Context, id backend.ObjectID, offset, length i
 		return nil, b.apiError("get", id, resp)
 	}
 	data, err := io.ReadAll(resp.Body)
-	if err != nil {
+	if errors.Is(err, backend.ErrNoAnswer) {
+		return nil, fmt.Errorf("%s get %s: %w", b.name, id, err)
+	} else if err != nil {
 		return nil, fmt.Errorf("%s get %s: %w: %v", b.name, id, backend.ErrUnavailable, err)
 	}
 	if length > 0 && int64(len(data)) != length {

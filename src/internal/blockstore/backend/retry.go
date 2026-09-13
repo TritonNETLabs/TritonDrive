@@ -71,8 +71,10 @@ func (p RetryPolicy) delay(n int, err error) time.Duration {
 // WithRetry wraps b so that transient failures -- ErrUnavailable and
 // ErrThrottled -- are retried with exponential backoff and jitter before the
 // caller sees them. Permanent errors (not found, invalid range, capacity) are
-// returned at once. List is retried only if it failed before delivering any
-// object, so the callback never sees an object twice.
+// returned at once, and so is ErrNoAnswer: a provider that stopped answering
+// is left to the caller, which goes to other accounts (ADR-0041). List is
+// retried only if it failed before delivering any object, so the callback
+// never sees an object twice.
 //
 // The wrapper forwards UsageReporter when b implements it.
 func WithRetry(b Backend, p RetryPolicy) Backend {
@@ -90,7 +92,7 @@ func (r *retrying) Unwrap() Backend { return r.Backend }
 func (r *retrying) do(ctx context.Context, op func() error) error {
 	var err error
 	for attempt := 1; ; attempt++ {
-		if err = op(); err == nil || !IsTransient(err) || attempt >= r.policy.Attempts {
+		if err = op(); err == nil || !IsTransient(err) || errors.Is(err, ErrNoAnswer) || attempt >= r.policy.Attempts {
 			return err
 		}
 		if serr := r.policy.Sleep(ctx, r.policy.delay(attempt, err)); serr != nil {

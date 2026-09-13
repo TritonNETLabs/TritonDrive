@@ -90,6 +90,14 @@ e2e-speed: ## End-to-end bench, speed run: every client, cold and warm, cloud pr
 e2e-pool: ## End-to-end bench, pool run: rebalancing and daily limits on Drive accounts that fill up
 	sh test/e2e/run.sh pool
 
+.PHONY: e2e-losses
+e2e-losses: ## End-to-end bench, losses run: shards lost and damaged, outages, throttling, full and revoked accounts, TritonDrive killed
+	sh test/e2e/run.sh losses
+
+.PHONY: e2e-recovery
+e2e-recovery: ## End-to-end bench, recovery run: a lost machine replaced, the pool imported with the recovery key
+	sh test/e2e/run.sh recovery
+
 .PHONY: e2e-conformance
 e2e-conformance: ## End-to-end bench: the S3 and Drive drivers against cloudsim
 	sh test/e2e/run.sh conformance

@@ -14,6 +14,8 @@ Docker is all it needs. From the repository root:
 make e2e-smoke            # or: sh test/e2e/run.sh smoke
 make e2e-speed            # or: sh test/e2e/run.sh speed
 make e2e-pool             # or: sh test/e2e/run.sh pool
+make e2e-losses           # or: sh test/e2e/run.sh losses
+make e2e-recovery         # or: sh test/e2e/run.sh recovery
 make e2e-conformance      # or: sh test/e2e/run.sh conformance
 ```
 
@@ -29,6 +31,13 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
 - **pool** runs the pool scenarios on the pool topology: rebalancing after
   an account is added or grows, within daily limits, and automatically
   between ticked accounts. About five minutes.
+- **losses** runs the loss scenarios on the losses topology: shards
+  deleted, corrupted and lost beyond what the profile tolerates, an account
+  wiped, down, throttling, full or revoked, and TritonDrive killed while
+  clients write. About half an hour.
+- **recovery** loses the machine: TritonDrive's data volume is wiped, and a
+  new one with the recovery key imports the pool from the clouds. About
+  five minutes.
 - **conformance** runs TritonDrive's own S3 and Google Drive drivers against
   cloudsim: the backend contract suite every driver passes, Google's sign-in,
   and how each driver reports each of cloudsim's faults (`TestCloudsim` in
@@ -182,7 +191,10 @@ For a cold read the runner restarts TritonDrive with an empty cache, as
 an administrator could: once nothing waits on TritonDrive's disk to go up,
 it stops the `tritond` container through Docker's socket, empties
 `/var/lib/tritondrive/cache` with a throwaway container of the same image,
-and starts it again. It touches only the bench project's containers.
+and starts it again. The losses suite kills it instead, with no shutdown,
+and the recovery suite empties its whole data directory and writes the
+recovery key back, as on a new machine. It touches only the bench
+project's containers and volumes.
 
 ## The scenarios
 
@@ -263,6 +275,34 @@ within a second: it keeps a closed file's handle a second (`closetimeo`),
 and with it the lease and the old content. A read right after the change
 can also get the old content from Samba, before the mount drops the
 kernel's cache, and keep it.
+
+**Losses** (`losses_test.go`, topology `losses.yaml`: three S3 and two
+Drive accounts and two disks, the volume on the `parity` profile, two data
+shards and one parity, each on another account). Each scenario starts once
+the pool is healthy -- what the one before it did repaired -- and reads
+back, cold, a data set written once: 300 files of 20 KiB, 20 of 3 MiB and
+two of 64 MiB. A file read back is right, failed with an error, or wrong;
+a wrong one fails the run whatever the scenario. Cleanups lift what a
+scenario did to the clouds without waiting; the next scenario waits.
+
+| Scenario | What |
+| --- | --- |
+| `TestLossShardsWithinTolerance` | Half of `s3-1`'s shards deleted: every file reads, more slowly; a light scrub finds the rest, the repairs write them back, and a deep scrub then finds nothing |
+| `TestLossAccountWiped` | `drive-1` loses everything, superblock and snapshots too: every file reads, and repair puts the pool's data back on it |
+| `TestLossCorruptedBytes` | A third of `s3-2`'s shards with bytes flipped and a sixth cut short, their times kept: every file reads right; light and deep scrubs find them, and a second deep scrub nothing |
+| `TestLossAccountDownDuringUploads` | `s3-2` takes requests and answers nothing while 40 files are written: the writes take at most a no-answer wait (20 s, ADR-0041) longer, and the pool page says within a minute that it does not answer. Back, nothing is left degraded |
+| `TestLossThrottlingStorm` | Half of every account's requests throttled, Retry-After 1 s, while files are written and the data set read: no client sees an error. Measured: how much slower |
+| `TestLossAccountFull` | `s3-3` refuses writes as full: files go to the others, and the pool page says `s3-3` is full |
+| `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant or `s3-1`'s key revoked: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials. Given back and the account refreshed, the pool is healthy |
+| `TestLossKilledMidUpload` | TritonDrive killed while WebDAV, S3 and NFS 4.2 write, with an NFS client holding a lock: every acknowledged file reads right after the restart, the SMB mount works again, and the NFS client has its lock back after the grace period |
+| `TestLossBeyondTolerance` (runs last) | `s3-1` and `drive-2` lose the shards of 90 files written in one window: every protocol fails the same files with an error and reads the rest, none wrong; the pool page says "lost" and lists exactly the files that failed (ADR-0040) |
+
+**Recovery** (`recovery_test.go`, topology `recovery.yaml`, as the losses
+one).
+
+| Scenario | What |
+| --- | --- |
+| `TestRecoveryFromTheClouds` | The losses data set written, a metadata snapshot taken, five more files written. The recovery key downloaded, TritonDrive killed and its data directory emptied, the key put back: set up again, its accounts added under the same names, the pool found and imported. The volume, both shares and the share user come back, every file the snapshot saw reads right, the five written after it are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
 
 ## Baselines
 

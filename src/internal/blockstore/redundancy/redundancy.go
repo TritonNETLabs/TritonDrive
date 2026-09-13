@@ -55,7 +55,9 @@ type Options struct {
 	RepairQueueSize int
 
 	// HealthCooldown is how long a backend that failed with a transient error
-	// is tried after healthy ones. Default 30s.
+	// -- one that stopped answering among them (backend.ErrNoAnswer) -- is
+	// tried after healthy ones; it doubles with each failure in a row, up to
+	// 16 times (health, ADR-0041). Default 30s.
 	HealthCooldown time.Duration
 
 	// NeighbourWindow: a second piece of one pack read within this long
@@ -98,6 +100,7 @@ type Store struct {
 	placements PlacementStore
 	verifyAll  bool
 	now        func() time.Time
+	sleep      func(context.Context, time.Duration) error // waits for d or ctx; tests replace it
 
 	health *health
 	locks  keylock.Map[blockstore.BlockID]
@@ -119,6 +122,10 @@ type Store struct {
 	repairMu      sync.Mutex
 	repairPending map[blockstore.BlockID]bool
 	repairQueue   chan blockstore.BlockID
+
+	// lost are the placements recorded lost (lost.go).
+	lostMu sync.Mutex
+	lost   map[blockstore.BlockID]bool
 
 	stats counters
 }
@@ -161,6 +168,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	if s.now == nil {
 		s.now = time.Now
 	}
+	s.sleep = sleepCtx
 	if s.minGain <= 0 {
 		s.minGain = 1 << 30
 	}
@@ -250,6 +258,9 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 	}
 	for name, u := range sum.Backends {
 		s.cap.used[name] = u.Bytes
+	}
+	if err := s.loadLost(ctx); err != nil {
+		return nil, fmt.Errorf("redundancy: read lost blocks: %w", err)
 	}
 	s.RefreshUsage(ctx) // best effort: unknown usage means unlimited until the next refresh
 	if err := s.queueDegraded(ctx); err != nil {
@@ -369,9 +380,10 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 		s.discard(ctx, p)
 		return Placement{}, err
 	}
-	// A shard whose only failure domains rest for their daily limits is
-	// left for repair once they take shards again (ADR-0037); the block
-	// must still be readable from what is stored.
+	// A shard whose only failure domains rest -- for their daily limits, or
+	// refusing it for rate -- is left for repair once they take shards
+	// again (ADR-0037, ADR-0041); the block must still be readable from
+	// what is stored.
 	quorum := prof.WriteQuorum()
 	if resting > 0 {
 		quorum = max(prof.RequiredShards(), quorum-resting)
@@ -395,8 +407,10 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 // writeShards stores shards[i] as shard i of the block p describes, each in a
 // distinct failure domain. It returns one location per shard, Missing where
 // every attempt failed, the errors that caused it, whether lack of space
-// kept a shard from being placed, and how many shards were not tried because
-// the failure domains left rest (ADR-0037).
+// kept a shard from being placed, and how many shards are missing because
+// their failure domains rest (ADR-0037): not tried, as the domains left rest,
+// or refused for rate by the last domain tried, with no spare left -- that
+// account rests from the refusal on (ADR-0041).
 func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shards [][]byte) ([]ShardLocation, []error, bool, int) {
 	n := len(shards)
 	groups, noSpace, restingDomains := s.candidateGroups(prof, p.ID, p.ShardSize, nil)
@@ -463,6 +477,11 @@ func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shar
 		}(i, assigned[i])
 	}
 	wg.Wait()
+	for i := range assigned {
+		if locs[i].Missing && errors.Is(errs[i], backend.ErrThrottled) {
+			resting++
+		}
+	}
 	return locs, errs, noSpace, resting
 }
 
@@ -546,6 +565,7 @@ func (s *Store) Delete(ctx context.Context, id blockstore.BlockID) error {
 	if err := s.placements.Delete(ctx, id); err != nil {
 		return fmt.Errorf("redundancy: delete %s: %w", id, err)
 	}
+	s.forgetLost(id)
 	s.stats.deletes.Add(1)
 	s.deleteShards(ctx, p)
 	return nil
@@ -586,6 +606,7 @@ type counters struct {
 	puts, gets, deletes atomic.Uint64
 	degradedWrites      atomic.Uint64
 	reconstructedReads  atomic.Uint64
+	throttledReads      atomic.Uint64
 	corruptShards       atomic.Uint64
 	shardsRebuilt       atomic.Uint64
 	shardsMoved         atomic.Uint64
@@ -613,6 +634,10 @@ type Stats struct {
 	// ReconstructedReads counts whole-block reads that could not use the
 	// first shards they tried and fell back to other replicas or parity.
 	ReconstructedReads uint64
+
+	// ThrottledReads counts whole-block reads that waited for accounts
+	// refusing their shards for rate (ADR-0041).
+	ThrottledReads uint64
 
 	// CorruptShards counts shards that failed checksum verification.
 	CorruptShards uint64
@@ -665,6 +690,7 @@ func (s *Store) Stats() Stats {
 		Deletes:            s.stats.deletes.Load(),
 		DegradedWrites:     s.stats.degradedWrites.Load(),
 		ReconstructedReads: s.stats.reconstructedReads.Load(),
+		ThrottledReads:     s.stats.throttledReads.Load(),
 		CorruptShards:      s.stats.corruptShards.Load(),
 		ShardsRebuilt:      s.stats.shardsRebuilt.Load(),
 		ShardsMoved:        s.stats.shardsMoved.Load(),

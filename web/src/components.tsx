@@ -188,8 +188,8 @@ export function Badge({ tone = "neutral", dot, children, title }: { tone?: Badge
   );
 }
 
-const healthText = { healthy: "Healthy", degraded: "Repairing", attention: "Needs attention" } as const;
-const healthTone = { healthy: "ok", degraded: "warn", attention: "bad" } as const;
+const healthText = { healthy: "Healthy", degraded: "Repairing", attention: "Needs attention", lost: "Files lost" } as const;
+const healthTone = { healthy: "ok", degraded: "warn", attention: "bad", lost: "bad" } as const;
 
 export function Health({ health }: { health?: string }) {
   const h = (health ?? "attention") as keyof typeof healthText;

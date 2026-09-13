@@ -175,6 +175,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Vault, LDAP and more); its interface uses the AWS SDK's types, so an
   upgrade can need small fixes. `user.tritondrive.*` attribute names are
   the VFS's own, so S3's metadata is `user.tritondrive-s3`.
+- **Losses** (ADR-0040, ADR-0041): a repair that finds too few intact
+  shards records the block lost in the placement database (`lost`,
+  `ErrLost`, a kind of `ErrCorrupt`); the pool's health is "lost" while a
+  file or a snapshot uses one, and `/api/pool/lost` lists the files. The
+  HTTP drivers watch their requests (`backend.Watch`): nothing moved for
+  20 s is `ErrNoAnswer`, which `WithRetry` leaves to Layer 1. Refused
+  credentials are `ErrCredentials`; health keeps an account so until a
+  request to it succeeds, and placement leaves it out. A shard refused for
+  rate with nowhere else to go is left for repair, as a resting account's
+  is, instead of failing the write; a read held up only by shards refused
+  for rate waits and asks again, for up to 30 s. Accounts show `full` and
+  `problem`. The bench's `losses` and `recovery` suites
+  (PLAN.md, phase 4) check them.
 - Not done yet, in rough priority order:
   - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
     macOS's NFSv4.1 client is untested.
@@ -188,8 +201,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     transactions; write transactions still parse theirs. SQLite re-prepares a statement when a parameter outside the
     terms its plan looks up by changes between 0 or 1 and another value:
     hot queries keep every parameter in a looked-up term (ADR-0039).
-  - S3: copies that share the source's blocks, multipart parts written in
-    place, keeping uploads' checksums to return later (ADR-0032).
+  - S3: copies that share the source's blocks, keeping uploads' checksums
+    to return later (ADR-0032); multipart uploads whose parts differ in
+    size, or are not completed 1 to n, are still copied (ADR-0035).
+  - Signing a Drive account in the pool in again: a Google sign-in under
+    the name of an account in use is refused, so one whose grant Google
+    revoked stays refused (ADR-0041). Changing an S3 account's key, too.
   - `tritonctl`, tracing, provider logout (RP-initiated). `config` is
     unused: the daemon reads `TD_*` environment variables.
   - Measuring against real providers as people will use them: the memory

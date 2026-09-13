@@ -12,6 +12,13 @@
 #   ./run.sh pool                     the pool's space: rebalancing after an
 #                                     account is added or grows, within daily
 #                                     limits, and automatic rebalancing
+#   ./run.sh losses                   losses and recovery: shards deleted,
+#                                     an account wiped, bytes corrupted,
+#                                     outages, throttling, a full account,
+#                                     revoked credentials, TritonDrive
+#                                     killed, more lost than tolerated
+#   ./run.sh recovery                 a lost machine: a new one with the
+#                                     recovery key imports the pool
 #   ./run.sh conformance              TritonDrive's S3 and Drive drivers
 #                                     against cloudsim: the backend contract
 #                                     suite and each fault's report
@@ -29,9 +36,11 @@ case $suite in
 smoke) pattern=${E2E_PATTERN:-Smoke} ;;
 speed) pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'} ;;
 pool) pattern=${E2E_PATTERN:-'^TestPool'} ;;
+losses) pattern=${E2E_PATTERN:-'^TestLoss'} ;;
+recovery) pattern=${E2E_PATTERN:-'^TestRecovery'} ;;
 conformance) ;;
 *)
-	echo "run.sh: unknown suite $suite (smoke, speed, pool, conformance)" >&2
+	echo "run.sh: unknown suite $suite (smoke, speed, pool, losses, recovery, conformance)" >&2
 	exit 2
 	;;
 esac
@@ -56,7 +65,7 @@ $dc $profiles down --remove-orphans >/dev/null 2>&1 || true
 for v in data disks cloud certs; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
 
 case $suite in
-smoke | speed | pool)
+smoke | speed | pool | losses | recovery)
 	$dc --profile client build
 	$dc up -d --wait cloudsim tritond
 	services="tritond cloudsim"

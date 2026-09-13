@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Card, CapacityMeter, ErrorBanner, Health, LinkButton, Loading, PageHeader, ProviderIcon, Stat, UsageMeter, healthToneOf, useLoad } from "../components";
 import { agoInSentence, formatAgo, formatBytes, formatFree, poolFree } from "../format";
 import { PoolSpeed, usePerformance } from "../speed";
+import { healthTitle } from "../trouble";
 
 /** Dashboard is the overview, with a getting-started checklist until the
  * NAS is fully set up. */
@@ -78,13 +79,7 @@ export function Dashboard() {
         <div className="card banner" style={{ marginTop: next ? 16 : 0 }}>
           <div className={`tile-icon ${tone}`}>{tone === "ok" ? <ShieldCheck size={18} aria-hidden /> : tone === "warn" ? <Wrench size={18} aria-hidden /> : <ShieldAlert size={18} aria-hidden />}</div>
           <div className="grow">
-            <div className="banner-title">
-              {tone === "ok"
-                ? "Every block has its full redundancy"
-                : tone === "warn"
-                  ? `${pool.degraded_blocks} blocks are missing a copy and being repaired`
-                  : "An account in the pool is unreachable or full"}
-            </div>
+            <div className="banner-title">{healthTitle(pool)}</div>
             <div className="muted small">
               Last check {agoInSentence(pool.last_light_scrub)} · last metadata snapshot {agoInSentence(pool.last_snapshot)}
             </div>

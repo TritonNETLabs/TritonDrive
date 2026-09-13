@@ -247,6 +247,53 @@ func Run(t *testing.T, open func(t *testing.T) redundancy.PlacementStore) {
 		}
 	})
 
+	t.Run("Lost", func(t *testing.T) {
+		s := open(t)
+		a, b := Sample(60, 3), Sample(61, 3)
+		for _, p := range []redundancy.Placement{a, b} {
+			if err := s.Put(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lost := func(want ...blockstore.BlockID) {
+			t.Helper()
+			got, err := s.ListLost(ctx, blockstore.BlockID{}, 0)
+			if err != nil || len(got) != len(want) {
+				t.Fatalf("ListLost = %v, %v; want %v", got, err, want)
+			}
+			for i := range want {
+				if got[i] != want[i] {
+					t.Fatalf("ListLost = %v; want %v", got, want)
+				}
+			}
+			if sum, err := s.Summary(ctx); err != nil || sum.LostBlocks != int64(len(want)) {
+				t.Fatalf("Summary.LostBlocks = %d, %v; want %d", sum.LostBlocks, err, len(want))
+			}
+		}
+		for _, id := range []blockstore.BlockID{a.ID, a.ID, Sample(62, 3).ID} { // again, and one with no placement
+			if err := s.MarkLost(ctx, id, time.Unix(100, 0)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		lost(a.ID)
+		a.Shards[0].Missing = true
+		if err := s.Put(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		lost(a.ID) // a placement saved again stays lost
+		if err := s.MarkFound(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		lost()
+		if err := s.MarkLost(ctx, b.ID, time.Unix(200, 0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Delete(ctx, b.ID); err != nil {
+			t.Fatal(err)
+		}
+		lost() // gone with its placement
+	})
+
 	t.Run("Meta", func(t *testing.T) {
 		s := open(t)
 		if _, ok, err := s.GetMeta(ctx, "pool.id"); ok || err != nil {

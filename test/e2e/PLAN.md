@@ -368,6 +368,51 @@ Each phase ends with something that runs.
    - Still open: listing 10,000 files over SMB takes 27 s.
 4. **Losses and recovery** (medium to large). Every loss, outage, crash and
    disaster-recovery scenario, with integrity checks.
+
+   **Built** (2026-12-01). Two suites, `losses` (ten scenarios) and
+   `recovery` (one), on seven accounts -- three S3, two Drive, two disks --
+   and the parity profile. Every losses scenario reads back, cold, a data
+   set of 322 files (194 MiB), and a file read back is right, failed with
+   an error, or wrong; nothing was ever wrong. The runner kills TritonDrive
+   with no shutdown, and empties its data directory for a new machine,
+   through Docker's socket. What held from the first run: half an
+   account's shards deleted, an account wiped, a third of one's shards
+   corrupted and a sixth cut short -- every file read, scrubs found the
+   rest, repairs put it back; a throttling storm; TritonDrive killed while
+   WebDAV, S3 and NFS 4.2 wrote, every acknowledged file right after, the
+   SMB mount back, the NFS client's lock reclaimed; two accounts losing
+   the same window, every protocol failing the same 7 of 90 files, none
+   wrong; and the recovery: imported from the clouds with the key, every
+   file of the snapshot right, the ones after it gone and their blocks
+   deleted. It found, for TritonDrive (`20261201-111314-losses`):
+   - **An account that stops answering stalled writes.** With `s3-2`
+     taking requests and sending nothing back, 40 files of 1 MiB took 301
+     s against 0.45, the slowest a minute each, and the pool page said
+     healthy.
+   - **A full account was not named**: the pool said attention, no
+     account said why.
+   - **Revoked credentials did not show**, S3's and Google's alike, and
+     placement kept choosing the account.
+   - **Lost blocks did not show**: with 7 files unreadable, the pool page
+     said "healthy, 0 of 367 blocks degraded".
+
+   **Fixed** (2026-12-02): ADR-0040 and ADR-0041. Writes with `s3-2` not
+   answering take 20.6 s, one no-answer wait, and the page says at once it
+   does not answer; full and refusing accounts say so on their cards; the
+   pool's health is "lost" and the page lists exactly the files that
+   failed. Google's token endpoint's 429 is throttling now, not refused
+   credentials (phase 2's finding). In a throttling storm a write failed
+   in 2 of 6 runs: a shard refused for rate through its retries rests its
+   account (ADR-0037), and with several resting it had nowhere to go. Such
+   a shard is now left for repair, as a resting account's is; no write
+   failed in the 4 runs after. Those runs reached the storm's reads, and
+   in 2 of them 1 of 322 files was cut short: a block's read gave up when
+   two of its three shards stayed throttled through their four tries
+   each. A read held up only by refusals for rate now waits and asks
+   again, for up to 30 s (2026-12-03); in 6 storm runs after, none
+   failed, and in 3 of them one block's read waited and was answered.
+   Still open:
+   - A Drive account in the pool cannot be signed in again (ADR-0041).
 5. **Reports and running** (small to medium).
    - Baseline comparison and the `make` targets.
    - Docs: `test/e2e/README.md`, and entries in `test/README.md` and AGENTS.md.

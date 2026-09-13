@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
@@ -21,6 +23,49 @@ var (
 	errShardCorrupt = errors.New("shard failed checksum verification")
 )
 
+// A whole-block read that falls short only because accounts refused shards
+// for rate -- the shards it read and the ones refused would rebuild the
+// block -- waits and asks those accounts again rather than fail its reader
+// (ADR-0041): throttleWaitFirst, doubling up to throttleWaitMax, or longer
+// if a provider asked. It starts no wait that would end more than
+// throttleBudget after the read began, so a client waits at most about that
+// long, plus one round of the retry wrapper's tries.
+const (
+	throttleWaitFirst = time.Second
+	throttleWaitMax   = 8 * time.Second
+	throttleBudget    = 30 * time.Second
+)
+
+// throttleWait is the wait before a throttled read's round n+1, drawn from
+// [d/2, d] so reads refused together do not all ask again together; a
+// provider's longer retry-after hint wins.
+func throttleWait(n int, hint time.Duration) time.Duration {
+	d := min(throttleWaitFirst<<min(n-1, 8), throttleWaitMax)
+	d = d/2 + time.Duration(rand.Int64N(int64(d/2)+1))
+	return max(d, hint)
+}
+
+// sleepCtx waits for d, or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// retryAfter is the wait a provider asked for in err, if any.
+func retryAfter(err error) time.Duration {
+	var h backend.RetryAfterError
+	if errors.As(err, &h) {
+		return h.RetryAfter()
+	}
+	return 0
+}
+
 // needsRepair reports whether a failed shard fetch means the shard itself is
 // damaged or lost, rather than temporarily out of reach.
 func needsRepair(err error) bool {
@@ -33,7 +78,8 @@ func needsRepair(err error) bool {
 //
 // A whole-block read fetches just enough shards to rebuild the block --
 // data shards or the healthiest replica first -- verifies every shard against
-// its checksum, falls back to parity or other replicas for any that fail, and
+// its checksum, falls back to parity or other replicas for any that fail,
+// waits out accounts refusing for rate when only they stand in its way, and
 // checks the result against the block id. A range read fetches only the bytes
 // it needs from the data shards that hold them, falling back to a whole-block
 // read if any of those fetches fail.
@@ -151,39 +197,71 @@ func (s *Store) readWhole(ctx context.Context, p Placement) ([]byte, error) {
 	}
 	required := p.DataShards
 	shards := make([][]byte, len(p.Shards))
+	failed := make([]error, len(p.Shards)) // why each shard tried last could not be used
 	order := s.readOrder(p)
 
 	repair := p.MissingShards() > 0 || len(order) < len(p.Shards)
-	good, transient, attempts := 0, 0, 0
-	var errs []error
-	for next := 0; good < required && next < len(order); {
-		batch := order[next:min(next+required-good, len(order))]
-		next += len(batch)
-		for _, f := range s.fetchShards(ctx, p, batch) {
-			attempts++
-			if f.err == nil {
-				shards[f.idx] = f.data
-				good++
-				continue
+	good, attempts := 0, 0
+	began, waited := time.Now(), time.Duration(0)
+	for round := 1; ; round++ {
+		var throttled []int
+		var hint time.Duration
+		for next := 0; good < required && next < len(order); {
+			batch := order[next:min(next+required-good, len(order))]
+			next += len(batch)
+			for _, f := range s.fetchShards(ctx, p, batch) {
+				attempts++
+				failed[f.idx] = f.err
+				if f.err == nil {
+					shards[f.idx] = f.data
+					good++
+					continue
+				}
+				if needsRepair(f.err) {
+					repair = true
+				} else if errors.Is(f.err, backend.ErrThrottled) {
+					throttled = append(throttled, f.idx)
+					hint = max(hint, retryAfter(f.err))
+				}
 			}
-			errs = append(errs, f.err)
-			if needsRepair(f.err) {
-				repair = true
-			} else {
-				transient++
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 		}
-		if err := ctx.Err(); err != nil {
+		if good >= required || good+len(throttled) < required {
+			break
+		}
+		// Only accounts refusing for rate stand between the read and the
+		// block: wait, and ask them again. waited counts too, for tests
+		// whose sleep returns at once.
+		d := throttleWait(round, hint)
+		if max(time.Since(began), waited)+d > throttleBudget {
+			break
+		}
+		if round == 1 {
+			s.stats.throttledReads.Add(1)
+		}
+		if err := s.sleep(ctx, d); err != nil {
 			return nil, err
 		}
+		waited += d
+		order = throttled
 	}
 	if repair {
 		s.enqueueRepair(p.ID)
 	}
 	if good < required {
-		kind := blockstore.ErrCorrupt
-		if transient > 0 {
-			kind = blockstore.ErrUnavailable
+		// Nothing left to wait for: lost. The repair queued records it so.
+		kind := blockstore.ErrLost
+		var errs []error
+		for _, err := range failed {
+			if err == nil {
+				continue
+			}
+			errs = append(errs, err)
+			if !needsRepair(err) {
+				kind = blockstore.ErrUnavailable
+			}
 		}
 		return nil, fmt.Errorf("redundancy: get %s: %w: %d of %d needed shards readable: %w",
 			p.ID, kind, good, required, errors.Join(errs...))
@@ -212,6 +290,9 @@ func (s *Store) readWhole(ctx context.Context, p Placement) ([]byte, error) {
 	if blockstore.Sum(data) != p.ID {
 		s.enqueueRepair(p.ID)
 		return nil, fmt.Errorf("redundancy: get %s: %w: rebuilt block does not match its id", p.ID, blockstore.ErrCorrupt)
+	}
+	if s.isLost(p.ID) {
+		s.found(ctx, p.ID) // its shards came back; best effort, a repair records it too
 	}
 	return data, nil
 }

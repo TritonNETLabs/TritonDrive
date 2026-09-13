@@ -42,8 +42,9 @@ import {
   useLoad,
   useToast,
 } from "../components";
-import { agoInSentence, formatAgo, formatBytes, formatTime } from "../format";
+import { agoInSentence, formatAgo, formatBytes, formatTime, parentPath } from "../format";
 import { PoolSpeed, SpeedCell, usePerformance } from "../speed";
+import { TroubleBadge, healthTitle, troubleOf } from "../trouble";
 import { SpaceCard } from "./Space";
 
 /** PackLine says how small blocks are packed together (ADR-0022). */
@@ -156,6 +157,8 @@ export function Pool({ onChange }: { onChange: () => void }) {
       {p.packs?.on && <PackLine packs={p.packs} />}
 
       <div className="stack">
+        {(p.lost_blocks ?? 0) > 0 && <LostFiles blocks={p.lost_blocks ?? 0} />}
+
         <SpaceCard pool={p} onChanged={reload} />
 
         {p.jobs && p.jobs.length > 0 && (
@@ -234,10 +237,8 @@ export function Pool({ onChange }: { onChange: () => void }) {
                       <SpeedCell perf={perfOf(a.name)} onTested={perf.reload} />
                     </td>
                     <td>
-                      {!a.healthy ? (
-                        <Badge tone="bad" dot>
-                          Unreachable
-                        </Badge>
+                      {troubleOf(a) ? (
+                        <TroubleBadge account={a} />
                       ) : a.draining ? (
                         <Badge tone="warn" dot>
                           {a.shards > 0 ? "Draining…" : "Drained"}
@@ -292,6 +293,13 @@ export function Pool({ onChange }: { onChange: () => void }) {
   );
 }
 
+const healthHint: Record<string, string> = {
+  healthy: "Losing an account now loses nothing your volumes' redundancy covers.",
+  degraded: "Repairs run in the background.",
+  attention: "New data goes to the other accounts until it recovers; its card under Cloud accounts says more.",
+  lost: "Too few copies are left to rebuild them. Restore the files listed below from elsewhere, or delete them. If the missing copies come back, the next check finds them.",
+};
+
 export function HealthBanner({ pool }: { pool: PoolStatus }) {
   const tone = healthToneOf(pool.health);
   const Icon = tone === "ok" ? ShieldCheck : tone === "warn" ? Wrench : ShieldAlert;
@@ -301,19 +309,57 @@ export function HealthBanner({ pool }: { pool: PoolStatus }) {
         <Icon size={18} aria-hidden />
       </div>
       <div className="grow">
-        <div className="banner-title">
-          {tone === "ok"
-            ? "Every block has its full redundancy"
-            : tone === "warn"
-              ? `${pool.degraded_blocks.toLocaleString()} blocks are missing a copy; ${pool.repair_queue.toLocaleString()} queued for repair`
-              : "An account in the pool is unreachable or full"}
-        </div>
-        <div className="muted small">
-          {tone === "ok" ? "Losing an account now loses nothing your volumes' redundancy covers." : tone === "warn" ? "Repairs run in the background." : "Writes avoid it until it recovers; check the account."}
-        </div>
+        <div className="banner-title">{healthTitle(pool)}</div>
+        <div className="muted small">{healthHint[pool.health ?? "attention"] ?? healthHint.attention}</div>
       </div>
       <Health health={pool.health} />
     </div>
+  );
+}
+
+/** At most this many lost files are listed; the count says how many more. */
+const lostShown = 200;
+
+/** LostFiles lists the files lost blocks leave unreadable (ADR-0040). */
+function LostFiles({ blocks }: { blocks: number }) {
+  const files = useLoad(() => api.lostFiles(), [blocks]);
+  const list = files.data ?? [];
+  return (
+    <Card
+      title="Files that can't be read"
+      subtitle={
+        files.data
+          ? `${list.length.toLocaleString()} file${list.length === 1 ? "" : "s"} use${list.length === 1 ? "s" : ""} the ${blocks.toLocaleString()} lost block${blocks === 1 ? "" : "s"}, as the volumes are now.`
+          : undefined
+      }
+    >
+      <ErrorBanner error={files.error} />
+      {!files.data && !files.error && <Loading rows={2} />}
+      {files.data && list.length === 0 && <p className="card-body muted small">No file uses them any more: they go when their grace period ends.</p>}
+      {list.length > 0 && (
+        <div className="table-wrap">
+          <table aria-label="Files that can't be read">
+            <thead>
+              <tr>
+                <th>Volume</th>
+                <th>File</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.slice(0, lostShown).map((f) => (
+                <tr key={f.volume + "\0" + f.path}>
+                  <td className="nowrap">{f.volume}</td>
+                  <td className="mono">
+                    <a href={`#/files/${encodeURIComponent(f.volume)}?path=${encodeURIComponent(parentPath(f.path))}`}>{f.path}</a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {list.length > lostShown && <p className="card-body muted small">and {(list.length - lostShown).toLocaleString()} more</p>}
+        </div>
+      )}
+    </Card>
   );
 }
 

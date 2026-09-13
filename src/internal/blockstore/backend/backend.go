@@ -111,6 +111,11 @@ var (
 	// ErrCapacity means the account is out of storage space.
 	ErrCapacity = errors.New("backend: out of capacity")
 
+	// ErrCredentials means the provider refused the account's credentials:
+	// revoked, expired or wrong. Retrying does not help: the account must
+	// be signed in again, or its key fixed (ADR-0041).
+	ErrCredentials = errors.New("backend: credentials refused")
+
 	// ErrNotSupported means the driver does not implement an optional
 	// capability, such as usage reporting.
 	ErrNotSupported = errors.New("backend: not supported")

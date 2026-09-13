@@ -163,7 +163,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
               <span className={`dot ${healthToneOf(pool.health)}`} />
               <span style={{ minWidth: 0 }}>
                 <span className="truncate" style={{ display: "block", fontWeight: 600, fontSize: 13 }}>
-                  {pool.health === "healthy" ? "Pool healthy" : pool.health === "degraded" ? "Pool repairing" : "Pool needs attention"}
+                  {pool.health === "healthy" ? "Pool healthy" : pool.health === "degraded" ? "Pool repairing" : pool.health === "lost" ? "Files lost" : "Pool needs attention"}
                 </span>
                 <span className="faint small">Snapshot {formatAgo(pool.last_snapshot)}</span>
               </span>

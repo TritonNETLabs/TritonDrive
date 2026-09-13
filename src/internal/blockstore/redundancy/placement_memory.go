@@ -20,12 +20,61 @@ type MemoryPlacements struct {
 	pieces  map[blockstore.BlockID]Piece
 	live    map[blockstore.BlockID]PackUsage // per pack
 	retired map[blockstore.BlockID]time.Time
+	lost    map[blockstore.BlockID]time.Time
 }
 
 // NewMemoryPlacements returns an empty in-memory placement store.
 func NewMemoryPlacements() *MemoryPlacements {
 	return &MemoryPlacements{m: map[blockstore.BlockID]Placement{}, meta: map[string]string{},
-		pieces: map[blockstore.BlockID]Piece{}, live: map[blockstore.BlockID]PackUsage{}, retired: map[blockstore.BlockID]time.Time{}}
+		pieces: map[blockstore.BlockID]Piece{}, live: map[blockstore.BlockID]PackUsage{}, retired: map[blockstore.BlockID]time.Time{},
+		lost: map[blockstore.BlockID]time.Time{}}
+}
+
+// MarkLost implements PlacementStore.
+func (s *MemoryPlacements) MarkLost(ctx context.Context, id blockstore.BlockID, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.m[id]; !ok {
+		return nil
+	}
+	if _, ok := s.lost[id]; !ok {
+		s.lost[id] = at
+	}
+	return nil
+}
+
+// MarkFound implements PlacementStore.
+func (s *MemoryPlacements) MarkFound(ctx context.Context, id blockstore.BlockID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.lost, id)
+	return nil
+}
+
+// ListLost implements PlacementStore.
+func (s *MemoryPlacements) ListLost(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	var ids []blockstore.BlockID
+	for id := range s.lost {
+		if bytes.Compare(id[:], after[:]) > 0 {
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Unlock()
+	sort.Slice(ids, func(i, j int) bool { return bytes.Compare(ids[i][:], ids[j][:]) < 0 })
+	if limit > 0 && len(ids) > limit {
+		ids = ids[:limit]
+	}
+	return ids, nil
 }
 
 // Get implements PlacementStore.
@@ -96,6 +145,7 @@ func (s *MemoryPlacements) Delete(ctx context.Context, id blockstore.BlockID) er
 	delete(s.m, id)
 	delete(s.live, id)
 	delete(s.retired, id)
+	delete(s.lost, id)
 	return nil
 }
 
@@ -329,7 +379,7 @@ func (s *MemoryPlacements) Summary(ctx context.Context) (Summary, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	sum := Summary{Backends: map[string]BackendUsage{}, Profiles: map[string]ProfileUsage{}}
+	sum := Summary{Backends: map[string]BackendUsage{}, Profiles: map[string]ProfileUsage{}, LostBlocks: int64(len(s.lost))}
 	for _, p := range s.m {
 		sum.Blocks++
 		sum.LogicalBytes += p.Size

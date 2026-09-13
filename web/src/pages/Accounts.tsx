@@ -23,12 +23,13 @@ import {
 } from "../components";
 import { formatAgo, formatBytes, parseSize } from "../format";
 import { AccountSpeed, usePerformance } from "../speed";
+import { TroubleBadge, troubleOf, troubleText } from "../trouble";
 import { TodayLine, restText } from "./Space";
 import { TrafficDialog } from "./Traffic";
 
 function stateBadge(a: Account) {
   if (!a.in_pool) return <Badge>Not in pool</Badge>;
-  if (!a.healthy) return <Badge tone="bad" dot>Unreachable</Badge>;
+  if (troubleOf(a)) return <TroubleBadge account={a} />;
   if (a.draining) return <Badge tone="warn" dot>Draining</Badge>;
   return <Badge tone="ok" dot>In pool</Badge>;
 }
@@ -167,6 +168,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   {noSize(a.provider)}. Set the most the pool may store here{a.in_pool ? ", so the pool can count its room" : " before adding it to the pool"}.
                 </Alert>
               )}
+              {a.in_pool && troubleOf(a) && <Alert tone={troubleOf(a)!.tone === "bad" ? "bad" : "warn"}>{troubleText(a)}</Alert>}
               {a.rest && <Alert tone="warn">{restText(a.rest)}.</Alert>}
               {a.error && (
                 <Alert tone="bad">

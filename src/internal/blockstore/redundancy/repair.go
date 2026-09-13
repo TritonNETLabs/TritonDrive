@@ -52,8 +52,9 @@ const (
 // domain the block does not already use.
 //
 // If too few intact shards remain, Repair returns an error wrapping
-// blockstore.ErrCorrupt (data is lost) or blockstore.ErrUnavailable (enough
-// shards may exist but are out of reach right now).
+// blockstore.ErrLost (data is lost: the block is recorded so, ADR-0040) or
+// blockstore.ErrUnavailable (enough shards may exist but are out of reach
+// right now). A lost block that can be read again is recorded found.
 func (s *Store) Repair(ctx context.Context, id blockstore.BlockID) (RepairResult, error) {
 	ctx = backend.WithUpkeep(ctx)
 	return s.repairBlock(ctx, id, ScrubDeep, nil)
@@ -76,7 +77,9 @@ func (s *Store) repairBlock(ctx context.Context, id blockstore.BlockID, mode Scr
 			return res, err
 		}
 	}
-	if mode == ScrubLight {
+	// A lost block gets a full check: its shards being there is not enough
+	// to call it found, they may fail verification.
+	if mode == ScrubLight && !s.isLost(id) {
 		damaged, unreachable := s.lightCheck(ctx, p)
 		if err := ctx.Err(); err != nil {
 			return res, err
@@ -149,17 +152,25 @@ func (s *Store) rebuild(ctx context.Context, p Placement, res RepairResult) (Rep
 		return res, err
 	}
 	res.Unreachable = len(unreachable)
+	good := len(p.Shards) - len(bad) - len(unreachable)
 	if len(bad) == 0 {
+		if good >= p.DataShards {
+			if err := s.found(ctx, id); err != nil {
+				return res, fmt.Errorf("redundancy: repair %s: %w", id, err)
+			}
+		}
 		return res, nil
 	}
 
-	good := len(p.Shards) - len(bad) - len(unreachable)
 	if good < p.DataShards {
-		kind := blockstore.ErrCorrupt
+		kind := blockstore.ErrLost
 		if good+len(unreachable) >= p.DataShards {
 			kind = blockstore.ErrUnavailable
 		} else {
 			s.stats.unrecoverable.Add(1)
+			if err := s.markLost(ctx, id); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		res.StillMissing = len(bad)
 		return res, fmt.Errorf("redundancy: repair %s: %w: %d intact shards, %d needed: %w",
@@ -168,6 +179,9 @@ func (s *Store) rebuild(ctx context.Context, p Placement, res RepairResult) (Rep
 
 	if err := cd.reconstruct(shards); err != nil {
 		return res, fmt.Errorf("redundancy: repair %s: reconstruct: %w", id, err)
+	}
+	if err := s.found(ctx, id); err != nil {
+		return res, fmt.Errorf("redundancy: repair %s: %w", id, err)
 	}
 
 	prof := s.profileOf(p)
@@ -221,7 +235,7 @@ func (s *Store) rebuild(ctx context.Context, p Placement, res RepairResult) (Rep
 func (s *Store) repairCandidates(prof Profile, p Placement, idx int, used map[string]bool) []backend.Backend {
 	var out []backend.Backend
 	original := p.Shards[idx].BackendName
-	if b, ok := s.byName[original]; ok && !used[prof.domainKey(b.Domain())] && !s.Draining(original) {
+	if b, ok := s.byName[original]; ok && !used[prof.domainKey(b.Domain())] && !s.Draining(original) && !s.health.refused(original) {
 		if _, resting := s.uploadRest(original); !resting {
 			out = append(out, b)
 		}

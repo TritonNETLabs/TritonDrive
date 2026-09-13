@@ -168,12 +168,50 @@ func TestListPages(t *testing.T) {
 	}
 }
 
+// TestNoAnswer (ADR-0041): with Google taking requests and sending nothing
+// back -- the token endpoint, an upload, a lookup -- or stopping a download
+// halfway, a request fails as no answer once nothing has moved for
+// backend.NoAnswerAfter. The driver had no limit at all.
+func TestNoAnswer(t *testing.T) {
+	was := backend.NoAnswerAfter
+	backend.NoAnswerAfter = 300 * time.Millisecond
+	t.Cleanup(func() { backend.NoAnswerAfter = was })
+	d, b := newDrive(t)
+	if err := b.Put(ctx, "obj", make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := New("fresh", "google/person@example.com", d.settings()) // no access token yet
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled := make(chan struct{})
+	t.Cleanup(func() { close(stalled) })
+	d.mu.Lock()
+	d.stalled = stalled
+	d.mu.Unlock()
+	for _, tc := range []struct {
+		what string
+		op   func() error
+	}{
+		{"the token endpoint", func() error { _, err := fresh.Stat(ctx, "obj"); return err }},
+		{"an upload", func() error { return b.Put(ctx, "obj2", make([]byte, 1000)) }},
+		{"a lookup", func() error { _, err := b.Stat(ctx, "obj"); return err }},
+		{"a download", func() error { _, err := b.Get(ctx, "obj", 0, -1); return err }},
+	} {
+		start := time.Now()
+		err := tc.op()
+		if took := time.Since(start); !errors.Is(err, backend.ErrNoAnswer) || !errors.Is(err, backend.ErrUnavailable) || took > 3*time.Second {
+			t.Errorf("%s not answering: %v after %s; want no answer after about 300 ms", tc.what, err, took)
+		}
+	}
+}
+
 func TestCredentialsAndNetworkErrors(t *testing.T) {
 	d := newFakeDrive(t)
 	s := d.settings()
 	s["refresh_token"] = "revoked"
 	b, _ := New("drive", "g", s)
-	if _, err := b.Stat(ctx, "x"); err == nil || backend.IsTransient(err) || !strings.Contains(err.Error(), "refused") {
+	if _, err := b.Stat(ctx, "x"); !errors.Is(err, backend.ErrCredentials) || backend.IsTransient(err) || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("revoked credentials: %v", err)
 	}
 	s = d.settings()

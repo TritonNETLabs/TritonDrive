@@ -110,7 +110,7 @@ func mbps(bytes int64, seconds float64) string {
 
 // groups is the order the report shows the groups in.
 var groups = []string{"smoke", "large file", "small files", "cloud profiles", "fio", "folder listings", "tree walk",
-	"thumbnails", "across protocols", "many clients", "pool"}
+	"thumbnails", "across protocols", "many clients", "pool", "losses", "recovery"}
 
 // Write writes results.json, summary.md and baseline.json into dir.
 func (r *Results) Write(dir string) error {

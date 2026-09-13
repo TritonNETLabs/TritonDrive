@@ -302,29 +302,109 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 	c := Creds{Admin: "admin", AdminPassword: secret(), User: "bench", Password: secret(),
 		Volume: "bench", Share: "bench", Folder: "/bench", Crossed: "crossed"}
+	s3, err := b.fresh(ctx)
+	if err != nil {
+		return err
+	}
+	c.S3Endpoint = s3
+	accounts, names, err := b.accountSteps(ctx)
+	if err != nil {
+		return err
+	}
+	steps := append([]setupStep{
+		{what: "make the administrator", method: "POST", path: "/api/setup", body: map[string]string{"username": c.Admin, "password": c.AdminPassword}},
+	}, accounts...)
+	steps = append(steps, []setupStep{
+		{what: "make the pool", method: "POST", path: "/api/pool", body: map[string]any{"name": "bench", "accounts": names}},
+		{what: "make the volume", method: "POST", path: "/api/volumes", body: map[string]any{"name": c.Volume, "profile": profile}},
+		{what: "make the share user", method: "POST", path: "/api/users", body: map[string]any{"name": c.User, "password": c.Password}},
+		// SMB clients may cache the main share's files, as before new shares
+		// let them cache nothing (ADR-0036): the SMB figures stay comparable.
+		{what: "make the share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder, "smb_no_caching": false,
+			"access":      []map[string]any{{"user": c.User, "writable": true}},
+			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
+		{what: "make the crossed share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Crossed, "volume": c.Volume,
+			"path": "/" + c.Crossed, "smb_no_caching": true,
+			"access":      []map[string]any{{"user": c.User, "writable": true}},
+			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
+	}...)
+	if err := b.runSteps(ctx, steps); err != nil {
+		return err
+	}
+	return b.shareKeys(ctx, c)
+}
+
+// setupStep is one thing an administrator does to set TritonDrive up: an
+// API call, or something else (do).
+type setupStep struct {
+	what         string
+	method, path string
+	body, out    any
+	do           func() error
+}
+
+// runSteps takes the steps in order, stopping at the first that fails.
+func (b *Bench) runSteps(ctx context.Context, steps []setupStep) error {
+	for _, s := range steps {
+		err := error(nil)
+		if s.do != nil {
+			err = s.do()
+		} else {
+			err = b.API(ctx, s.method, s.path, s.body, s.out)
+		}
+		if err != nil {
+			return fmt.Errorf("%s: %w", s.what, err)
+		}
+	}
+	return nil
+}
+
+// fresh waits for TritonDrive, which must need setting up, and returns its
+// S3 endpoint.
+func (b *Bench) fresh(ctx context.Context) (string, error) {
 	var state struct {
 		SetupNeeded bool   `json:"setup_needed"`
 		S3          string `json:"s3"`
 	}
 	if err := b.waitFor(ctx, "TritonDrive", func() error { return b.API(ctx, "GET", "/api/state", nil, &state) }); err != nil {
-		return err
+		return "", err
 	}
 	if !state.SetupNeeded {
-		return fmt.Errorf("TritonDrive is set up already: the bench needs a fresh one (run.sh starts one)")
+		return "", fmt.Errorf("TritonDrive is set up already: the bench needs a fresh one (run.sh starts one)")
 	}
-	c.S3Endpoint = state.S3
-	type step struct {
-		what         string
-		method, path string
-		body, out    any
-		do           func() error // instead of a call
+	return state.S3, nil
+}
+
+// shareKeys makes the share user's SMB password and an S3 key, and keeps
+// the run's credentials in the report directory, nowhere else.
+func (b *Bench) shareKeys(ctx context.Context, c Creds) error {
+	var smb struct {
+		Password string `json:"password"`
 	}
-	steps := []step{
-		{what: "make the administrator", method: "POST", path: "/api/setup", body: map[string]string{"username": c.Admin, "password": c.AdminPassword}},
+	var key struct {
+		AccessKey string `json:"access_key"`
+		Secret    string `json:"secret"`
 	}
+	if err := b.runSteps(ctx, []setupStep{
+		{what: "make the SMB password", method: "POST", path: "/api/users/" + c.User + "/smb-password", out: &smb},
+		{what: "make the S3 key", method: "POST", path: "/api/users/" + c.User + "/s3-keys", body: map[string]string{"name": "bench"}, out: &key},
+	}); err != nil {
+		return err
+	}
+	c.SMBPassword, c.S3AccessKey, c.S3SecretKey = smb.Password, key.AccessKey, key.Secret
+	b.Creds = c
+	raw, _ := json.MarshalIndent(c, "", "  ")
+	return os.WriteFile(filepath.Join(b.Report, "bench.json"), raw, 0o600)
+}
+
+// accountSteps register every cloudsim account as an administrator does --
+// Drive accounts through Google's sign-in -- and name those the pool is
+// made of: all but the spare ones.
+func (b *Bench) accountSteps(ctx context.Context) ([]setupStep, []string, error) {
+	var steps []setupStep
 	clouds, err := b.CloudAccounts(ctx)
 	if err != nil {
-		return fmt.Errorf("cloudsim's accounts: %w", err)
+		return nil, nil, fmt.Errorf("cloudsim's accounts: %w", err)
 	}
 	var names []string
 	google := false
@@ -342,63 +422,26 @@ func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 			if !google {
 				var g googleClient
 				if err := call(ctx, http.DefaultClient, b.Cloudsim, "GET", "/google", nil, &g, false); err != nil {
-					return fmt.Errorf("cloudsim's Google client: %w", err)
+					return nil, nil, fmt.Errorf("cloudsim's Google client: %w", err)
 				}
-				steps = append(steps, step{what: "set the Google client", method: "PUT", path: "/api/settings/google",
+				steps = append(steps, setupStep{what: "set the Google client", method: "PUT", path: "/api/settings/google",
 					body: map[string]string{"client_id": g.ClientID, "client_secret": g.ClientSecret}})
 				google = true
 			}
-			steps = append(steps, step{what: "sign in to " + a.Name, do: func() error { return b.signInDrive(ctx, a) }})
+			steps = append(steps, setupStep{what: "sign in to " + a.Name, do: func() error { return b.signInDrive(ctx, a) }})
 			if !a.Spare {
 				names = append(names, a.Name)
 			}
 			continue
 		default:
-			return fmt.Errorf("cloudsim account %s: kind %q", a.Name, a.Kind)
+			return nil, nil, fmt.Errorf("cloudsim account %s: kind %q", a.Name, a.Kind)
 		}
-		steps = append(steps, step{what: "add account " + a.Name, method: "POST", path: "/api/accounts", body: req})
+		steps = append(steps, setupStep{what: "add account " + a.Name, method: "POST", path: "/api/accounts", body: req})
 		if !a.Spare {
 			names = append(names, a.Name)
 		}
 	}
-	var smb struct {
-		Password string `json:"password"`
-	}
-	var key struct {
-		AccessKey string `json:"access_key"`
-		Secret    string `json:"secret"`
-	}
-	steps = append(steps, []step{
-		{what: "make the pool", method: "POST", path: "/api/pool", body: map[string]any{"name": "bench", "accounts": names}},
-		{what: "make the volume", method: "POST", path: "/api/volumes", body: map[string]any{"name": c.Volume, "profile": profile}},
-		{what: "make the share user", method: "POST", path: "/api/users", body: map[string]any{"name": c.User, "password": c.Password}},
-		// SMB clients may cache the main share's files, as before new shares
-		// let them cache nothing (ADR-0036): the SMB figures stay comparable.
-		{what: "make the share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Share, "volume": c.Volume, "path": c.Folder, "smb_no_caching": false,
-			"access":      []map[string]any{{"user": c.User, "writable": true}},
-			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
-		{what: "make the crossed share", method: "POST", path: "/api/shares", body: map[string]any{"name": c.Crossed, "volume": c.Volume,
-			"path": "/" + c.Crossed, "smb_no_caching": true,
-			"access":      []map[string]any{{"user": c.User, "writable": true}},
-			"nfs_clients": []map[string]any{{"network": b.Subnet, "writable": true, "user": c.User}}}},
-		{what: "make the SMB password", method: "POST", path: "/api/users/" + c.User + "/smb-password", out: &smb},
-		{what: "make the S3 key", method: "POST", path: "/api/users/" + c.User + "/s3-keys", body: map[string]string{"name": "bench"}, out: &key},
-	}...)
-	for _, s := range steps {
-		err := error(nil)
-		if s.do != nil {
-			err = s.do()
-		} else {
-			err = b.API(ctx, s.method, s.path, s.body, s.out)
-		}
-		if err != nil {
-			return fmt.Errorf("%s: %w", s.what, err)
-		}
-	}
-	c.SMBPassword, c.S3AccessKey, c.S3SecretKey = smb.Password, key.AccessKey, key.Secret
-	b.Creds = c
-	raw, _ := json.MarshalIndent(c, "", "  ")
-	return os.WriteFile(filepath.Join(b.Report, "bench.json"), raw, 0o600)
+	return steps, names, nil
 }
 
 // waitFor retries fn for a minute, for a service still starting.

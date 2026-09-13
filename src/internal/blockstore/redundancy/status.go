@@ -12,6 +12,9 @@ type Status struct {
 	Blocks         int64
 	LogicalBytes   int64
 	DegradedBlocks int64 // blocks with at least one missing shard
+	// LostBlocks are blocks too few of whose shards are left to rebuild
+	// them (ADR-0040): their files cannot be read.
+	LostBlocks int64
 
 	Backends []BackendStatus
 	Profiles []ProfileStatus
@@ -37,8 +40,10 @@ type BackendStatus struct {
 	Name, Domain string
 
 	// Healthy is false for a backend that failed with a transient error
-	// within the health cool-down.
+	// within the health cool-down, or whose credentials were refused;
+	// Problem then says which, since when and why (ADR-0041).
 	Healthy  bool
+	Problem  *Problem
 	Draining bool
 	// Full means the provider refused a write for lack of space since the
 	// last usage refresh.
@@ -87,7 +92,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 	}
 	st := Status{
 		PoolID: s.poolID, Blocks: sum.Blocks, LogicalBytes: sum.LogicalBytes,
-		DegradedBlocks: sum.DegradedBlocks, Counters: s.Stats(),
+		DegradedBlocks: sum.DegradedBlocks, LostBlocks: sum.LostBlocks, Counters: s.Stats(),
 		Packs: sum.Packs, PackBytes: sum.PackBytes, RetiredPacks: sum.RetiredPacks,
 		Pieces: sum.Pieces, PieceBytes: sum.PieceBytes,
 	}
@@ -122,7 +127,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		if bs.Available == unlimited {
 			bs.Available = -1
 		}
-		bs.Healthy = s.health.healthy(name)
+		bs.Healthy, bs.Problem = s.health.healthy(name), s.health.problem(name)
 		bs.Shards, bs.Bytes = sum.Backends[name].Shards, sum.Backends[name].Bytes
 		st.Backends = append(st.Backends, bs)
 	}

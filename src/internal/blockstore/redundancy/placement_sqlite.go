@@ -57,6 +57,13 @@ var placementMigrations = []string{
 	) WITHOUT ROWID;
 	CREATE INDEX pieces_by_pack ON pieces (pack, off);
 	CREATE INDEX packs_by_age   ON placements (retired, created_at) WHERE pack = 1;`,
+
+	// 3: lost blocks (ADR-0040): too few shards left to rebuild, since when.
+	// They go with their placement.
+	`CREATE TABLE lost (
+		block_id BLOB    PRIMARY KEY REFERENCES placements(id) ON DELETE CASCADE,
+		since    INTEGER NOT NULL
+	) WITHOUT ROWID;`,
 }
 
 // The lookups every block read makes, prepared once (ADR-0016).
@@ -235,6 +242,28 @@ func (s *SQLitePlacements) Delete(ctx context.Context, id blockstore.BlockID) er
 		return fmt.Errorf("placement %s: %w", id, err)
 	}
 	return nil
+}
+
+// MarkLost implements PlacementStore.
+func (s *SQLitePlacements) MarkLost(ctx context.Context, id blockstore.BlockID, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO lost (block_id, since) SELECT id, ? FROM placements WHERE id = ?
+		ON CONFLICT (block_id) DO NOTHING`, at.UnixNano(), id[:]); err != nil {
+		return fmt.Errorf("lost %s: %w", id, err)
+	}
+	return nil
+}
+
+// MarkFound implements PlacementStore.
+func (s *SQLitePlacements) MarkFound(ctx context.Context, id blockstore.BlockID) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM lost WHERE block_id = ?`, id[:]); err != nil {
+		return fmt.Errorf("found %s: %w", id, err)
+	}
+	return nil
+}
+
+// ListLost implements PlacementStore.
+func (s *SQLitePlacements) ListLost(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
+	return s.ids(ctx, `SELECT block_id FROM lost WHERE block_id > ? ORDER BY block_id LIMIT ?`, after[:], sqlLimit(limit))
 }
 
 // ---- Packs ---------------------------------------------------------------------
@@ -470,6 +499,9 @@ func (s *SQLitePlacements) Summary(ctx context.Context) (Summary, error) {
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT block_id) FROM shards WHERE missing = 1`).
 		Scan(&sum.DegradedBlocks); err != nil {
+		return Summary{}, err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM lost`).Scan(&sum.LostBlocks); err != nil {
 		return Summary{}, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT s.backend, COUNT(*), SUM(p.shard_size)

@@ -93,8 +93,8 @@ func TestCloudsim(t *testing.T) {
 		t.Run("revoked", func(t *testing.T) {
 			sim.Revoke(t, a.Name)
 			err := get(ctx)
-			if err == nil || errors.Is(err, backend.ErrNotFound) || errors.Is(err, backend.ErrUnavailable) {
-				t.Errorf("Get with revoked credentials = %v", err)
+			if !errors.Is(err, backend.ErrCredentials) {
+				t.Errorf("Get with revoked credentials = %v; want credentials refused", err)
 			}
 		})
 		t.Run("deleted", func(t *testing.T) {

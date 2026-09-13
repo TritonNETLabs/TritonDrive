@@ -199,6 +199,21 @@ type PlacementStore interface {
 	// packs, and pieces, in ascending order.
 	ListVisible(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error)
 
+	// Lost blocks (ADR-0040): too few of their shards are left anywhere to
+	// rebuild them. A block stays lost until it is marked found again or
+	// deleted.
+
+	// MarkLost records the placement id as lost since at. Marking a lost
+	// block again keeps its time; marking one with no placement does
+	// nothing.
+	MarkLost(ctx context.Context, id blockstore.BlockID, at time.Time) error
+
+	// MarkFound records id as not lost.
+	MarkFound(ctx context.Context, id blockstore.BlockID) error
+
+	// ListLost is List restricted to lost blocks.
+	ListLost(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error)
+
 	// Close releases the store.
 	Close() error
 }
@@ -208,6 +223,7 @@ type Summary struct {
 	Blocks         int64 // placements, packs included
 	LogicalBytes   int64 // sum of their sizes
 	DegradedBlocks int64 // blocks with at least one missing shard
+	LostBlocks     int64 // blocks marked lost: too few shards left to rebuild
 
 	// Packs and the pieces in them (ADR-0022). PackBytes includes the space
 	// of deleted pieces not yet compacted away.

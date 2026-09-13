@@ -157,10 +157,15 @@ type Account struct {
 	// Details are its non-secret settings, for display.
 	Details map[string]string `json:"details,omitempty"`
 	// For pool members: what the pool stores there, and whether it is
-	// currently reachable.
-	Stored  int64 `json:"stored"`
-	Shards  int64 `json:"shards"`
-	Healthy bool  `json:"healthy"`
+	// currently reachable. Full is set while the provider refuses writes for
+	// lack of space, until its next usage refresh; Problem says what else is
+	// wrong -- its credentials refused, or it not answering -- since when,
+	// and why (ADR-0041).
+	Stored  int64           `json:"stored"`
+	Shards  int64           `json:"shards"`
+	Healthy bool            `json:"healthy"`
+	Full    bool            `json:"full"`
+	Problem *AccountProblem `json:"problem,omitempty"`
 
 	// DailyUpload and DailyDownload are the provider's daily transfer
 	// limits (0 = none), and AutoRebalance lets automatic rebalancing move
@@ -180,6 +185,16 @@ type Account struct {
 	AutoTarget   int64        `json:"auto_target"`
 	Rest         *AccountRest `json:"rest,omitempty"`
 	DownloadRest bool         `json:"download_rest,omitempty"`
+}
+
+// AccountProblem is what is wrong with a pool member (ADR-0041): Kind
+// "refused" -- the provider refuses its credentials: sign in again, or fix
+// its key -- or "unreachable" -- it fails or does not answer; since when,
+// and what its latest failure said.
+type AccountProblem struct {
+	Kind    string    `json:"kind"`
+	Since   time.Time `json:"since"`
+	Message string    `json:"message"`
 }
 
 // AccountRest says why an account takes no new data for now, and until
@@ -447,7 +462,10 @@ func (s *Server) Accounts(ctx context.Context) ([]Account, error) {
 		a.Details = s.details(ctx, r)
 		a.Today = s.metrics.Daily.Today(a.Name).Day(today)
 		if b, ok := live[a.Name]; ok {
-			a.Stored, a.Shards, a.Healthy = b.Bytes, b.Shards, b.Healthy
+			a.Stored, a.Shards, a.Healthy, a.Full = b.Bytes, b.Shards, b.Healthy, b.Full
+			if p := b.Problem; p != nil {
+				a.Problem = &AccountProblem{Kind: p.Kind, Since: p.Since, Message: p.Message}
+			}
 			if b.ProviderTotal > 0 || b.ProviderUsed > 0 {
 				a.Total, a.Used, a.Free = b.ProviderTotal, b.ProviderUsed, free(b.ProviderTotal, b.ProviderUsed)
 				a.NeedsSize = needsSize(a.Quota, a.Total)

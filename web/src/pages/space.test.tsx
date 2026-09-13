@@ -19,7 +19,7 @@ function day(d: string, extra: Partial<Day> = {}): Day {
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "gdrive", domain: `g/${name}`, quota: 0, in_pool: true, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 30 * GB, shards: 3, healthy: true,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 30 * GB, shards: 3, healthy: true, full: false,
     daily_upload: 750 * GB, daily_download: 10 * 1024 * GB, auto_rebalance: false, reserve: 2 * GB, target: 30 * GB, auto_target: 30 * GB,
     today: day("2026-11-30"),
     ...extra,

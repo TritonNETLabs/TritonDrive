@@ -59,11 +59,18 @@ func New(name, domain string, s map[string]string) (*Backend, error) {
 	if s["path_style"] == "true" {
 		lookup = minio.BucketLookupPath
 	}
+	tr, err := minio.DefaultTransport(secure)
+	if err != nil {
+		return nil, err
+	}
 	client, err := minio.New(host, &minio.Options{
 		Creds:        credentials.NewStaticV4(s["access_key"], s["secret_key"], ""),
 		Secure:       secure,
 		Region:       s["region"],
 		BucketLookup: lookup,
+		// A request that moves nothing for a while fails as no answer, at
+		// once instead of after minio's minute for each try (ADR-0041).
+		Transport: backend.Watch(tr, backend.NoAnswerAfter),
 		// Layer 1 retries transient errors itself (backend.WithRetry), and
 		// fails over to other shards; retrying here as well only delays that.
 		MaxRetries: 1,
@@ -103,6 +110,9 @@ func (b *Backend) mapErr(op string, id backend.ObjectID, err error) error {
 	if err == nil {
 		return nil
 	}
+	if errors.Is(err, backend.ErrNoAnswer) {
+		return fmt.Errorf("%s %s %s: %w", b.name, op, id, err)
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
@@ -117,6 +127,9 @@ func (b *Backend) mapErr(op string, id backend.ObjectID, err error) error {
 		kind = backend.ErrThrottled
 	case resp.Code == "QuotaExceeded" || resp.Code == "XMinioStorageFull" || resp.Code == "EntityTooLarge":
 		kind = backend.ErrCapacity
+	case resp.Code == "InvalidAccessKeyId" || resp.Code == "SignatureDoesNotMatch" || resp.Code == "AccessDenied" ||
+		resp.Code == "ExpiredToken" || resp.Code == "InvalidToken":
+		kind = backend.ErrCredentials
 	case resp.StatusCode >= 500:
 		kind = backend.ErrUnavailable
 	default:

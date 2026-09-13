@@ -41,7 +41,7 @@ const google: Provider = { id: "gdrive", label: "Google Drive", description: "Si
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
     name, provider: "folder", domain: `folder/${name}`, quota: 0, in_pool: false, draining: false,
-    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 0, shards: 0, healthy: true,
+    total: 100 * GB, used: 40 * GB, free: 60 * GB, needs_size: false, created: "", stored: 0, shards: 0, healthy: true, full: false,
     daily_upload: 0, daily_download: 0, auto_rebalance: false, reserve: 0, target: 0, auto_target: 0,
     today: { day: "2026-11-30", bytes_up: 0, bytes_down: 0, upkeep_up: 0, upkeep_down: 0, upload_bps: 0, download_bps: 0, requests: 0, errors: 0, throttled: 0 },
     ...extra,
@@ -269,6 +269,36 @@ describe("Accounts", () => {
     await user.click(screen.getByRole("button", { name: "Actions for disk1" }));
     expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Remove account" })).not.toBeInTheDocument();
   });
+
+  it("says what is wrong with a pool member: credentials refused, not answering, full (ADR-0041)", async () => {
+    const since = new Date(Date.now() - 5 * 60_000).toISOString();
+    fakeServer({
+      "GET /api/accounts": [
+        account("drive-1", { provider: "gdrive", in_pool: true, healthy: false, problem: { kind: "refused", since, message: "Google refused the account's credentials" } }),
+        account("s3-1", { provider: "s3", in_pool: true, healthy: false, problem: { kind: "refused", since, message: "InvalidAccessKeyId" } }),
+        account("s3-2", { provider: "s3", in_pool: true, healthy: false, problem: { kind: "unreachable", since, message: "no answer within 20s" } }),
+        account("disk1", { in_pool: true, full: true }),
+        account("disk2", { full: true }), // not in the pool: nothing to say
+      ],
+      "GET /api/providers": [google, folder, s3],
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const drive = await screen.findByRole("article", { name: "drive-1" });
+    expect(within(drive).getByText("Sign-in refused")).toBeInTheDocument();
+    expect(within(drive).getByText(/Google refuses this account's sign-in \(first refused 5 min ago\): Google refused the account's credentials\. New data goes to the other accounts/)).toBeInTheDocument();
+    const key = screen.getByRole("article", { name: "s3-1" });
+    expect(within(key).getByText("Key refused")).toBeInTheDocument();
+    expect(within(key).getByText(/refuses this account's key .*InvalidAccessKeyId.*Check that the access key is still active/)).toBeInTheDocument();
+    const hung = screen.getByRole("article", { name: "s3-2" });
+    expect(within(hung).getByText("Unreachable")).toBeInTheDocument();
+    expect(within(hung).getByText(/Not answering \(first failed 5 min ago\): no answer within 20s\. New data goes to the other accounts, and reads use the other copies/)).toBeInTheDocument();
+    const full = screen.getByRole("article", { name: "disk1" });
+    expect(within(full).getByText("Full")).toBeInTheDocument();
+    expect(within(full).getByText(/the provider refused a write for lack of space/)).toBeInTheDocument();
+    const outside = screen.getByRole("article", { name: "disk2" });
+    expect(within(outside).getByText("Not in pool")).toBeInTheDocument();
+    expect(within(outside).queryByText(/lack of space/)).not.toBeInTheDocument();
+  });
 });
 
 describe("Pool", () => {
@@ -372,6 +402,48 @@ describe("Pool", () => {
     expect(calls.find((c) => c.path === "/api/pool/accounts" && c.method === "POST")?.body).toEqual({ account: "c" });
     expect(calls.find((c) => c.path === "/api/pool/accounts/a/drain")?.body).toEqual({ draining: true });
     expect(calls.filter((c) => c.path === "/api/pool/scrub").map((c) => c.body)).toEqual([{ deep: false }, { deep: true }]);
+  });
+
+  it("lists the files lost blocks leave unreadable (ADR-0040)", async () => {
+    const calls = fakeServer({
+      "GET /api/pool": {
+        exists: true, name: "home", id: "p1", health: "lost", accounts: [account("a", { in_pool: true })],
+        blocks: 9, logical_bytes: GB, stored_bytes: 2 * GB, degraded_blocks: 3, lost_blocks: 2, repair_queue: 0,
+      },
+      "GET /api/pool/lost": [
+        { volume: "media", path: "/films/a.mkv" },
+        { volume: "media", path: "/b.bin" },
+      ],
+      "GET /api/accounts": [account("a", { in_pool: true })],
+      "GET /api/profiles": [],
+    });
+    render(<Pool onChange={() => {}} />);
+    expect(await screen.findByText("2 blocks lost: the files using them can't be read")).toBeInTheDocument();
+    expect(screen.getByText("Files lost")).toBeInTheDocument();
+    const table = await screen.findByRole("table", { name: "Files that can't be read" });
+    expect(within(table).getByRole("link", { name: "/films/a.mkv" })).toHaveAttribute("href", "#/files/media?path=%2Ffilms");
+    expect(within(table).getByRole("link", { name: "/b.bin" })).toHaveAttribute("href", "#/files/media?path=%2F");
+    expect(screen.getByText("2 files use the 2 lost blocks, as the volumes are now.")).toBeInTheDocument();
+    expect(calls.filter((c) => c.path === "/api/pool/lost")).toHaveLength(1);
+  });
+
+  it("asks for no file list while nothing is lost, and names the accounts needing attention", async () => {
+    const calls = fakeServer({
+      "GET /api/pool": {
+        exists: true, name: "home", id: "p1", health: "attention",
+        accounts: [account("a", { in_pool: true }), account("s3-1", { provider: "s3", in_pool: true, full: true })],
+        blocks: 1, logical_bytes: GB, stored_bytes: 2 * GB, degraded_blocks: 0, lost_blocks: 0, repair_queue: 0,
+      },
+      "GET /api/accounts": [account("a", { in_pool: true }), account("s3-1", { provider: "s3", in_pool: true, full: true })],
+      "GET /api/profiles": [],
+    });
+    render(<Pool onChange={() => {}} />);
+    expect(await screen.findByText("An account needs attention: s3-1 (full)")).toBeInTheDocument();
+    expect(screen.getByText("Needs attention")).toBeInTheDocument();
+    const row = screen.getByRole("row", { name: /s3-1/ });
+    expect(within(row).getByText("Full")).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: "Files that can't be read" })).not.toBeInTheDocument();
+    expect(calls.some((c) => c.path === "/api/pool/lost")).toBe(false);
   });
 
   it("points to accounts when there are none", async () => {

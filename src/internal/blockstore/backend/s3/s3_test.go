@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/johannesboyne/gofakes3"
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
@@ -137,6 +139,10 @@ func TestErrorMapping(t *testing.T) {
 		{500, "InternalError", backend.ErrUnavailable},
 		{507, "XMinioStorageFull", backend.ErrCapacity},
 		{416, "InvalidRange", backend.ErrInvalidRange},
+		{403, "InvalidAccessKeyId", backend.ErrCredentials},
+		{403, "SignatureDoesNotMatch", backend.ErrCredentials},
+		{403, "AccessDenied", backend.ErrCredentials},
+		{400, "ExpiredToken", backend.ErrCredentials},
 	} {
 		respond(tc.status, tc.code)
 		err := b.Put(ctx, "obj2", []byte("x"))
@@ -149,7 +155,7 @@ func TestErrorMapping(t *testing.T) {
 	}
 	respond(403, "AccessDenied")
 	if err := b.Put(ctx, "obj2", []byte("x")); err == nil || backend.IsTransient(err) {
-		t.Fatalf("access denied: %v", err)
+		t.Fatalf("access denied is not worth retrying: %v", err)
 	}
 	fail.Store(func(w http.ResponseWriter, r *http.Request) bool {
 		hj, _ := w.(http.Hijacker)
@@ -163,6 +169,60 @@ func TestErrorMapping(t *testing.T) {
 	fail.Store(func(http.ResponseWriter, *http.Request) bool { return false })
 	if _, ok, err := backend.UsageOf(ctx, b); ok || err != nil {
 		t.Fatalf("S3 reports usage: %v %v", ok, err)
+	}
+}
+
+// TestNoAnswer (ADR-0041): a provider that takes a write and does not
+// answer, or stops sending a read halfway, fails the request as no answer
+// once nothing has moved for backend.NoAnswerAfter -- not after minio's
+// minute -- and it is not tried again.
+func TestNoAnswer(t *testing.T) {
+	was := backend.NoAnswerAfter
+	backend.NoAnswerAfter = 300 * time.Millisecond
+	t.Cleanup(func() { backend.NoAnswerAfter = was })
+	srv, fail := fakeS3(t)
+	gone := make(chan struct{})
+	t.Cleanup(func() { close(gone) })
+	b, _ := New("s3", "aws", settings(srv))
+	if err := b.Put(ctx, "obj", make([]byte, 1000)); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	hang := func(w http.ResponseWriter, r *http.Request) bool {
+		calls.Add(1)
+		if r.Method == http.MethodGet {
+			w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+			w.Header().Set("ETag", `"0"`)
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			w.Write(make([]byte, 100))
+			w.(http.Flusher).Flush()
+		} else {
+			io.Copy(io.Discard, r.Body)
+		}
+		select {
+		case <-r.Context().Done():
+		case <-gone:
+		}
+		return true
+	}
+	fail.Store(hang)
+	for _, op := range []string{"put", "get"} {
+		calls.Store(0)
+		start := time.Now()
+		var err error
+		if op == "put" {
+			err = b.Put(ctx, "obj2", make([]byte, 1000))
+		} else {
+			_, err = b.Get(ctx, "obj", 0, -1)
+		}
+		took := time.Since(start)
+		if !errors.Is(err, backend.ErrNoAnswer) || !errors.Is(err, backend.ErrUnavailable) {
+			t.Fatalf("%s with no answer: %v; want no answer", op, err)
+		}
+		if took > 3*time.Second || calls.Load() != 1 {
+			t.Fatalf("%s with no answer: failed after %s, %d requests; want about 300 ms, one", op, took, calls.Load())
+		}
 	}
 }
 
