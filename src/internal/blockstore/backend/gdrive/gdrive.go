@@ -63,9 +63,15 @@ func OAuthConfig(clientID, clientSecret, redirectURL, tokenURL string) *oauth2.C
 }
 
 // AuthCodeURL is where to send the person to sign in. Offline access and a
-// forced consent screen make Google return a refresh token every time.
-func AuthCodeURL(cfg *oauth2.Config, state string) string {
-	return cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent"))
+// forced consent screen make Google return a refresh token every time. A
+// Google address in hint, when not empty, is suggested for the sign-in:
+// signing an account in again names it (ADR-0042).
+func AuthCodeURL(cfg *oauth2.Config, state, hint string) string {
+	opts := []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent")}
+	if hint != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("login_hint", hint))
+	}
+	return cfg.AuthCodeURL(state, opts...)
 }
 
 // Exchange completes sign-in: it trades the authorization code for tokens and

@@ -354,6 +354,9 @@ func accounts(t *testing.T, s systemstore.Store) {
 		if err := tx.SetAccountQuota("c", 77); err != nil {
 			return err
 		}
+		if err := tx.SetAccountSettings("c", []byte("new key")); err != nil {
+			return err
+		}
 		if err := tx.SetAccountDailyLimits("c", 750, 10_000); err != nil {
 			return err
 		}
@@ -369,8 +372,9 @@ func accounts(t *testing.T, s systemstore.Store) {
 		if b, _ := tx.Account("b"); b.Error != "" || b.Total != 500 || b.Used != 50 || b.DailyUpload != 0 || b.AutoRebalance {
 			t.Errorf("after usage: %+v", b)
 		}
-		if c, _ := tx.Account("c"); c.Quota != 77 || !c.InPool || !c.Draining || c.DailyUpload != 750 || c.DailyDownload != 10_000 || !c.AutoRebalance {
-			t.Errorf("after quota, limits and membership: %+v", c)
+		if c, _ := tx.Account("c"); c.Quota != 77 || !c.InPool || !c.Draining || c.DailyUpload != 750 || c.DailyDownload != 10_000 || !c.AutoRebalance ||
+			string(c.Settings) != "new key" {
+			t.Errorf("after quota, settings, limits and membership: %+v", c)
 		}
 		return nil
 	})
@@ -402,6 +406,7 @@ func accounts(t *testing.T, s systemstore.Store) {
 	for name, fn := range map[string]func(systemstore.Tx) error{
 		"DeleteAccount":           func(tx systemstore.Tx) error { return tx.DeleteAccount("c") },
 		"SetAccountQuota":         func(tx systemstore.Tx) error { return tx.SetAccountQuota("c", 1) },
+		"SetAccountSettings":      func(tx systemstore.Tx) error { return tx.SetAccountSettings("c", []byte("x")) },
 		"SetAccountPool":          func(tx systemstore.Tx) error { return tx.SetAccountPool("c", true, false) },
 		"SetAccountDailyLimits":   func(tx systemstore.Tx) error { return tx.SetAccountDailyLimits("c", 1, 1) },
 		"SetAccountAutoRebalance": func(tx systemstore.Tx) error { return tx.SetAccountAutoRebalance("c", true) },
@@ -840,16 +845,22 @@ func states(t *testing.T, s systemstore.Store) {
 		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o1", UserID: uid, Name: "drive", Quota: 5, Expires: t0.Add(time.Minute)}, t0); err != nil {
 			return err
 		}
+		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o2", UserID: uid, Name: "drive", Again: true, Expires: t0.Add(time.Minute)}, t0); err != nil {
+			return err
+		}
 		if err := tx.PutSSOState(systemstore.SSOState{State: "s1", Nonce: "n", Verifier: "v", Reauth: true, ReturnTo: "settings", Created: t0, Expires: t0.Add(time.Minute)}, t0); err != nil {
 			return err
 		}
 		return tx.PutLoginLink(systemstore.LoginLink{TokenHash: []byte("l1"), UserID: uid, Expires: t0.Add(time.Minute)}, t0)
 	})
-	var o systemstore.OAuthState
+	var o, again systemstore.OAuthState
 	var sso systemstore.SSOState
 	var l systemstore.LoginLink
 	update(t, s, func(tx systemstore.Tx) (err error) {
 		if o, err = tx.TakeOAuthState("o1"); err != nil {
+			return err
+		}
+		if again, err = tx.TakeOAuthState("o2"); err != nil {
 			return err
 		}
 		if sso, err = tx.TakeSSOState("s1"); err != nil {
@@ -858,8 +869,11 @@ func states(t *testing.T, s systemstore.Store) {
 		l, err = tx.TakeLoginLink([]byte("l1"))
 		return err
 	})
-	if o.Owner != "admin" || o.UserID != uid || o.Name != "drive" || o.Quota != 5 || !o.Expires.Equal(t0.Add(time.Minute)) {
+	if o.Owner != "admin" || o.UserID != uid || o.Name != "drive" || o.Quota != 5 || !o.Expires.Equal(t0.Add(time.Minute)) || o.Again {
 		t.Errorf("OAuth state = %+v", o)
+	}
+	if again.Name != "drive" || !again.Again {
+		t.Errorf("OAuth state signing in again = %+v", again)
 	}
 	if sso.Nonce != "n" || sso.Verifier != "v" || !sso.Reauth || sso.ReturnTo != "settings" || !sso.Created.Equal(t0) {
 		t.Errorf("SSO state = %+v", sso)

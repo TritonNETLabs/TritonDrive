@@ -140,9 +140,13 @@ Google's token endpoint takes only an account's latency and state, not the
 error and throttle rates.
 
 **State**: an *outage* (connections refused, requests hung, or answered as
-unavailable) until it ends, and *revoked* credentials (S3's
-InvalidAccessKeyId; Drive's invalid_grant on refresh and 401 on its tokens;
-a new sign-in restores it).
+unavailable) until it ends, and *revoked* credentials: S3's
+InvalidAccessKeyId, until lifted, as a key made inactive and active again;
+Drive's invalid_grant on refresh and 401 on its tokens, for good, as
+Google's are -- lifting it gives nothing back, and only a new sign-in gives
+the account a new refresh token. An S3 account's key can be replaced
+(`POST /accounts/{name}/keys`): the old one is unknown from then on, and
+the new one reaches the same bucket.
 
 **Data faults** act on the stored files, silently -- objects keep their
 times: *delete*, *corrupt* (16 bytes flipped mid-object), *truncate* (the
@@ -293,7 +297,7 @@ scenario did to the clouds without waiting; the next scenario waits.
 | `TestLossAccountDownDuringUploads` | `s3-2` takes requests and answers nothing while 40 files are written: the writes take at most a no-answer wait (20 s, ADR-0041) longer, and the pool page says within a minute that it does not answer. Back, nothing is left degraded |
 | `TestLossThrottlingStorm` | Half of every account's requests throttled, Retry-After 1 s, while files are written and the data set read: no client sees an error. Measured: how much slower |
 | `TestLossAccountFull` | `s3-3` refuses writes as full: files go to the others, and the pool page says `s3-3` is full |
-| `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant or `s3-1`'s key revoked: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials. Given back and the account refreshed, the pool is healthy |
+| `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant revoked, or `s3-1`'s key replaced: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials; refreshing it does not end that. Signed in again as another Google account, or given the new key mistyped: refused, nothing changed. Signed in again as itself, or given the new key (ADR-0042): healthy at once, the files written meanwhile read, and it takes new data |
 | `TestLossKilledMidUpload` | TritonDrive killed while WebDAV, S3 and NFS 4.2 write, with an NFS client holding a lock: every acknowledged file reads right after the restart, the SMB mount works again, and the NFS client has its lock back after the grace period |
 | `TestLossBeyondTolerance` (runs last) | `s3-1` and `drive-2` lose the shards of 90 files written in one window: every protocol fails the same files with an error and reads the rest, none wrong; the pool page says "lost" and lists exactly the files that failed (ADR-0040) |
 

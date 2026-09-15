@@ -183,6 +183,9 @@ var migrations = []string{
 		PRIMARY KEY (account, day)
 	) WITHOUT ROWID;
 	CREATE INDEX account_traffic_by_day ON account_traffic (day);`,
+
+	// 9: signing an account in again (ADR-0042).
+	`ALTER TABLE oauth_states ADD COLUMN again INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is the SQLite system store.
@@ -907,6 +910,11 @@ func (t *txn) SetAccountQuota(name string, quota int64) error {
 	return mustAffect(res, err, "account %s", name)
 }
 
+func (t *txn) SetAccountSettings(name string, settings []byte) error {
+	res, err := t.exec(`UPDATE accounts SET settings = ? WHERE name = ?`, settings, name)
+	return mustAffect(res, err, "account %s", name)
+}
+
 func (t *txn) SetAccountPool(name string, inPool, draining bool) error {
 	res, err := t.exec(`UPDATE accounts SET in_pool = ?, draining = ? WHERE name = ?`, inPool, draining, name)
 	return mustAffect(res, err, "account %s", name)
@@ -1199,16 +1207,16 @@ func (t *txn) PutOAuthState(st systemstore.OAuthState, now time.Time) error {
 	if _, err := t.exec(`DELETE FROM oauth_states WHERE expires < ?`, ns(now)); err != nil {
 		return err
 	}
-	_, err := t.exec(`INSERT INTO oauth_states (state, user_id, name, quota, expires) VALUES (?, ?, ?, ?, ?)`,
-		st.State, st.UserID, st.Name, st.Quota, ns(st.Expires))
+	_, err := t.exec(`INSERT INTO oauth_states (state, user_id, name, quota, expires, again) VALUES (?, ?, ?, ?, ?, ?)`,
+		st.State, st.UserID, st.Name, st.Quota, ns(st.Expires), st.Again)
 	return err
 }
 
 func (t *txn) TakeOAuthState(state string) (systemstore.OAuthState, error) {
 	st := systemstore.OAuthState{State: state}
 	var expires int64
-	err := t.row(`SELECT o.user_id, COALESCE(u.name, ''), o.name, o.quota, o.expires FROM oauth_states o LEFT JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
-		state).Scan(&st.UserID, &st.Owner, &st.Name, &st.Quota, &expires)
+	err := t.row(`SELECT o.user_id, COALESCE(u.name, ''), o.name, o.quota, o.expires, o.again FROM oauth_states o LEFT JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
+		state).Scan(&st.UserID, &st.Owner, &st.Name, &st.Quota, &expires, &st.Again)
 	if err != nil {
 		return systemstore.OAuthState{}, notFound(err, "sign-in state")
 	}

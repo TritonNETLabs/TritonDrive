@@ -140,11 +140,13 @@ func (x *fixture) waitJobs() {
 }
 
 // fakeGoogle serves Google's token endpoint and the few Drive calls an
-// account registration makes.
+// account registration makes. The code "good-code" gives the refresh token
+// "rt", "again-code" "rt2"; a refresh token named in revoked is refused.
 type fakeGoogle struct {
-	srv   *httptest.Server
-	email string
-	limit int64
+	srv     *httptest.Server
+	email   string
+	limit   int64
+	revoked string
 }
 
 func newFakeGoogle(t *testing.T) *fakeGoogle {
@@ -154,10 +156,13 @@ func newFakeGoogle(t *testing.T) *fakeGoogle {
 		switch {
 		case r.URL.Path == "/token":
 			r.ParseForm()
+			rt := r.Form.Get("refresh_token")
 			switch {
 			case r.Form.Get("grant_type") == "authorization_code" && r.Form.Get("code") == "good-code":
 				fmt.Fprint(w, `{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt"}`)
-			case r.Form.Get("grant_type") == "refresh_token" && r.Form.Get("refresh_token") == "rt":
+			case r.Form.Get("grant_type") == "authorization_code" && r.Form.Get("code") == "again-code":
+				fmt.Fprint(w, `{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt2"}`)
+			case r.Form.Get("grant_type") == "refresh_token" && (rt == "rt" || rt == "rt2") && rt != g.revoked:
 				fmt.Fprint(w, `{"access_token":"at","token_type":"Bearer","expires_in":3600}`)
 			default:
 				w.WriteHeader(400)

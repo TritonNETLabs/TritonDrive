@@ -81,7 +81,7 @@ func TestGoogleAccountWithNoLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed, _ := url.Parse(u)
-	a, err := s.FinishGoogle(ctx, "admin", parsed.Query().Get("state"), "good-code")
+	a, _, err := s.FinishGoogle(ctx, "admin", parsed.Query().Get("state"), "good-code")
 	if err != nil || !a.NeedsSize || a.Total != 0 || a.Quota != 0 {
 		t.Fatalf("signed in = %+v, %v", a, err)
 	}

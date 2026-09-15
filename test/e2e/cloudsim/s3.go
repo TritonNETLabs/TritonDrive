@@ -50,7 +50,7 @@ func (s *Sim) ServeS3(ctx context.Context, listen, dir string, listening func(ne
 		if a.Kind != KindS3 {
 			continue
 		}
-		acl, _ := json.Marshal(auth.ACL{Owner: a.AccessKey})
+		acl, _ := json.Marshal(auth.ACL{Owner: a.owner})
 		err := be.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &a.Bucket, CreateBucketConfiguration: &types.CreateBucketConfiguration{}}, acl)
 		if err != nil && !errors.Is(err, s3err.GetAPIError(s3err.ErrBucketAlreadyOwnedByYou)) && !errors.Is(err, s3err.GetAPIError(s3err.ErrBucketAlreadyExists)) {
 			return fmt.Errorf("cloudsim: bucket %s: %w", a.Bucket, err)
@@ -96,7 +96,8 @@ func (s *Sim) ServeS3(ctx context.Context, listen, dir string, listening func(ne
 		},
 	}
 	who := func(r *http.Request) *account {
-		return s.byKey[accessKeyOf(r.Header.Get("Authorization"), r.URL.RawQuery)]
+		a, _ := s.keyed(accessKeyOf(r.Header.Get("Authorization"), r.URL.RawQuery))
+		return a
 	}
 	forward := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		a := who(r)
@@ -203,18 +204,20 @@ func random(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// keys is the gateway's account lookup: the S3 accounts' keys. A revoked
-// account is refused at the proxy, before the gateway.
+// keys is the gateway's account lookup: the S3 accounts' active keys. A
+// key replaced by a new one is unknown to it; a revoked account is refused
+// at the proxy, before the gateway. Whatever its key, an account acts as
+// its first key's identity, which owns its bucket.
 type keys struct{ s *Sim }
 
 var errFixed = errors.New("cloudsim: accounts come from the topology")
 
 func (k keys) GetUserAccount(access string) (auth.Account, error) {
-	a := k.s.byKey[access]
+	a, secret := k.s.keyed(access)
 	if a == nil {
 		return auth.Account{}, auth.ErrNoSuchUser
 	}
-	return auth.Account{Access: a.AccessKey, Secret: a.SecretKey, Role: auth.RoleUser}, nil
+	return auth.Account{Access: a.owner, Secret: secret, Role: auth.RoleUser}, nil
 }
 func (keys) ResolveAccounts(ids []string) ([]string, error)    { return ids, nil }
 func (keys) CreateAccount(auth.Account) error                  { return errFixed }

@@ -79,13 +79,30 @@ func (b *Bench) EndOutage(ctx context.Context, target string) error {
 }
 
 // Revoke revokes a target's credentials, or gives them back: Drive answers
-// invalid_grant, S3 InvalidAccessKeyId. Disks have none.
+// invalid_grant, S3 InvalidAccessKeyId. Disks have none. A Drive account's
+// grant is revoked for good, as Google's are: giving it back does nothing,
+// and the account signs in again instead (SignInDriveAgain).
 func (b *Bench) Revoke(ctx context.Context, target string, revoked bool) error {
 	method := "PUT"
 	if !revoked {
 		method = "DELETE"
 	}
 	return call(ctx, http.DefaultClient, b.Cloudsim, method, "/accounts/"+target+"/revoked", nil, nil, false)
+}
+
+// NewS3Key replaces an S3 account's access key at the provider, as its
+// administrator does, and returns the account with the new key. The old
+// key no longer exists: S3 answers InvalidAccessKeyId to it.
+func (b *Bench) NewS3Key(ctx context.Context, name string) (CloudAccount, error) {
+	var a CloudAccount
+	err := call(ctx, http.DefaultClient, b.Cloudsim, "POST", "/accounts/"+name+"/keys", nil, &a, false)
+	return a, err
+}
+
+// ChangeCredentials gives a TritonDrive account new credentials for the
+// same storage, such as an S3 account's new key (ADR-0042).
+func (b *Bench) ChangeCredentials(ctx context.Context, name string, settings map[string]string) error {
+	return b.API(ctx, "PUT", "/api/accounts/"+name+"/credentials", map[string]any{"settings": settings}, nil)
 }
 
 // CloudAccount is one of cloudsim's accounts, by name.

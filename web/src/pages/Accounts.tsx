@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { ChartColumn, ChevronRight, Cloud, Gauge, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ChartColumn, ChevronRight, Cloud, Gauge, KeyRound, LogIn, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { api, type Account, type Probe, type Provider } from "../api";
 import {
   Alert,
@@ -45,11 +45,30 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const [editing, setEditing] = useState<Account | null>(null);
   const [viewing, setViewing] = useState<Account | null>(null);
   const [refreshing, setRefreshing] = useState<string | null>(null);
+  const [rekeying, setRekeying] = useState<Account | null>(null);
   const [error, setError] = useState<string | null>(null);
   const toast = useToast();
   const added = query.get("added");
+  const signedIn = query.get("signed_in");
   const failed = query.get("error");
   const label = (id: string) => providers.data?.find((p) => p.id === id)?.label ?? id;
+  const providerOf = (a: Account) => providers.data?.find((p) => p.id === a.provider);
+  /** renew is how an account gets new credentials, if it can (ADR-0042). */
+  const renew = (a: Account) => {
+    if (a.provider === "gdrive") return { label: "Sign in again", icon: LogIn, onSelect: () => signInAgain(a) };
+    if (providerOf(a)?.fields?.some((f) => f.credential)) return { label: a.provider === "s3" ? "Change key" : "Change credentials", icon: KeyRound, onSelect: () => setRekeying(a) };
+    return null;
+  };
+
+  const signInAgain = async (a: Account) => {
+    setError(null);
+    try {
+      const { url } = await api.startGoogleAgain(a.name);
+      window.location.assign(url);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   // A Google account that reports no limit is added after the sign-in;
   // its size is asked for at once (ADR-0014).
@@ -88,6 +107,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
         }
       />
       {added && <Alert tone="ok">Account “{added}” was added.</Alert>}
+      {signedIn && <Alert tone="ok">“{signedIn}” is signed in again: TritonDrive uses its new access from now on.</Alert>}
       <ErrorBanner error={failed ?? accounts.error ?? error} />
       {!accounts.data && !accounts.error && <Loading rows={2} />}
       {accounts.data && accounts.data.length === 0 && (
@@ -122,6 +142,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   label={`Actions for ${a.name}`}
                   items={[
                     { label: "Refresh", icon: RefreshCw, onSelect: () => refresh(a) },
+                    renew(a),
                     { label: "Limits", icon: Gauge, onSelect: () => setEditing(a) },
                     { label: "Traffic history", icon: ChartColumn, onSelect: () => setViewing(a) },
                     !a.in_pool && { label: "Remove account", icon: Trash2, danger: true, onSelect: () => setDeleting(a) },
@@ -168,7 +189,21 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   {noSize(a.provider)}. Set the most the pool may store here{a.in_pool ? ", so the pool can count its room" : " before adding it to the pool"}.
                 </Alert>
               )}
-              {a.in_pool && troubleOf(a) && <Alert tone={troubleOf(a)!.tone === "bad" ? "bad" : "warn"}>{troubleText(a)}</Alert>}
+              {a.in_pool && troubleOf(a) && (
+                <Alert
+                  tone={troubleOf(a)!.tone === "bad" ? "bad" : "warn"}
+                  action={
+                    a.problem?.kind === "refused" &&
+                    renew(a) && (
+                      <Button size="sm" icon={renew(a)!.icon} onClick={renew(a)!.onSelect}>
+                        {renew(a)!.label}
+                      </Button>
+                    )
+                  }
+                >
+                  {troubleText(a)}
+                </Alert>
+              )}
               {a.rest && <Alert tone="warn">{restText(a.rest)}.</Alert>}
               {a.error && (
                 <Alert tone="bad">
@@ -195,6 +230,17 @@ export function Accounts({ query }: { query: URLSearchParams }) {
         <LimitsDialog account={editing} provider={providers.data?.find((p) => p.id === editing.provider)} onClose={() => setEditing(null)} onSaved={accounts.reload} />
       )}
       {viewing && <TrafficDialog account={viewing} onClose={() => setViewing(null)} />}
+      {rekeying && providerOf(rekeying) && (
+        <CredentialsDialog
+          account={rekeying}
+          provider={providerOf(rekeying)!}
+          onClose={() => setRekeying(null)}
+          onSaved={(fresh) => {
+            accounts.setData((list) => (list ?? []).map((x) => (x.name === fresh.name ? fresh : x)));
+            accounts.reload();
+          }}
+        />
+      )}
       {deleting && (
         <Confirm
           title={`Remove ${deleting.name}?`}
@@ -343,6 +389,67 @@ function LimitsDialog({ account, provider, onClose, onSaved }: { account: Accoun
             Days run midnight to midnight UTC. When the account reaches its upload limit, new data goes to the other accounts until the next day. Rebalancing
             stops at 90% of a limit, keeping the rest for your files; automatic rebalancing at 25%.
           </p>
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/**
+ * CredentialsDialog gives an account new credentials for the same storage:
+ * an S3 account's new key (ADR-0042). TritonDrive checks them against the
+ * account before saving, and the pool uses them at once.
+ */
+function CredentialsDialog({ account, provider, onClose, onSaved }: { account: Account; provider: Provider; onClose: () => void; onSaved: (a: Account) => void }) {
+  const fields = (provider.fields ?? []).filter((f) => f.credential);
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const v: Record<string, string> = {};
+    for (const f of fields) v[f.key] = f.kind === "secret" ? "" : (account.details?.[f.key] ?? "");
+    return v;
+  });
+  const act = useAction();
+  const toast = useToast();
+  const what = account.provider === "s3" ? "key" : "credentials";
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const out: { account?: Account } = {};
+    if (await act.run(async () => (out.account = await api.changeCredentials(account.name, values))) && out.account) {
+      toast("ok", `New ${what} for ${account.name} saved`);
+      onSaved(out.account);
+      onClose();
+    }
+  };
+  return (
+    <Modal
+      title={account.provider === "s3" ? `New key for ${account.name}` : `New credentials for ${account.name}`}
+      description={`For the same storage, ${account.domain}. TritonDrive checks them before saving${account.in_pool ? ", and the pool uses them at once" : ""}.`}
+      icon={KeyRound}
+      onClose={onClose}
+    >
+      <form onSubmit={save}>
+        <div className="modal-body">
+          {fields.map((f, i) => (
+            <TextField
+              key={f.key}
+              label={f.label}
+              type={f.kind === "secret" ? "password" : "text"}
+              value={values[f.key] ?? ""}
+              onChange={(v) => setValues((s) => ({ ...s, [f.key]: v }))}
+              help={f.help}
+              required
+              autoComplete="off"
+              autoFocus={i === 0}
+            />
+          ))}
           <ErrorBanner error={act.error} />
         </div>
         <div className="modal-foot">

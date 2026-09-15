@@ -23,8 +23,10 @@ import (
 //	DELETE /accounts/{target}/conditions     back to the topology's
 //	PUT    /accounts/{target}/outage         {"for": "30s", "mode": "refuse|hang|error"} or {"until": ...}
 //	DELETE /accounts/{target}/outage
-//	PUT    /accounts/{target}/revoked        refuse the credentials
-//	DELETE /accounts/{target}/revoked
+//	PUT    /accounts/{target}/revoked        refuse the credentials: an S3 key made inactive,
+//	                                         a Drive account's grant revoked for good
+//	DELETE /accounts/{target}/revoked        an S3 key active again; a Drive account signs in again instead
+//	POST   /accounts/{name}/keys             a new S3 access key, the old one deleted
 //	POST   /accounts/{target}/damage/{fault} delete|corrupt|truncate|stale|wipe, a Selection as the body
 //	DELETE /counters                         zero every account's counters
 //	GET    /google                           the OAuth client and Google's URLs
@@ -87,18 +89,38 @@ func (s *Sim) Handler() http.Handler {
 	revoke := func(v bool) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			s.each(w, r, func(a *account) error {
-				if a.Kind == KindDisk {
-					return nil // TritonDrive reaches disks directly
+				switch {
+				case a.Kind == KindDisk:
+					// TritonDrive reaches disks directly.
+				case a.Kind == KindDrive && v:
+					s.google.revoke(a)
+				case a.Kind == KindDrive:
+					// A revoked grant stays revoked, as Google's do: the
+					// account's user signs in again for a new one.
+				default:
+					a.mu.Lock()
+					a.revoked = v
+					a.mu.Unlock()
 				}
-				a.mu.Lock()
-				a.revoked = v
-				a.mu.Unlock()
 				return nil
 			})
 		}
 	}
 	mux.HandleFunc("PUT /accounts/{target}/revoked", revoke(true))
 	mux.HandleFunc("DELETE /accounts/{target}/revoked", revoke(false))
+	mux.HandleFunc("POST /accounts/{name}/keys", func(w http.ResponseWriter, r *http.Request) {
+		a, ok := s.account(r.PathValue("name"))
+		if !ok {
+			reply(w, http.StatusNotFound, errorBody("no account %q", r.PathValue("name")))
+			return
+		}
+		if a.Kind != KindS3 {
+			reply(w, http.StatusBadRequest, errorBody("%s is not an S3 account: only S3 accounts have access keys", a.Name))
+			return
+		}
+		s.newKey(a)
+		reply(w, http.StatusOK, a.report())
+	})
 	mux.HandleFunc("POST /accounts/{target}/damage/{fault}", func(w http.ResponseWriter, r *http.Request) {
 		var sel Selection
 		if !decode(w, r, &sel) {

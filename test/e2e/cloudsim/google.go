@@ -30,19 +30,20 @@ import (
 var GoogleNames = []string{"accounts.google.com", "oauth2.googleapis.com", "www.googleapis.com"}
 
 // google is Google's side of Drive accounts: one OAuth client, sign-in
-// with its authorization codes, access tokens that expire, and resumable
-// upload sessions.
+// with its authorization codes, refresh tokens that last until the grant
+// is revoked, access tokens that expire, and resumable upload sessions.
 type google struct {
 	s                      *Sim
 	clientID, clientSecret string
-	byRefresh              map[string]*account
 	base                   string // where Google's URLs point; "" for Google's own
 
-	mu       sync.Mutex
-	tokens   map[string]token
-	codes    map[string]grant
-	sessions map[string]*session
-	issued   int
+	mu        sync.Mutex
+	byRefresh map[string]*account
+	retired   map[string]bool // refresh tokens of revoked grants
+	tokens    map[string]token
+	codes     map[string]grant
+	sessions  map[string]*session
+	issued    int
 }
 
 type token struct {
@@ -62,8 +63,8 @@ func newGoogle(s *Sim) *google {
 		s:            s,
 		clientID:     derive("google", "client-id")[:24] + ".apps.googleusercontent.com",
 		clientSecret: "GOCSPX-" + derive("google", "client-secret")[:28],
-		byRefresh:    map[string]*account{},
-		tokens:       map[string]token{}, codes: map[string]grant{}, sessions: map[string]*session{},
+		byRefresh:    map[string]*account{}, retired: map[string]bool{},
+		tokens: map[string]token{}, codes: map[string]grant{}, sessions: map[string]*session{},
 	}
 	for _, a := range s.accounts {
 		if a.Kind == KindDrive {
@@ -191,6 +192,58 @@ func (g *google) issue(a *account) (string, time.Duration) {
 	return tok, life
 }
 
+// refreshed finds the account a refresh token is for: nil once its grant
+// is revoked, retired true.
+func (g *google) refreshed(refresh string) (a *account, retired bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.byRefresh[refresh], g.retired[refresh]
+}
+
+// revoke revokes an account's grant, as Google does when the account's
+// user removes the app's access or changes their password: its refresh
+// token and access tokens stop working for good. Only signing in again
+// gives it a new grant, with a new refresh token.
+func (g *google) revoke(a *account) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.RefreshToken != "" {
+		delete(g.byRefresh, a.RefreshToken)
+		g.retired[a.RefreshToken] = true
+	}
+	a.RefreshToken = ""
+	a.revoked = true
+	for k, t := range g.tokens {
+		if t.a == a {
+			delete(g.tokens, k)
+		}
+	}
+}
+
+// consent grants the app access to an account, as its user's sign-in
+// does: an account whose grant was revoked gets a new refresh token.
+func (g *google) consent(a *account) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.RefreshToken == "" {
+		a.RefreshToken = "1//" + random(20)
+		g.byRefresh[a.RefreshToken] = a
+	}
+	a.revoked = false
+}
+
+// refreshToken is an account's refresh token: "" while its grant is
+// revoked.
+func (a *account) refreshToken() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.RefreshToken
+}
+
 // sessionLife is how long an upload session lasts, as Google's do: a week.
 const sessionLife = 7 * 24 * time.Hour
 
@@ -234,8 +287,8 @@ var chooser = template.Must(template.New("").Parse(`<!doctype html>
 
 // authorize is Google's sign-in: with login_hint naming a Drive account it
 // consents at once and redirects back with a code; without, it shows the
-// accounts to choose from. Signing in again consents again, so it restores
-// a revoked account.
+// accounts to choose from. Signing in again consents again: an account
+// whose grant was revoked gets a new one.
 func (g *google) authorize(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	if q.Get("client_id") != g.clientID {
@@ -289,9 +342,7 @@ func (g *google) authorize(w http.ResponseWriter, r *http.Request) {
 		chooser.Execute(w, page)
 		return
 	}
-	a.mu.Lock()
-	a.revoked = false
-	a.mu.Unlock()
+	g.consent(a)
 	code := "4/0Asim" + random(24)
 	g.mu.Lock()
 	g.codes[code] = grant{a: a, clientID: g.clientID, redirect: q.Get("redirect_uri"), scope: q.Get("scope"), expires: time.Now().Add(10 * time.Minute)}
@@ -323,9 +374,9 @@ func (oauthFace) revoked(w http.ResponseWriter) {
 func (oauthFace) full(w http.ResponseWriter)   { oauthFace{}.serverError(w) }
 func (oauthFace) capped(w http.ResponseWriter) { oauthFace{}.throttled(w, 0) }
 
-// tokenGate applies a token request's account state and latency: a
-// revoked account's refresh token is refused, an outage takes the token
-// endpoint down with the account.
+// tokenGate applies a token request's account state and latency: an
+// outage takes the token endpoint down with the account. (A revoked
+// grant's refresh token finds no account: the token endpoint refuses it.)
 func (g *google) tokenGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
@@ -336,7 +387,7 @@ func (g *google) tokenGate(next http.Handler) http.Handler {
 		var a *account
 		refresh := r.PostForm.Get("grant_type") == "refresh_token"
 		if refresh {
-			a = g.byRefresh[r.PostForm.Get("refresh_token")]
+			a, _ = g.refreshed(r.PostForm.Get("refresh_token"))
 		} else {
 			g.mu.Lock()
 			a = g.codes[r.PostForm.Get("code")].a
@@ -376,12 +427,19 @@ func (g *google) token(w http.ResponseWriter, r *http.Request) {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "Bad Request")
 			return
 		}
-		a, refresh = gr.a, gr.a.RefreshToken
+		if a, refresh = gr.a, gr.a.refreshToken(); refresh == "" { // revoked since
+			oauthFace{}.revoked(w)
+			return
+		}
 		if gr.scope != "" {
 			scope = gr.scope
 		}
 	case "refresh_token":
-		if a = g.byRefresh[r.PostForm.Get("refresh_token")]; a == nil {
+		var retired bool
+		if a, retired = g.refreshed(r.PostForm.Get("refresh_token")); retired {
+			oauthFace{}.revoked(w)
+			return
+		} else if a == nil {
 			oauthError(w, http.StatusBadRequest, "invalid_grant", "Bad Request")
 			return
 		}

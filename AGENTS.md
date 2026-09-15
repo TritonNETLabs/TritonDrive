@@ -188,6 +188,13 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   for rate waits and asks again, for up to 30 s. Accounts show `full` and
   `problem`. The bench's `losses` and `recovery` suites
   (PLAN.md, phase 4) check them.
+- **New credentials** (ADR-0042): a Drive account signs in again
+  (`POST /api/accounts/{name}/google`, the sign-in state's `again`), as the
+  same Google account only; other accounts take new credentials
+  (`PUT /api/accounts/{name}/credentials`, `Field.Credential`) for the
+  same storage only. `recredential` probes them, checks a pool member
+  holds the pool's data as seen with them, stores them and reloads the
+  pool. cloudsim keeps Google's revocations and replaces S3 keys.
 - Not done yet, in rough priority order:
   - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
     macOS's NFSv4.1 client is untested.
@@ -204,9 +211,6 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   - S3: copies that share the source's blocks, keeping uploads' checksums
     to return later (ADR-0032); multipart uploads whose parts differ in
     size, or are not completed 1 to n, are still copied (ADR-0035).
-  - Signing a Drive account in the pool in again: a Google sign-in under
-    the name of an account in use is refused, so one whose grant Google
-    revoked stays refused (ADR-0041). Changing an S3 account's key, too.
   - `tritonctl`, tracing, provider logout (RP-initiated). `config` is
     unused: the daemon reads `TD_*` environment variables.
   - Measuring against real providers as people will use them: the memory

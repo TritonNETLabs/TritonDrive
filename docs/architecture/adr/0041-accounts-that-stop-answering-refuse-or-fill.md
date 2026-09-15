@@ -140,11 +140,13 @@ show, one of them slowly, and one that failed writes:
 - A provider that answers after 20 s of silence -- a slow server-side copy,
   say -- fails as no answer. TritonDrive's requests move a shard or a pack
   of a few MiB at most, which no provider should take that long to answer.
-- Signing a Drive account in the pool in again is not possible yet: a
-  Google sign-in under the name of an account in use is refused. With
-  Google, a revoked grant's refresh token stays revoked, so a revoked
-  account stays refused; the bench, whose Google takes the token back once
-  the revocation is lifted, refreshes the account instead.
+- Signing a Drive account in the pool in again was not possible: a Google
+  sign-in under the name of an account in use was refused, and with Google
+  a revoked grant's refresh token stays revoked, so a revoked account stayed
+  refused; the bench, whose Google took the token back once the revocation
+  was lifted, refreshed the account instead. ADR-0042 signs a Drive account
+  in again, and gives an S3 account its new key; the bench's Google now
+  keeps a revocation, as Google does.
 - Tests: `backend.TestWatchNoAnswer`, `TestWatchNoAnswerWhileConnecting`
   (a transport that drops the cancellation's cause, as dialling does),
   `TestWatchBodyStops`, `TestWatchUploadNotTaken` and

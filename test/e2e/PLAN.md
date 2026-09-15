@@ -411,8 +411,11 @@ Each phase ends with something that runs.
    each. A read held up only by refusals for rate now waits and asks
    again, for up to 30 s (2026-12-03); in 6 storm runs after, none
    failed, and in 3 of them one block's read waited and was answered.
-   Still open:
-   - A Drive account in the pool cannot be signed in again (ADR-0041).
+   A Drive account in the pool could not be signed in again (ADR-0041),
+   and cloudsim gave a revoked grant back, as Google does not: cloudsim
+   now keeps Google's revocations and replaces S3 keys, and ADR-0042
+   signs a Drive account in again and gives an S3 account its new key
+   (2026-12-03); both revoked scenarios check it.
 5. **Reports and running** (small to medium).
    - Baseline comparison and the `make` targets.
    - Docs: `test/e2e/README.md`, and entries in `test/README.md` and AGENTS.md.

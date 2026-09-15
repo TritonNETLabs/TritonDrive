@@ -249,12 +249,56 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 	if err := b.API(ctx, "POST", "/api/accounts/google", map[string]any{"name": a.Name, "quota": a.Size}, &start); err != nil {
 		return err
 	}
+	outcome, err := b.googleSignIn(ctx, start.URL, a.Email)
+	if err != nil {
+		return err
+	}
+	if outcome.Get("added") != a.Name {
+		return fmt.Errorf("the sign-in did not add the account: %s", outcome.Get("error"))
+	}
+	return nil
+}
+
+// SignInDriveAgain signs a Drive account in again, for new credentials, as
+// an administrator does in a browser from the account's card (ADR-0042):
+// as the Google account TritonDrive suggests, the account's own, when as
+// is "", or as another. It reports the address TritonDrive suggested, and
+// an error if the sign-in was refused.
+func (b *Bench) SignInDriveAgain(ctx context.Context, name, as string) (string, error) {
+	var start struct {
+		URL string `json:"url"`
+	}
+	if err := b.API(ctx, "POST", "/api/accounts/"+name+"/google", nil, &start); err != nil {
+		return "", err
+	}
 	u, err := url.Parse(start.URL)
 	if err != nil {
-		return fmt.Errorf("the sign-in address %q: %w", start.URL, err)
+		return "", fmt.Errorf("the sign-in address %q: %w", start.URL, err)
+	}
+	hint := u.Query().Get("login_hint")
+	if as == "" {
+		as = hint
+	}
+	outcome, err := b.googleSignIn(ctx, start.URL, as)
+	if err != nil {
+		return hint, err
+	}
+	if outcome.Get("signed_in") != name {
+		return hint, fmt.Errorf("TritonDrive refused the sign-in: %s", outcome.Get("error"))
+	}
+	return hint, nil
+}
+
+// googleSignIn takes a browser through Google's sign-in from its address,
+// choosing the Google account email, and back to TritonDrive, and returns
+// the outcome TritonDrive sends the browser on to its web app with.
+func (b *Bench) googleSignIn(ctx context.Context, signIn, email string) (url.Values, error) {
+	u, err := url.Parse(signIn)
+	if err != nil {
+		return nil, fmt.Errorf("the sign-in address %q: %w", signIn, err)
 	}
 	q := u.Query()
-	q.Set("login_hint", a.Email) // cloudsim signs in as the account hinted at
+	q.Set("login_hint", email) // cloudsim signs in as the account hinted at
 	u.RawQuery = q.Encode()
 	browser := &http.Client{Jar: b.api.Jar, Timeout: time.Minute,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -276,21 +320,18 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 	}
 	back, err := visit(u.String())
 	if err != nil {
-		return fmt.Errorf("Google's sign-in: %w", err)
+		return nil, fmt.Errorf("Google's sign-in: %w", err)
 	}
 	done, err := visit(back)
 	if err != nil {
-		return fmt.Errorf("back at TritonDrive: %w", err)
+		return nil, fmt.Errorf("back at TritonDrive: %w", err)
 	}
 	// TritonDrive sends the browser on to its web app, the outcome in the
-	// fragment: /#/accounts?added=name or ?error=...
+	// fragment: /#/accounts?added=name, ?signed_in=name or ?error=...
 	_, frag, _ := strings.Cut(done, "#")
 	_, query, _ := strings.Cut(frag, "?")
 	outcome, _ := url.ParseQuery(query)
-	if outcome.Get("added") != a.Name {
-		return fmt.Errorf("the sign-in did not add the account: %s", outcome.Get("error"))
-	}
-	return nil
+	return outcome, nil
 }
 
 // Bootstrap sets TritonDrive up as an administrator would, through its API:

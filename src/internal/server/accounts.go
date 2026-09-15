@@ -58,6 +58,9 @@ type Field struct {
 	Required    bool   `json:"required"`
 	Placeholder string `json:"placeholder,omitempty"`
 	Help        string `json:"help,omitempty"`
+	// Credential marks the settings that make up the account's
+	// credentials, which the web app offers to change (ADR-0042).
+	Credential bool `json:"credential,omitempty"`
 }
 
 func builtinProviders() map[string]Provider {
@@ -81,8 +84,8 @@ func builtinProviders() map[string]Provider {
 					Help: "Host name of the S3 API, such as s3.eu-west-1.amazonaws.com or <account>.r2.cloudflarestorage.com."},
 				{Key: "region", Label: "Region", Kind: "text", Placeholder: "us-east-1"},
 				{Key: "bucket", Label: "Bucket", Kind: "text", Required: true},
-				{Key: "access_key", Label: "Access key ID", Kind: "text", Required: true},
-				{Key: "secret_key", Label: "Secret access key", Kind: "secret", Required: true},
+				{Key: "access_key", Label: "Access key ID", Kind: "text", Required: true, Credential: true},
+				{Key: "secret_key", Label: "Secret access key", Kind: "secret", Required: true, Credential: true},
 				{Key: "prefix", Label: "Folder in the bucket", Kind: "text", Help: "Optional: keep TritonDrive's data under this prefix."},
 				{Key: "path_style", Label: "Path-style requests", Kind: "bool", Help: "Needed by MinIO and some other servers."},
 			},
@@ -644,6 +647,128 @@ func (s *Server) DeleteAccount(ctx context.Context, name string) error {
 	return nil
 }
 
+// ChangeCredentials gives an account new credentials for the same
+// storage: an S3 account's new key, say (ADR-0042). Settings left out or
+// empty keep their values. It is refused if the settings would name other
+// storage -- another endpoint, bucket or folder -- or, for a pool member,
+// if the account reached with them holds none of the pool's data.
+func (s *Server) ChangeCredentials(ctx context.Context, name string, changed map[string]string) (Account, error) {
+	r, err := s.accountRow(ctx, name)
+	if err != nil {
+		return Account{}, err
+	}
+	p, ok := s.providers[r.Provider]
+	if !ok {
+		return Account{}, invalid("unknown provider %q", r.Provider)
+	}
+	if p.OAuth {
+		return Account{}, invalid("%s accounts get new credentials by signing in again", p.Label)
+	}
+	settings, err := s.settingsOf(ctx, r)
+	if err != nil {
+		return Account{}, err
+	}
+	for k, v := range changed {
+		if v != "" {
+			settings[k] = v
+		}
+	}
+	if _, err := s.providerFor(p.ID, settings); err != nil {
+		return Account{}, err
+	}
+	domain, err := p.Domain(settings)
+	if err != nil {
+		return Account{}, err
+	}
+	if domain != r.Domain {
+		return Account{}, invalid("these settings name other storage (%s, not %s): add it as a new account instead", domain, r.Domain)
+	}
+	return s.recredential(ctx, name, domain, settings)
+}
+
+// recredential stores new credentials for an account, once the account is
+// reached with them: its usage is recorded and its error cleared. A pool
+// member must hold the pool's data as reached with them, if the pool keeps
+// any there, and the pool opens it again with them, which ends a refusal
+// of the old ones at once (ADR-0042).
+func (s *Server) recredential(ctx context.Context, name, domain string, settings map[string]string) (Account, error) {
+	s.poolMu.Lock()
+	defer s.poolMu.Unlock()
+	r, err := s.accountRow(ctx, name)
+	if err != nil {
+		return Account{}, err
+	}
+	if r.Domain != domain {
+		return Account{}, fmt.Errorf("%w: %s changed while its credentials were checked", ErrConflict, name)
+	}
+	bc := backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings}
+	pr, err := s.probe(ctx, bc)
+	if err != nil {
+		return Account{}, err
+	}
+	if r.InPool {
+		if err := s.holdsPool(ctx, bc); err != nil {
+			return Account{}, err
+		}
+	}
+	raw, _ := json.Marshal(settings)
+	sealed, err := s.seal(ctx, raw)
+	if err != nil {
+		return Account{}, err
+	}
+	now := s.now()
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		if err := tx.SetAccountSettings(name, sealed); err != nil {
+			return err
+		}
+		return tx.RecordAccountUsage(name, now, pr.Total, pr.Used)
+	})
+	if err != nil {
+		return Account{}, err
+	}
+	if r.InPool {
+		if err := s.reload(ctx); err != nil {
+			return Account{}, err
+		}
+	}
+	return s.Account(ctx, name)
+}
+
+// errFound stops a listing at its first object.
+var errFound = errors.New("found")
+
+// holdsPool checks that a pool member, reached as bc says, holds some of
+// the pool's data -- its superblock, a snapshot, a shard -- when the pool
+// records shards on it. New credentials for the same storage can still see
+// other data: another Google OAuth client's application folder, or an S3
+// key confined to another folder.
+func (s *Server) holdsPool(ctx context.Context, bc backend.Config) error {
+	rec, ok, err := s.poolRecord(ctx)
+	if err != nil || !ok {
+		return err
+	}
+	live, _ := s.backendStatus(ctx)
+	shards := live[bc.Name].Shards
+	if shards == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	b, err := backend.Open(ctx, bc)
+	if err != nil {
+		return invalid("%v", err)
+	}
+	err = b.List(ctx, redundancy.PoolPrefix(rec.PoolID), func(backend.ObjectInfo) error { return errFound })
+	switch {
+	case errors.Is(err, errFound):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return invalid("reached with these credentials, %s holds none of the pool's data, though the pool keeps %d shards there: "+
+		"they may belong to another Google OAuth client, or be confined to another folder", bc.Name, shards)
+}
+
 func cloneMap(m map[string]string) map[string]string {
 	out := make(map[string]string, len(m))
 	for k, v := range m {
@@ -741,51 +866,90 @@ func (s *Server) StartGoogle(ctx context.Context, admin, name string, quota int6
 	if err := s.unusedAccount(ctx, name, "\x00"); err != nil {
 		return "", err
 	}
+	return s.startGoogle(ctx, admin, c, systemstore.OAuthState{Name: name, Quota: quota}, "")
+}
+
+// StartGoogleAgain begins signing a Google Drive account in again, for new
+// credentials: Google revoked the old ones, or they expired (ADR-0042). It
+// returns the Google sign-in address, which suggests the account's own
+// Google address.
+func (s *Server) StartGoogleAgain(ctx context.Context, admin, name string) (string, error) {
+	r, err := s.accountRow(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	if r.Provider != gdrive.Provider {
+		return "", invalid("%s is not a Google Drive account; change its credentials instead", name)
+	}
+	if s.googleRedirect() == "" {
+		return "", invalid("set the server's public URL (TD_PUBLIC_URL) before signing in to Google")
+	}
+	c, ok, err := s.googleClient(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", invalid("configure the Google OAuth client in Settings first")
+	}
+	return s.startGoogle(ctx, admin, c, systemstore.OAuthState{Name: name, Again: true}, googleEmail(r.Domain))
+}
+
+// startGoogle records a sign-in in progress and returns the address of
+// Google's sign-in for it, suggesting the Google address hint if not empty.
+func (s *Server) startGoogle(ctx context.Context, admin string, c googleClient, st systemstore.OAuthState, hint string) (string, error) {
 	raw := make([]byte, 24)
 	rand.Read(raw)
-	state := base64.RawURLEncoding.EncodeToString(raw)
+	st.State = base64.RawURLEncoding.EncodeToString(raw)
 	now := s.now()
-	err = s.update(ctx, func(tx systemstore.Tx) error {
+	st.Expires = now.Add(oauthStateTTL)
+	err := s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByName(admin)
 		if err != nil {
 			return err
 		}
-		return tx.PutOAuthState(systemstore.OAuthState{State: state, UserID: u.ID, Name: name, Quota: quota, Expires: now.Add(oauthStateTTL)}, now)
+		st.UserID = u.ID
+		return tx.PutOAuthState(st, now)
 	})
 	if err != nil {
 		return "", err
 	}
-	return gdrive.AuthCodeURL(s.oauthConfig(c), state), nil
+	return gdrive.AuthCodeURL(s.oauthConfig(c), st.State, hint), nil
 }
 
-// FinishGoogle completes the sign-in Google redirected back with, and
-// registers the account.
-func (s *Server) FinishGoogle(ctx context.Context, admin, state, code string) (Account, error) {
+// googleDomain is the failure domain of the Google account with this
+// address; googleEmail is the address a domain names.
+func googleDomain(email string) string { return "google/" + strings.ToLower(email) }
+func googleEmail(domain string) string { return strings.TrimPrefix(domain, "google/") }
+
+// FinishGoogle completes the sign-in Google redirected back with: it
+// registers the account, or, signing an account in again, gives it the new
+// credentials, again true.
+func (s *Server) FinishGoogle(ctx context.Context, admin, state, code string) (Account, bool, error) {
 	var st systemstore.OAuthState
 	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
 		st, err = tx.TakeOAuthState(state)
 		return err
 	})
 	if errors.Is(err, systemstore.ErrNotFound) {
-		return Account{}, invalid("this sign-in link is unknown or was already used; start again")
+		return Account{}, false, invalid("this sign-in link is unknown or was already used; start again")
 	}
 	if err != nil {
-		return Account{}, err
+		return Account{}, false, err
 	}
 	name, quota := st.Name, st.Quota
 	if st.Owner != admin {
-		return Account{}, fmt.Errorf("%w: the sign-in was started by another user", ErrDenied)
+		return Account{}, st.Again, fmt.Errorf("%w: the sign-in was started by another user", ErrDenied)
 	}
 	if s.now().After(st.Expires) {
-		return Account{}, invalid("the sign-in took too long; start again")
+		return Account{}, st.Again, invalid("the sign-in took too long; start again")
 	}
 	c, ok, err := s.googleClient(ctx)
 	if err != nil || !ok {
-		return Account{}, invalid("the Google OAuth client is not configured")
+		return Account{}, st.Again, invalid("the Google OAuth client is not configured")
 	}
 	refresh, email, err := gdrive.Exchange(ctx, s.oauthConfig(c), code, s.cfg.Google.APIBase)
 	if err != nil {
-		return Account{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return Account{}, st.Again, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	settings := map[string]string{"client_id": c.ID, "client_secret": c.Secret, "refresh_token": refresh}
 	if s.cfg.Google.APIBase != "" {
@@ -794,7 +958,20 @@ func (s *Server) FinishGoogle(ctx context.Context, admin, state, code string) (A
 	if s.cfg.Google.TokenURL != "" {
 		settings["token_url"] = s.cfg.Google.TokenURL
 	}
+	if st.Again {
+		r, err := s.accountRow(ctx, name)
+		if err != nil {
+			return Account{}, true, err
+		}
+		if googleDomain(email) != r.Domain {
+			return Account{}, true, invalid("you signed in to Google as %s, but %s is the Drive of %s: sign in again as %s",
+				strings.ToLower(email), name, googleEmail(r.Domain), googleEmail(r.Domain))
+		}
+		a, err := s.recredential(ctx, name, r.Domain, settings)
+		return a, true, err
+	}
 	// An account Google reports no limit for is added all the same -- the
 	// sign-in is done -- and the web app asks for its size next.
-	return s.register(ctx, name, gdrive.Provider, "google/"+strings.ToLower(email), settings, quota, true)
+	a, err := s.register(ctx, name, gdrive.Provider, googleDomain(email), settings, quota, true)
+	return a, false, err
 }

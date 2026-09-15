@@ -164,8 +164,8 @@ Bottom up, and resist adding adapters early:
    rebalancing, daily limits and daily traffic ✅ (ADR-0037); every account
    in the pool has a size ✅ (ADR-0038); share requests answered from
    memory ✅ (ADR-0039); lost blocks recorded and shown ✅ (ADR-0040);
-   accounts that stop answering, refuse or fill up ✅ (ADR-0041). Next:
-   cloud KMS.
+   accounts that stop answering, refuse or fill up ✅ (ADR-0041); new
+   credentials for an account in use ✅ (ADR-0042). Next: cloud KMS.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

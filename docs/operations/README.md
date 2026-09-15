@@ -130,12 +130,23 @@ rescues a forgotten password.
 1. **Cloud accounts** — *Cloud accounts → Add account*.
    - **Google Drive**: first, in *Settings*, enter a Google OAuth client.
      In the Google Cloud console create a project, enable the *Google Drive
-     API*, configure the OAuth consent screen (for a personal NAS keep it in
-     *Testing* and add your Google accounts as test users), then create an
-     *OAuth client ID* of type *Web application* with the redirect URI shown
-     in Settings (`<TD_PUBLIC_URL>/api/oauth/google/callback`). Then add each
-     Google account by signing in. TritonDrive only sees its own hidden
+     API*, configure the OAuth consent screen and **publish it** (*In
+     production*), then create an *OAuth client ID* of type *Web
+     application* with the redirect URI shown in Settings
+     (`<TD_PUBLIC_URL>/api/oauth/google/callback`). Then add each Google
+     account by signing in. TritonDrive only sees its own hidden
      application folder (ADR-0014).
+     - **Why publish:** while the consent screen is in *Testing*, Google
+       ends every sign-in after 7 days, and the Drive account is then
+       refused until you sign it in again. Published, a sign-in lasts until
+       its user removes TritonDrive's access. TritonDrive asks only for its
+       application folder, a scope Google counts as non-sensitive, so the
+       sign-in should show no unverified-app warning.
+     - **Already in Testing:** publish the screen, then sign each Drive
+       account in again (its card's menu, *Sign in again*): a sign-in made
+       while it was in *Testing* may still end after 7 days.
+     - **Google Workspace:** an *Internal* consent screen, for your
+       organisation's accounts only, has no 7-day limit either.
    - **S3-compatible**: endpoint, bucket, access key and secret, and the
      most the pool may store in the bucket: S3 cannot say how much a bucket
      holds. *Test connection* shows whether it works.
@@ -548,7 +559,23 @@ Without it a pool cannot be imported anywhere, by anyone.
 
 - **Health** is on *Storage pool*: *Healthy*, *Repairing* (some blocks lack
   a copy; the repair worker is restoring them) or *Needs attention* (an
-  account is unreachable or full).
+  account is unreachable, full or refuses its credentials; its card says
+  which).
+- **An account refuses its credentials** -- *Sign-in refused* or *Key
+  refused* on its card. TritonDrive goes on without it: new data goes to the
+  other accounts, and what it holds is read from them. Google ends a sign-in
+  when its user removes the app's access, and, while the OAuth client's
+  consent screen is in *Testing*, after 7 days (publish it: see *Setting up
+  the NAS*); S3 refuses a key that was deactivated or replaced. Give the
+  account new credentials from its card or its menu (ADR-0042):
+  - **Google Drive**: *Sign in again*, as the same Google account --
+    TritonDrive suggests it. Another Google account is refused: it is other
+    storage, to add as an account of its own.
+  - **S3**: *Change key*: the new access key and secret, for the same
+    bucket. TritonDrive checks the key reaches the bucket and sees the
+    pool's data there before it keeps it.
+  The account is healthy again at once, with its data where it was. If the
+  key was only deactivated, activate it again and *Refresh* the account.
 - **Checks**: a light check (every shard exists) runs daily and a deep check
   (read and verify everything) monthly; both can be started by hand.
   Problems found are repaired.

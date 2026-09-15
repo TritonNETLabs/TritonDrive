@@ -331,22 +331,22 @@ func TestGoogleAccounts(t *testing.T) {
 		}
 		return q.Get("state")
 	}
-	if _, err := s.FinishGoogle(ctx, "admin", "unknown-state", "good-code"); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.FinishGoogle(ctx, "admin", "unknown-state", "good-code"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("unknown state: %v", err)
 	}
-	if _, err := s.FinishGoogle(ctx, "other", start(), "good-code"); !errors.Is(err, ErrDenied) {
+	if _, _, err := s.FinishGoogle(ctx, "other", start(), "good-code"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("another admin's state: %v", err)
 	}
 	st := start()
 	x.clock.advance(time.Hour)
-	if _, err := s.FinishGoogle(ctx, "admin", st, "good-code"); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.FinishGoogle(ctx, "admin", st, "good-code"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("expired state: %v", err)
 	}
-	if _, err := s.FinishGoogle(ctx, "admin", start(), "bad-code"); !errors.Is(err, ErrUnavailable) {
+	if _, _, err := s.FinishGoogle(ctx, "admin", start(), "bad-code"); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("bad code: %v", err)
 	}
 	st = start()
-	a, err := s.FinishGoogle(ctx, "admin", st, "good-code")
+	a, _, err := s.FinishGoogle(ctx, "admin", st, "good-code")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestGoogleAccounts(t *testing.T) {
 	if len(a.Details) != 0 {
 		t.Fatalf("google credentials shown: %v", a.Details)
 	}
-	if _, err := s.FinishGoogle(ctx, "admin", st, "good-code"); !errors.Is(err, ErrInvalid) {
+	if _, _, err := s.FinishGoogle(ctx, "admin", st, "good-code"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("state reused: %v", err)
 	}
 	if _, err := s.StartGoogle(ctx, "admin", "gdrive1", 0); !errors.Is(err, ErrConflict) {
@@ -364,7 +364,7 @@ func TestGoogleAccounts(t *testing.T) {
 	}
 	u2, _ := s.StartGoogle(ctx, "admin", "gdrive2", 0)
 	parsed, _ := url.Parse(u2)
-	if _, err := s.FinishGoogle(ctx, "admin", parsed.Query().Get("state"), "good-code"); !errors.Is(err, ErrConflict) {
+	if _, _, err := s.FinishGoogle(ctx, "admin", parsed.Query().Get("state"), "good-code"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("the same Google account twice: %v", err)
 	}
 

@@ -406,6 +406,21 @@ func TestGoogleSignInRedirects(t *testing.T) {
 	if len(accts) != 1 || accts[0].Domain != "google/me@example.com" {
 		t.Fatalf("accounts = %+v", accts)
 	}
+
+	// Signing it in again (ADR-0042): the sign-in suggests its address, and
+	// Google's answer comes back as signed in, not added.
+	var again map[string]string
+	e.call("POST", "/api/accounts/g/google", nil, http.StatusOK, &again)
+	u, _ := url.Parse(again["url"])
+	if u.Query().Get("login_hint") != "me@example.com" {
+		t.Fatalf("signing in again: %s", again["url"])
+	}
+	resp := e.call("GET", "/api/oauth/google/callback?state="+u.Query().Get("state")+"&code=good", nil, http.StatusSeeOther, nil)
+	if loc := resp.Header.Get("Location"); loc != "/#/accounts?signed_in=g" {
+		t.Fatalf("signed in again: redirected to %s", loc)
+	}
+	e.call("POST", "/api/accounts/nobody/google", nil, http.StatusNotFound, nil)
+	e.call("PUT", "/api/accounts/g/credentials", map[string]any{"settings": map[string]string{"refresh_token": "x"}}, http.StatusBadRequest, nil)
 }
 
 func TestStatusMapping(t *testing.T) {

@@ -2,6 +2,7 @@ package cloudsim
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
@@ -199,6 +200,100 @@ func TestFaults(t *testing.T) {
 	}
 	if r := b.report("s3-2"); len(r.Counters.Faults) != 0 {
 		t.Errorf("the other account's faults: %v", r.Counters.Faults)
+	}
+}
+
+// TestNewKey: an S3 account's key replaced, as an administrator replaces
+// one. The old key is refused as a key that does not exist; the new one
+// reaches the same bucket and its objects, and is the one revoking
+// refuses. The other account is untouched.
+func TestNewKey(t *testing.T) {
+	b := start(t, Group{Kind: KindS3, Count: 2}, Group{Kind: KindDisk, Count: 1})
+	a := b.account("s3-1")
+	code := func(err error) string { return minio.ToErrorResponse(err).Code }
+	// get reads an object; a GET, unlike a HEAD, answers with S3's error.
+	get := func(c *minio.Client, key string) (string, error) {
+		t.Helper()
+		obj, err := c.GetObject(ctx, a.Bucket, key, minio.GetObjectOptions{})
+		if err != nil {
+			return "", err
+		}
+		defer obj.Close()
+		b, err := io.ReadAll(obj)
+		return string(b), err
+	}
+	first := b.minio("s3-1")
+	if _, err := first.PutObject(ctx, a.Bucket, "before", strings.NewReader("kept"), 4, minio.PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	b.ctl("POST", "/accounts/ghost/keys", "", 404)
+	b.ctl("POST", "/accounts/disk-1/keys", "", 400)
+
+	newKey := func() Account {
+		t.Helper()
+		var r Account
+		if err := json.Unmarshal(b.ctl("POST", "/accounts/s3-1/keys", "", 200), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.AccessKey == "" || len(r.SecretKey) != 40 || b.report("s3-1").AccessKey != r.AccessKey {
+			t.Fatalf("the new key: %q, %d-character secret", r.AccessKey, len(r.SecretKey))
+		}
+		return r
+	}
+	k := newKey()
+	if k.AccessKey == a.AccessKey || k.SecretKey == a.SecretKey {
+		t.Fatal("the key did not change")
+	}
+	if _, err := get(first, "before"); code(err) != "InvalidAccessKeyId" {
+		t.Errorf("the old key: %v", err)
+	}
+	if _, err := get(b.keyed(a.AccessKey, k.SecretKey), "before"); err == nil {
+		t.Error("the old key with the new secret accepted")
+	}
+	c := b.keyed(k.AccessKey, k.SecretKey)
+	if got, err := get(c, "before"); err != nil || got != "kept" {
+		t.Fatalf("the new key reads %q, %v", got, err)
+	}
+	if _, err := c.PutObject(ctx, a.Bucket, "after", strings.NewReader("new"), 3, minio.PutObjectOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for o := range c.ListObjects(ctx, a.Bucket, minio.ListObjectsOptions{}) {
+		if o.Err != nil {
+			t.Fatal(o.Err)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Errorf("the new key lists %d objects", n)
+	}
+	if r := b.report("s3-1"); r.Counters.Requests != 4 {
+		t.Errorf("s3-1 counted %d requests, not the new key's 3 and the first key's put", r.Counters.Requests)
+	}
+	if _, err := b.minio("s3-2").ListBuckets(ctx); err != nil {
+		t.Errorf("the other account: %v", err)
+	}
+
+	// Revoking refuses the key in use; lifting it accepts it again.
+	b.ctl("PUT", "/accounts/s3-1/revoked", "", 200)
+	if _, err := get(c, "after"); code(err) != "InvalidAccessKeyId" {
+		t.Errorf("revoked: %v", err)
+	}
+	b.ctl("DELETE", "/accounts/s3-1/revoked", "", 200)
+	if got, err := get(c, "after"); err != nil || got != "new" {
+		t.Errorf("lifted: %q, %v", got, err)
+	}
+
+	// Replaced again, the second key goes as the first did.
+	k2 := newKey()
+	if k2.AccessKey == k.AccessKey {
+		t.Fatal("the key did not change")
+	}
+	if _, err := get(c, "after"); code(err) != "InvalidAccessKeyId" {
+		t.Errorf("the second key, replaced: %v", err)
+	}
+	if got, err := get(b.keyed(k2.AccessKey, k2.SecretKey), "after"); err != nil || got != "new" {
+		t.Errorf("the third key: %q, %v", got, err)
 	}
 }
 

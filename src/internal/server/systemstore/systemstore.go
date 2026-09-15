@@ -170,9 +170,12 @@ type OAuthState struct {
 	State   string
 	UserID  int64
 	Owner   string // the user's name, filled in on Take
-	Name    string // the account to register
+	Name    string // the account to register, or to sign in again
 	Quota   int64
 	Expires time.Time
+	// Again: Name is an account already registered, signing in again for
+	// new credentials (ADR-0042).
+	Again bool
 }
 
 // SSOState is a sign-in at the identity provider in progress.
@@ -279,6 +282,9 @@ type Tx interface {
 	RecordAccountUsage(name string, checked time.Time, total, used int64) error
 	RecordAccountError(name string, checked time.Time, msg string) error
 	SetAccountQuota(name string, quota int64) error
+	// SetAccountSettings replaces an account's sealed settings: new
+	// credentials for the same storage (ADR-0042).
+	SetAccountSettings(name string, settings []byte) error
 	SetAccountPool(name string, inPool, draining bool) error
 	SetAccountDailyLimits(name string, upload, download int64) error
 	SetAccountAutoRebalance(name string, on bool) error

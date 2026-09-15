@@ -8,7 +8,7 @@ its REST API, and the React web application served from it.
 | # | Requirement |
 | --- | --- |
 | L4-R1 | **First-run setup and sign-in.** The first visit creates the administrator; afterwards every API call needs a session (HttpOnly cookie, bcrypt-hashed passwords). |
-| L4-R2 | **Cloud accounts.** Register Google Drive (OAuth sign-in), S3-compatible (AWS, R2, B2, Wasabi, MinIO) and local-folder accounts; test the connection before saving; show capacity, used and free space; set a limit; credentials sealed by Layer 2 at rest. |
+| L4-R2 | **Cloud accounts.** Register Google Drive (OAuth sign-in), S3-compatible (AWS, R2, B2, Wasabi, MinIO) and local-folder accounts; test the connection before saving; show capacity, used and free space; set a limit; credentials sealed by Layer 2 at rest; new credentials for an account in use -- a Drive account signed in again as the same Google account, an S3 account's new key -- checked, then used at once (ADR-0042). |
 | L4-R3 | **Storage pool.** Create a pool from registered accounts; see which redundancy profiles the accounts allow; add accounts later; drain accounts before removal; status (health, usage, degraded blocks, lost blocks and the files they leave unreadable, scrubs, snapshots, background work, small blocks packed and waiting to upload; each account full, refusing its credentials or not answering, ADR-0040 and ADR-0041); import an existing pool found in registered accounts. |
 | L4-R4 | **Volumes.** Create, set the size limit of, and delete volumes; choose each volume's redundancy; show usage and free space. |
 | L4-R5 | **Users and shares.** Create users; create shares (volume + folder) with per-user read-write or read-only access over WebDAV and SFTP; show the addresses and how to connect. |
@@ -94,7 +94,7 @@ its REST API, and the React web application served from it.
 | Session | `GET /api/state` (includes how people sign in), `POST /api/setup`, `POST /api/login`, `POST /api/logout`, `GET /api/me` |
 | Provider sign-in | `GET /api/auth/oidc/start?reauth=1&return=<page>`, `GET /api/auth/oidc/callback`, `GET /api/auth/link?token=` (all redirect back to the web application, with `error=` or `confirmed=1` in the page's query) |
 | Own shares | `GET /api/me/shares`, `POST /api/me/share-password`, `POST/DELETE /api/me/smb-password` (any signed-in user) |
-| Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
+| Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `POST /api/accounts/{name}/google` (sign in again), `PUT /api/accounts/{name}/credentials`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
 | Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `GET /api/pool/lost`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` (`quota`, `snapshots` schedule; either alone) |
 | Snapshots | `GET /api/volumes/{name}/snapshots?held=true` (newest first; `held` reads every file record, so only when asked), `POST /api/volumes/{name}/snapshots`, `DELETE /api/volumes/{name}/snapshots/{id}` (409 `locked`), `POST /api/files/{volume}/restore`; `?snapshot=<id>` on the file listing and download reads that snapshot |
@@ -124,6 +124,7 @@ its REST API, and the React web application served from it.
 | Users: validation, last administrator protected, password change ends sessions and cached share sign-ins | `server.TestUsers` |
 | Accounts: providers and fields, probe reports space and existing pools, duplicates by name or storage, unreachable providers, refresh records failures, limits | `server.TestProvidersAndAccounts` |
 | Google sign-in: client settings, state single-use, bound to the admin, expiring; domain from the email | `server.TestGoogleAccounts`, `httpapi.TestGoogleSignInRedirects` |
+| New credentials (ADR-0042): a Drive account signed in again as itself, its address suggested, another Google account refused; an account's new key, other storage, a refused key and one that sees none of the pool's data refused, the new one used at once | `server.TestGoogleSignInAgain`, `server.TestChangeCredentials`, `httpapi.TestGoogleSignInRedirects` |
 | Without a pool, every pool operation says so | `server.TestNoPoolYet` |
 | Pool: create, profiles available by account count, volumes, grow with an open file surviving the swap, drain, refuse draining below need, remove, scrub | `server.TestPoolLifecycle` |
 | Restart reopens the pool; a missing placement database is an error | `server.TestRestartReopensPool` |

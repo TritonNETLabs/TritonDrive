@@ -117,10 +117,16 @@ func (b *bench) report(name string) Account {
 	return a
 }
 
+// minio is an S3 client for an account with its first key; keyed with a
+// key given.
 func (b *bench) minio(name string) *minio.Client {
-	b.t.Helper()
 	a := b.account(name)
-	c, err := minio.New(b.s3, &minio.Options{Creds: credentials.NewStaticV4(a.AccessKey, a.SecretKey, ""),
+	return b.keyed(a.AccessKey, a.SecretKey)
+}
+
+func (b *bench) keyed(access, secret string) *minio.Client {
+	b.t.Helper()
+	c, err := minio.New(b.s3, &minio.Options{Creds: credentials.NewStaticV4(access, secret, ""),
 		Region: "us-east-1", BucketLookup: minio.BucketLookupPath, MaxRetries: 1})
 	if err != nil {
 		b.t.Fatal(err)

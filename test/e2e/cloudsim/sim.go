@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,16 +16,21 @@ import (
 type Sim struct {
 	accounts []*account
 	byName   map[string]*account
-	byKey    map[string]*account // S3 accounts by access key
 	byEmail  map[string]*account // Drive accounts by address
+
+	keyMu sync.Mutex
+	byKey map[string]*account // S3 accounts by active access key
 
 	google *google // Google's OAuth and tokens, for Drive accounts
 }
 
-// account is one account: what the topology made it, and its state.
+// account is one account: what the topology made it, and its state. Its
+// credentials -- AccessKey, SecretKey, RefreshToken -- change, under mu, as
+// keys are replaced and grants revoked.
 type account struct {
 	Account
 	store store
+	owner string // an S3 account's identity, which owns its bucket: its first access key
 
 	requests, deletes, bytesIn, bytesOut atomic.Int64
 
@@ -52,6 +58,7 @@ func New(accounts []Account, dir string) (*Sim, error) {
 		case KindS3:
 			a.store = &dirStore{root: filepath.Join(dir, "s3", info.Bucket), versions: filepath.Join(dir, "versions", info.Name),
 				skip: map[string]bool{".sgwtmp": true}}
+			a.owner = info.AccessKey
 			s.byKey[info.AccessKey] = a
 		case KindDrive:
 			ds, err := openDrive(filepath.Join(dir, "drive", info.Name))
@@ -154,8 +161,8 @@ func (a *account) fault(kind string) {
 
 // report is the account as the control API shows it.
 func (a *account) report() Account {
-	r := a.Account
 	a.mu.Lock()
+	r := a.Account
 	r.Conditions, r.Revoked = a.cond, a.revoked
 	if a.outage.active(time.Now()) {
 		o := *a.outage
@@ -172,6 +179,38 @@ func (a *account) report() Account {
 		r.Stored, r.Objects = a.store.usage()
 	}
 	return r
+}
+
+// keyed finds the S3 account an access key is active for, and the key's
+// secret: nil for a key that does not exist, or no longer does.
+func (s *Sim) keyed(access string) (*account, string) {
+	s.keyMu.Lock()
+	a := s.byKey[access]
+	s.keyMu.Unlock()
+	if a == nil {
+		return nil, ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.AccessKey != access {
+		return nil, ""
+	}
+	return a, a.SecretKey
+}
+
+// newKey gives an S3 account a new access key and deletes the old one, as
+// an administrator does who replaces a key: requests signed with the old
+// key are refused from then on, as made with a key that does not exist
+// (InvalidAccessKeyId). The account keeps its bucket.
+func (s *Sim) newKey(a *account) {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(s.byKey, a.AccessKey)
+	a.AccessKey = "SIM" + strings.ToUpper(random(8))
+	a.SecretKey = random(20)
+	s.byKey[a.AccessKey] = a
 }
 
 // account finds one by name.

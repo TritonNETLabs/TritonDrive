@@ -64,9 +64,16 @@ func TestControl(t *testing.T) {
 	if r := b.report("disk-1"); r.Revoked {
 		t.Error("a disk account revoked")
 	}
-	tok := ""
+	// A Drive account's grant comes back only by signing in again.
 	b.ctl("DELETE", "/accounts/drive-2/revoked", "", 200)
-	tok = b.tokenFor("drive-2")
+	if r := b.report("drive-2"); !r.Revoked {
+		t.Error("a Drive account's revocation lifted")
+	}
+	status, res := b.exchange(b.signIn("drive-2@cloudsim.test"))
+	tok, _ := res["access_token"].(string)
+	if status != 200 || tok == "" {
+		t.Fatalf("drive-2 signed in again: %d %v", status, res)
+	}
 	b.gcall("GET", "/drive/v3/about", tok, nil)
 	metrics := string(b.ctl("GET", "/metrics", "", 200))
 	for _, want := range []string{

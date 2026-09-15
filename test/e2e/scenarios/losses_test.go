@@ -364,35 +364,92 @@ func TestLossAccountFull(t *testing.T) {
 	readCold(r, set, "losses/full", "read the files written while s3-3 was full", true)
 }
 
-// TestLossDriveCredentialsRevoked: a Drive account's access is revoked:
-// Google answers invalid_grant. The pool page says Google refuses it
+// TestLossDriveCredentialsRevoked: Google revokes TritonDrive's access to
+// a Drive account -- its user removed the app, say -- and answers
+// invalid_grant, for good. The pool page says Google refuses it
 // (ADR-0041); files go on being written to the others, and the data set
-// reads, rebuilt from them. Its access given back and the account
-// refreshed, it is healthy, and so is the pool. (cloudsim takes the old
-// refresh token back; Google would not, and TritonDrive cannot yet sign an
-// account in use in again.)
+// reads, rebuilt from them. Refreshing the account does not end the
+// refusal, and signing it in again as another Google account is refused
+// and changes nothing. Signed in again as itself, the Google account
+// TritonDrive suggests, it is healthy at once, the files written meanwhile
+// read, and it takes new data again (ADR-0042).
 func TestLossDriveCredentialsRevoked(t *testing.T) {
 	r, set := lossStart(t, "drive-2 revoked")
-	revoked(r, set, "drive-2")
-}
-
-// TestLossS3CredentialsRevoked: an S3 account's key is revoked: S3 answers
-// InvalidAccessKeyId. As for Drive; the key given back, the account is
-// healthy again.
-func TestLossS3CredentialsRevoked(t *testing.T) {
-	r, set := lossStart(t, "s3-1 revoked")
-	revoked(r, set, "s3-1")
-}
-
-// revoked revokes an account's credentials, checks TritonDrive works on
-// without it and says so within a minute, then gives them back and has
-// TritonDrive refresh the account, which ends the refusal.
-func revoked(r *runner.Run, set runner.Set, name string) {
-	r.T.Helper()
+	const name = "drive-2"
+	own, err := r.B.CloudAccount(r.Ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	other, err := r.B.CloudAccount(r.Ctx, "drive-1")
+	if err != nil {
+		r.Fatalf("drive-1: %v", err)
+	}
 	if err := r.B.Revoke(r.Ctx, name, true); err != nil {
 		r.Fatalf("revoking %s: %v", name, err)
 	}
-	r.T.Cleanup(func() { bench.Revoke(context.Background(), name, false) })
+	t.Cleanup(func() {
+		if t.Failed() {
+			bench.SignInDriveAgain(context.Background(), name, "")
+		}
+	})
+	written := refused(r, set, name)
+
+	hint, err := r.B.SignInDriveAgain(r.Ctx, name, other.Email)
+	if hint != own.Email {
+		r.Errorf("signing %s in again, TritonDrive suggests the Google account %q, not its own, %s", name, hint, own.Email)
+	}
+	if err == nil || !strings.Contains(err.Error(), own.Email) {
+		r.Errorf("signing %s in again as another Google account, %s: %v; want refused, naming %s", name, other.Email, err, own.Email)
+	}
+	stillRefused(r, name, "signed in again as another Google account")
+
+	if _, err := r.B.SignInDriveAgain(r.Ctx, name, ""); err != nil {
+		r.Fatalf("signing %s in again: %v", name, err)
+	}
+	renewed(r, name, written)
+}
+
+// TestLossS3CredentialsRevoked: an S3 account's key is replaced at the
+// provider, the old one deleted: S3 answers InvalidAccessKeyId to it. As
+// for Drive, TritonDrive works on without the account and says S3 refuses
+// it, and refreshing the account does not end that. The new key mistyped
+// is refused and changes nothing; the new key given, the account is
+// healthy at once, the files written meanwhile read, and it takes new data
+// again (ADR-0042).
+func TestLossS3CredentialsRevoked(t *testing.T) {
+	r, set := lossStart(t, "s3-1 revoked")
+	const name = "s3-1"
+	key, err := r.B.NewS3Key(r.Ctx, name)
+	if err != nil {
+		r.Fatalf("a new key for %s: %v", name, err)
+	}
+	newKey := map[string]string{"access_key": key.AccessKey, "secret_key": key.SecretKey}
+	t.Cleanup(func() {
+		if t.Failed() {
+			bench.ChangeCredentials(context.Background(), name, newKey)
+		}
+	})
+	written := refused(r, set, name)
+
+	mistyped := map[string]string{"access_key": key.AccessKey, "secret_key": key.SecretKey[1:] + "x"}
+	if err := r.B.ChangeCredentials(r.Ctx, name, mistyped); err == nil {
+		r.Errorf("%s's new key, mistyped, accepted", name)
+	}
+	stillRefused(r, name, "given the new key mistyped")
+
+	if err := r.B.ChangeCredentials(r.Ctx, name, newKey); err != nil {
+		r.Fatalf("giving %s its new key: %v", name, err)
+	}
+	renewed(r, name, written)
+}
+
+// refused checks TritonDrive works on without an account the provider
+// refuses the credentials of, and says so within a minute: the data set
+// reads, files are written, to the others, and the pool page shows the
+// account refused. Refreshing the account does not end it. It returns the
+// files written.
+func refused(r *runner.Run, set runner.Set, name string) runner.Set {
+	r.T.Helper()
 	readCold(r, set, lossFolder, "read every file, "+name+" revoked", true)
 	written, err := writeSet(r, "losses/"+name+"-revoked", numbered("revoked", 20, 1<<20))
 	if err != nil {
@@ -405,17 +462,53 @@ func revoked(r *runner.Run, set runner.Set, name string) {
 	if h.Health != "attention" {
 		r.Errorf("with %s refusing its credentials the pool page says %q, not attention: %s", name, h.Health, h)
 	}
-	if err := r.B.Revoke(r.Ctx, name, false); err != nil {
-		r.Fatalf("giving %s's credentials back: %v", name, err)
-	}
 	if err := r.B.RefreshAccount(r.Ctx, name); err != nil {
 		r.Fatalf("refreshing %s: %v", name, err)
+	}
+	stillRefused(r, name, "refreshed")
+	return written
+}
+
+// stillRefused checks the pool page still shows an account refused.
+func stillRefused(r *runner.Run, name, when string) {
+	r.T.Helper()
+	h := health(r)
+	if a, _ := h.Account(name); a.Healthy || a.Problem == nil || a.Problem.Kind != "refused" {
+		r.Errorf("%s, %s is not shown refused: %s", when, name, h)
+	}
+}
+
+// renewed checks an account given new credentials is healthy at once,
+// then the pool; that the files written while it was refused read; and
+// that it takes new data again.
+func renewed(r *runner.Run, name string, written runner.Set) {
+	r.T.Helper()
+	h := health(r)
+	r.Record(runner.Measure{What: "the pool page, " + name + " given new credentials: " + h.String()})
+	if a, _ := h.Account(name); !a.Healthy || a.Problem != nil || a.Error != "" {
+		r.Errorf("given new credentials, %s is not healthy at once: %s", name, h)
 	}
 	r.Measure("until healthy, "+name+" back", 0, 0, func() (runner.Ops, error) {
 		_, _, err := r.B.WaitHealthy(r.Ctx, 20*time.Minute)
 		return nil, err
 	})
 	readCold(r, written, "losses/"+name+"-revoked", "read the files written while "+name+" was revoked", true)
+	before, err := r.B.CloudAccount(r.Ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	if _, err := writeSet(r, "losses/"+name+"-renewed", numbered("renewed", 20, 1<<20)); err != nil {
+		r.Fatalf("writing with %s given new credentials: %v", name, err)
+	}
+	after, err := r.B.CloudAccount(r.Ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	took := after.Counters.BytesIn - before.Counters.BytesIn
+	r.Record(runner.Measure{What: fmt.Sprintf("%s given new credentials took %d bytes of the files written after", name, took)})
+	if took <= 0 {
+		r.Errorf("given new credentials, %s took none of the files written after", name)
+	}
 }
 
 // TestLossKilledMidUpload: TritonDrive's process is killed -- no shutdown --

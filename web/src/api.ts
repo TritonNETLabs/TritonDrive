@@ -135,6 +135,8 @@ export interface Field {
   required: boolean;
   placeholder?: string;
   help?: string;
+  /** Part of the account's credentials, which can be changed (ADR-0042). */
+  credential?: boolean;
 }
 
 export interface Provider {
@@ -557,6 +559,11 @@ export const api = {
   traffic: (name: string, days: number) => request<Day[]>("GET", `/api/accounts/${enc(name)}/traffic?days=${days}`),
   deleteAccount: (name: string) => request<void>("DELETE", `/api/accounts/${enc(name)}`),
   startGoogle: (name: string, quota: number) => request<{ url: string }>("POST", "/api/accounts/google", { name, quota }),
+  /** startGoogleAgain signs a Drive account in again, for new credentials (ADR-0042). */
+  startGoogleAgain: (name: string) => request<{ url: string }>("POST", `/api/accounts/${enc(name)}/google`),
+  /** changeCredentials gives an account new credentials for the same storage; settings left out keep their values. */
+  changeCredentials: (name: string, settings: Record<string, string>) =>
+    request<Account>("PUT", `/api/accounts/${enc(name)}/credentials`, { settings }),
   google: () => request<GoogleSettings>("GET", "/api/settings/google"),
   setGoogle: (client_id: string, client_secret: string) =>
     request<void>("PUT", "/api/settings/google", { client_id, client_secret }),

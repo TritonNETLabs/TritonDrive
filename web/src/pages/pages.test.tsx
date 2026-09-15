@@ -288,7 +288,7 @@ describe("Accounts", () => {
     expect(within(drive).getByText(/Google refuses this account's sign-in \(first refused 5 min ago\): Google refused the account's credentials\. New data goes to the other accounts/)).toBeInTheDocument();
     const key = screen.getByRole("article", { name: "s3-1" });
     expect(within(key).getByText("Key refused")).toBeInTheDocument();
-    expect(within(key).getByText(/refuses this account's key .*InvalidAccessKeyId.*Check that the access key is still active/)).toBeInTheDocument();
+    expect(within(key).getByText(/refuses this account's key .*InvalidAccessKeyId.*give TritonDrive the new one/)).toBeInTheDocument();
     const hung = screen.getByRole("article", { name: "s3-2" });
     expect(within(hung).getByText("Unreachable")).toBeInTheDocument();
     expect(within(hung).getByText(/Not answering \(first failed 5 min ago\): no answer within 20s\. New data goes to the other accounts, and reads use the other copies/)).toBeInTheDocument();
@@ -298,6 +298,85 @@ describe("Accounts", () => {
     const outside = screen.getByRole("article", { name: "disk2" });
     expect(within(outside).getByText("Not in pool")).toBeInTheDocument();
     expect(within(outside).queryByText(/lack of space/)).not.toBeInTheDocument();
+  });
+
+  it("signs a refused Drive account in again from its card, and says so on its return (ADR-0042)", async () => {
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
+    const since = new Date(Date.now() - 5 * 60_000).toISOString();
+    const calls = fakeServer({
+      "GET /api/accounts": [
+        account("drive-1", { provider: "gdrive", domain: "google/one@example.com", in_pool: true, healthy: false, problem: { kind: "refused", since, message: "invalid_grant" } }),
+        account("disk1", { in_pool: true }),
+      ],
+      "GET /api/providers": [google, folder],
+      "POST /api/accounts/drive-1/google": { url: "https://accounts.google.com/o?login_hint=one%40example.com" },
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const drive = await screen.findByRole("article", { name: "drive-1" });
+    expect(within(drive).getByText(/Sign in again as the same Google account/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(drive).getByRole("button", { name: "Sign in again" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o?login_hint=one%40example.com"));
+    expect(calls.some((c) => c.method === "POST" && c.path === "/api/accounts/drive-1/google")).toBe(true);
+    // From the menu too, and only for Drive accounts.
+    await pick(user, "Actions for drive-1", "Sign in again");
+    await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
+    await user.click(screen.getByRole("button", { name: "Actions for disk1" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: /Sign in again|Change/ })).not.toBeInTheDocument();
+  });
+
+  it("says a Drive account is signed in again once Google sends the browser back", async () => {
+    fakeServer({ "GET /api/accounts": [account("drive-1", { provider: "gdrive", in_pool: true })], "GET /api/providers": [google] });
+    render(<Accounts query={new URLSearchParams("signed_in=drive-1")} />);
+    expect(await screen.findByText(/“drive-1” is signed in again/)).toBeInTheDocument();
+  });
+
+  it("gives an S3 account a new key, checked before it is saved (ADR-0042)", async () => {
+    const s3keys: Provider = {
+      ...s3,
+      fields: [
+        { key: "endpoint", label: "Endpoint", kind: "text", required: true },
+        { key: "access_key", label: "Access key ID", kind: "text", required: true, credential: true },
+        { key: "secret_key", label: "Secret access key", kind: "secret", required: true, credential: true },
+      ],
+    };
+    const since = new Date(Date.now() - 5 * 60_000).toISOString();
+    const refused = account("s3-1", {
+      provider: "s3", domain: "s3/s3.example.com/b", in_pool: true, healthy: false, details: { endpoint: "s3.example.com", access_key: "OLDKEY" },
+      problem: { kind: "refused", since, message: "InvalidAccessKeyId" },
+    });
+    let list = [refused];
+    let tries = 0;
+    const calls = fakeServer({
+      "GET /api/accounts": () => list,
+      "GET /api/providers": [s3keys],
+      "PUT /api/accounts/s3-1/credentials": () => {
+        if (++tries === 1) return apiError(400, "these settings name other storage", "invalid");
+        list = [account("s3-1", { provider: "s3", domain: "s3/s3.example.com/b", in_pool: true, details: { endpoint: "s3.example.com", access_key: "NEWKEY" } })];
+        return list[0];
+      },
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const card = await screen.findByRole("article", { name: "s3-1" });
+    const user = userEvent.setup();
+    await user.click(within(card).getByRole("button", { name: "Change key" }));
+    const dialog = screen.getByRole("dialog", { name: "New key for s3-1" });
+    expect(within(dialog).queryByLabelText(/Endpoint/)).not.toBeInTheDocument(); // only the key
+    const id = within(dialog).getByLabelText(/Access key ID/);
+    expect(id).toHaveValue("OLDKEY");
+    await user.clear(id);
+    await user.type(id, "NEWKEY");
+    await user.type(within(dialog).getByLabelText(/Secret access key/), "s3cr3t");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("other storage");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([
+      { settings: { access_key: "NEWKEY", secret_key: "s3cr3t" } },
+      { settings: { access_key: "NEWKEY", secret_key: "s3cr3t" } },
+    ]);
+    await waitFor(() => expect(within(screen.getByRole("article", { name: "s3-1" })).queryByText("Key refused")).not.toBeInTheDocument());
   });
 });
 

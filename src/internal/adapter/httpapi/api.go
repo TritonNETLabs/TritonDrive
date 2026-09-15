@@ -84,6 +84,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/accounts/test", a.testAccount)
 	auth("POST /api/accounts/google", a.startGoogle)
 	auth("POST /api/accounts/{name}/refresh", a.refreshAccount)
+	auth("POST /api/accounts/{name}/google", a.startGoogleAgain)
+	auth("PUT /api/accounts/{name}/credentials", a.changeCredentials)
 	auth("POST /api/accounts/{name}/speedtest", a.speedTest)
 	auth("GET /api/performance", a.performance)
 	auth("PATCH /api/accounts/{name}", a.patchAccount)
@@ -588,6 +590,18 @@ func (a *API) refreshAccount(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, v, err)
 }
 
+// changeCredentials gives an account new credentials for the same storage
+// (ADR-0042): {"settings": {...}}, settings left out keeping their values.
+func (a *API) changeCredentials(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Settings map[string]string `json:"settings"`
+	}
+	if decode(w, r, &body) {
+		v, err := a.S.ChangeCredentials(r.Context(), r.PathValue("name"), body.Settings)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
 // speedTest measures an account now; it takes seconds to minutes. A test
 // that ran but failed is still a result (its error says why).
 func (a *API) speedTest(w http.ResponseWriter, r *http.Request) {
@@ -627,6 +641,12 @@ func (a *API) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.DeleteAccount(r.Context(), r.PathValue("name")))
 }
 
+// startGoogleAgain begins signing a Drive account in again (ADR-0042).
+func (a *API) startGoogleAgain(w http.ResponseWriter, r *http.Request) {
+	u, err := a.S.StartGoogleAgain(r.Context(), userOf(r).Name, r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]string{"url": u}, err)
+}
+
 func (a *API) startGoogle(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Name  string `json:"name"`
@@ -645,8 +665,10 @@ func (a *API) googleCallback(w http.ResponseWriter, r *http.Request) {
 	dest := "/#/accounts?"
 	if e := q.Get("error"); e != "" {
 		dest += "error=" + url.QueryEscape("Google sign-in was not completed: "+e)
-	} else if acct, err := a.S.FinishGoogle(r.Context(), userOf(r).Name, q.Get("state"), q.Get("code")); err != nil {
+	} else if acct, again, err := a.S.FinishGoogle(r.Context(), userOf(r).Name, q.Get("state"), q.Get("code")); err != nil {
 		dest += "error=" + url.QueryEscape(err.Error())
+	} else if again {
+		dest += "signed_in=" + url.QueryEscape(acct.Name)
 	} else {
 		dest += "added=" + url.QueryEscape(acct.Name)
 	}

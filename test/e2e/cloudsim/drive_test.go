@@ -66,9 +66,22 @@ func (b *bench) grant(v url.Values) (int, map[string]any) {
 	return resp.StatusCode, out
 }
 
+// refresh asks for an access token with a Drive account's refresh token
+// now; refreshWith with a given one.
 func (b *bench) refresh(name string) (int, map[string]any) {
+	return b.refreshWith(b.report(name).RefreshToken)
+}
+
+func (b *bench) refreshWith(refresh string) (int, map[string]any) {
 	c := b.sim.Google()
-	return b.grant(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {b.account(name).RefreshToken},
+	return b.grant(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh},
+		"client_id": {c.ClientID}, "client_secret": {c.ClientSecret}})
+}
+
+// exchange trades a sign-in's authorization code for tokens.
+func (b *bench) exchange(code string) (int, map[string]any) {
+	c := b.sim.Google()
+	return b.grant(url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://nas.example/api/oauth/google/callback"},
 		"client_id": {c.ClientID}, "client_secret": {c.ClientSecret}})
 }
 
@@ -416,29 +429,63 @@ func TestDriveFaults(t *testing.T) {
 		}
 	})
 	t.Run("revoked", func(t *testing.T) {
+		old, oldTok := b.report("drive-1").RefreshToken, tok
 		b.ctl("PUT", "/accounts/drive-1/revoked", "", 200)
 		if status, out := about(tok); status != 401 || reason(out) != "authError" {
-			t.Errorf("a revoked account's token: %d %s", status, out)
+			t.Errorf("a revoked grant's access token: %d %s", status, out)
 		}
-		if status, res := b.refresh("drive-1"); status != 400 || res["error"] != "invalid_grant" {
-			t.Errorf("a revoked account's refresh: %d %v", status, res)
+		revoked := func(what string) {
+			t.Helper()
+			if status, res := b.refreshWith(old); status != 400 || res["error"] != "invalid_grant" || res["error_description"] != "Token has been expired or revoked." {
+				t.Errorf("%s, the old refresh token: %d %v", what, status, res)
+			}
 		}
+		revoked("revoked")
 		if status, _ := b.refresh("drive-2"); status != 200 {
 			t.Errorf("another account's refresh: %d", status)
 		}
+		if r := b.report("drive-1"); !r.Revoked || r.RefreshToken != "" {
+			t.Errorf("revoked: reported revoked %v, refresh token %q", r.Revoked, r.RefreshToken)
+		}
+		// Google's revocations are for good: lifting it gives nothing back.
 		b.ctl("DELETE", "/accounts/drive-1/revoked", "", 200)
+		if status, _ := about(tok); status != 401 {
+			t.Errorf("lifted, the old access token: %d", status)
+		}
+		revoked("lifted")
+		if r := b.report("drive-1"); !r.Revoked {
+			t.Error("lifted: reported not revoked")
+		}
+		// Signing in again consents again: a new grant, with a new refresh
+		// token.
+		status, res := b.exchange(b.signIn("drive-1@cloudsim.test"))
+		fresh, _ := res["refresh_token"].(string)
+		if status != 200 || fresh == "" || fresh == old {
+			t.Fatalf("signed in again: %d %v", status, res)
+		}
+		if r := b.report("drive-1"); r.Revoked || r.RefreshToken != fresh {
+			t.Errorf("signed in again: reported revoked %v, refresh token %q", r.Revoked, r.RefreshToken)
+		}
+		revoked("signed in again")
+		if status, _ := about(oldTok); status != 401 {
+			t.Errorf("signed in again, the revoked grant's access token: %d", status)
+		}
+		tok = b.tokenFor("drive-1")
 		if status, _ := about(tok); status != 200 {
-			t.Errorf("restored: %d", status)
+			t.Errorf("signed in again, a new access token: %d", status)
 		}
-		// Signing in again consents again.
+		// A sign-in whose code is traded only after the grant was revoked
+		// again gets nothing.
+		code := b.signIn("drive-1@cloudsim.test")
 		b.ctl("PUT", "/accounts/drive-1/revoked", "", 200)
-		b.signIn("drive-1@cloudsim.test")
-		if status, _ := b.refresh("drive-1"); status != 200 {
-			t.Errorf("after a new sign-in: %d", status)
+		if status, res := b.exchange(code); status != 400 || res["error"] != "invalid_grant" {
+			t.Errorf("a code traded after a revocation: %d %v", status, res)
 		}
-		if r := b.report("drive-1"); r.Revoked {
-			t.Error("still reported revoked")
+		status, res = b.exchange(b.signIn("drive-1@cloudsim.test"))
+		if status != 200 || res["refresh_token"] == fresh {
+			t.Fatalf("signed in once more: %d %v", status, res)
 		}
+		tok = res["access_token"].(string)
 	})
 	t.Run("quota", func(t *testing.T) {
 		defer b.ctl("DELETE", "/accounts/drive-1/conditions", "", 200)

@@ -27,10 +27,10 @@ export function troubleText(a: Account): string | null {
   if (p?.kind === "refused") {
     const when = `first refused ${agoInSentence(p.since)}`;
     if (a.provider === "gdrive")
-      return `Google refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Check that the Google account still exists and still allows TritonDrive access.`;
+      return `Google refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Sign in again as the same Google account to give TritonDrive access back.`;
     if (a.provider === "s3")
-      return `The provider refuses this account's key (${when})${said}. New data goes to the other accounts. Check that the access key is still active and may use the bucket.`;
-    return `The provider refuses this account's credentials (${when})${said}. New data goes to the other accounts.`;
+      return `The provider refuses this account's key (${when})${said}. New data goes to the other accounts. If the key was replaced or deleted, give TritonDrive the new one; otherwise check that it is active and may use the bucket.`;
+    return `The provider refuses this account's credentials (${when})${said}. New data goes to the other accounts. Give TritonDrive new ones if they changed.`;
   }
   if (!a.healthy) {
     const when = p ? ` (first failed ${agoInSentence(p.since)})` : "";

@@ -49,15 +49,16 @@ func TestCloudsim(t *testing.T) {
 		})
 	})
 
-	t.Run("SignIn", func(t *testing.T) {
+	// signIn signs in to the account as Google's sign-in does, suggesting
+	// its address, for which cloudsim consents at once, and returns the
+	// refresh token.
+	signIn := func(t *testing.T) string {
+		t.Helper()
 		cfg := OAuthConfig(g.ClientID, g.ClientSecret, "https://nas.example/api/oauth/google/callback", g.TokenURL)
 		cfg.Endpoint.AuthURL = g.AuthURL
-		u, _ := url.Parse(AuthCodeURL(cfg, "state-1"))
-		q := u.Query()
-		q.Set("login_hint", a.Email) // cloudsim consents for the account named
-		u.RawQuery = q.Encode()
+		u := AuthCodeURL(cfg, "state-1", a.Email)
 		hc := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := hc.Get(u.String())
+		resp, err := hc.Get(u)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -67,8 +68,14 @@ func TestCloudsim(t *testing.T) {
 			t.Fatalf("sign-in: %s, to %v", resp.Status, back)
 		}
 		refresh, email, err := Exchange(ctx, cfg, back.Query().Get("code"), settings["api_base"])
-		if err != nil || refresh != a.RefreshToken || !strings.EqualFold(email, a.Email) {
-			t.Errorf("Exchange = %q, %q, %v", refresh, email, err)
+		if err != nil || !strings.EqualFold(email, a.Email) {
+			t.Fatalf("Exchange = %q, %q, %v", refresh, email, err)
+		}
+		return refresh
+	}
+	t.Run("SignIn", func(t *testing.T) {
+		if refresh := signIn(t); refresh != a.RefreshToken {
+			t.Errorf("signed in, the refresh token is %q, not the account's", refresh)
 		}
 	})
 
@@ -144,6 +151,21 @@ func TestCloudsim(t *testing.T) {
 			err := get(ctx, open(t))
 			if !errors.Is(err, backend.ErrCredentials) || !strings.Contains(err.Error(), "refused the account's credentials") {
 				t.Errorf("Get, signing in to a revoked account = %v", err)
+			}
+			// Google's revocations are for good: the account signs in
+			// again, for a new refresh token (ADR-0042).
+			sim.Unrevoke(a.Name)
+			if err := get(ctx, open(t)); !errors.Is(err, backend.ErrCredentials) {
+				t.Errorf("Get with a revoked grant's refresh token, the revocation lifted = %v", err)
+			}
+			refresh := signIn(t)
+			if refresh == "" || refresh == settings["refresh_token"] {
+				t.Fatalf("signed in again, the refresh token is %q", refresh)
+			}
+			settings["refresh_token"] = refresh
+			b = open(t)
+			if err := get(ctx, b); err != nil {
+				t.Errorf("Get, signed in again = %v", err)
 			}
 		})
 		t.Run("deleted", func(t *testing.T) {

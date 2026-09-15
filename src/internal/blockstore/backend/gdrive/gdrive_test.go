@@ -234,9 +234,10 @@ func TestCredentialsAndNetworkErrors(t *testing.T) {
 func TestSignIn(t *testing.T) {
 	d := newFakeDrive(t)
 	cfg := OAuthConfig("cid", "secret", "https://nas.example/api/oauth/google/callback", d.srv.URL+"/token")
-	u, _ := url.Parse(AuthCodeURL(cfg, "state-123"))
+	u, _ := url.Parse(AuthCodeURL(cfg, "state-123", "someone@example.com"))
 	q := u.Query()
-	if q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("scope") != Scope || q.Get("state") != "state-123" {
+	if q.Get("access_type") != "offline" || q.Get("prompt") != "consent" || q.Get("scope") != Scope || q.Get("state") != "state-123" ||
+		q.Get("login_hint") != "someone@example.com" {
 		t.Fatalf("auth URL = %s", u)
 	}
 	rt, email, err := Exchange(ctx, cfg, "good-code", d.srv.URL)

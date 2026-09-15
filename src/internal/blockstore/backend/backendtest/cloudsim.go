@@ -112,11 +112,20 @@ func (c *Cloudsim) Outage(t *testing.T, account, mode string) {
 	t.Cleanup(func() { c.call("DELETE", "/accounts/"+account+"/outage", "", nil) })
 }
 
-// Revoke refuses an account's credentials until the test ends.
+// Revoke refuses an account's credentials until the test ends: an S3
+// account's key is accepted again then. A Drive account's grant is revoked
+// for good, as Google's are: only signing in again gives it a new one.
 func (c *Cloudsim) Revoke(t *testing.T, account string) {
 	t.Helper()
 	c.call("PUT", "/accounts/"+account+"/revoked", "", nil)
-	t.Cleanup(func() { c.call("DELETE", "/accounts/"+account+"/revoked", "", nil) })
+	t.Cleanup(func() { c.Unrevoke(account) })
+}
+
+// Unrevoke lifts a revocation: an S3 account's key is accepted again; a
+// Drive account's revoked grant stays revoked.
+func (c *Cloudsim) Unrevoke(account string) {
+	c.t.Helper()
+	c.call("DELETE", "/accounts/"+account+"/revoked", "", nil)
 }
 
 // Wipe empties an account.
