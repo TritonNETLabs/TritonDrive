@@ -5,10 +5,10 @@
 | Target | Contents | Used for |
 | --- | --- | --- |
 | `dev` | Go toolchain (with gcc, for `-race`), modules, sources | Tests and tooling, locally and in CI |
-| `shares` | Go toolchain, Samba, smbclient and getfattr/setfattr; sources mounted | The FUSE and SMB tests, as root with `/dev/fuse` |
+| `shares` | Go toolchain, Samba (Debian 13's, as `runtime-smb`), smbclient and getfattr/setfattr; sources mounted | The FUSE and SMB tests, as root with `/dev/fuse` |
 | `web` | Node 24; `npm ci` and the web application's production build | Intermediate |
 | `build` | Static binaries, `CGO_ENABLED=0`, with the web build embedded | Intermediate |
-| `runtime-smb` | `tritond` with Samba and tini on Debian, running as root, about 370 MB; `TD_SMB=on` (ADR-0020); linux/amd64 and linux/arm64 | Deployment with SMB shares (tags ending in `-smb`) |
+| `runtime-smb` | `tritond` with Samba and tini on Debian 13, whose Samba needs no Python, running as root, about 310 MB (81 MB compressed); `TD_SMB=on` (ADR-0020); linux/amd64 and linux/arm64 | Deployment with SMB shares (tags ending in `-smb`) |
 | `runtime` | `tritond` and `tritonctl` on distroless (nonroot), about 40 MB, health check included; linux/amd64 and linux/arm64. The last stage, so the default | Deployment |
 
 The toolchain stages run on the build machine's platform and cross-compile,

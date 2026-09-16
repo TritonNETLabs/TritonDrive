@@ -198,7 +198,6 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - Not done yet, in rough priority order:
   - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
     macOS's NFSv4.1 client is untested.
-  - A smaller SMB image (Samba pulls in Python; about 370 MB).
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance

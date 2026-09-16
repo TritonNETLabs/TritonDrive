@@ -125,7 +125,9 @@ name. A spike on a patched mount decided three things:
 The mount shows owners and groups (nobody's for none), keeps modes 0666 and
 0777 (`validate_mode = no` covers snapshots' read-only modes), lets owners
 change by the rules (`nfs4:chown = yes`; Samba sets a new file's group to
-the caller's Unix group, which changes nothing), and answers `access(2)`
+the caller's Unix group, which changes nothing; `fruit:ignore_zero_aces =
+no`, as Samba 4.22.6's Mac support otherwise ignores a new owner sent alone,
+an ACL without entries, while reporting success), and answers `access(2)`
 from the ACL. Samba checks the ACLs itself, and the mount checks them
 again. Groups become Unix groups (`tdg-<name>`) in `/etc/group` with their
 members, so Samba's sessions are in them; a change of members applies at

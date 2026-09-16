@@ -137,6 +137,11 @@ func renderConf(p paths, mount string, port int, users []adapter.SMBUser, shares
 	fruit:resource = file
 	fruit:wipe_intentionally_left_blank_rfork = yes
 	fruit:delete_empty_adfiles = yes
+	# A new owner or group sent alone is set. Since Samba 4.22.6, fruit
+	# ignores any security descriptor sent without ACL entries -- meant for
+	# Macs that send an empty ACL -- and an owner alone has none: taking
+	# ownership would report success and change nothing (ADR-0026).
+	fruit:ignore_zero_aces = no
 	# A client's flush stores its writes; files Samba keeps open are also
 	# stored when their writes pause.
 	strict sync = yes

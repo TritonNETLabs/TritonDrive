@@ -37,10 +37,11 @@ CMD ["make", "check"]
 # attr brings getfattr and setfattr, for the extended attribute tests;
 # python3-impacket an SMB client that takes byte-range locks, for the lock
 # tests (ADR-0028); nfs4-acl-tools reads and sets ACLs through Linux's NFSv4
-# client (ADR-0031).
-FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS shares
+# client (ADR-0031). Debian 13 and the same Samba packages as runtime-smb,
+# so the tests run the Samba that ships.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS shares
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba samba-vfs-modules smbclient attr python3-impacket nfs4-acl-tools \
+ && apt-get install -y --no-install-recommends samba samba-vfs-glusterfs smbclient attr python3-impacket nfs4-acl-tools \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV GOFLAGS=-buildvcs=false
@@ -66,12 +67,15 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # smbd as each SMB user's own account, so it runs as root and needs
 # /dev/fuse and CAP_SYS_ADMIN: deployments/compose.smb.yaml shows how. tini
 # reaps the processes Samba leaves behind. Keep /run/tritondrive on a
-# tmpfs: Samba's password file lives there. samba-vfs-modules brings
-# shadow_copy2, which shows volume snapshots as Windows' Previous Versions
-# (ADR-0021).
-FROM debian:bookworm-slim AS runtime-smb
+# tmpfs: Samba's password file lives there. Debian 13's Samba file server
+# comes without Python, which only Samba's administration tools need: the
+# image is about a quarter smaller than on Debian 12. Its samba package has
+# the VFS modules the shares use -- shadow_copy2 shows volume snapshots as
+# Windows' Previous Versions (ADR-0021) -- but glusterfs_fuse, which finds
+# names in another case (ADR-0033), is in samba-vfs-glusterfs.
+FROM debian:trixie-slim AS runtime-smb
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba samba-vfs-modules tini \
+ && apt-get install -y --no-install-recommends samba samba-vfs-glusterfs tini \
  && rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf
 COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/
 COPY --from=build /out/data /var/lib/tritondrive

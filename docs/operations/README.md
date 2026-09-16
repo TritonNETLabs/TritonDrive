@@ -188,10 +188,10 @@ docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d
 `compose.smb.yaml` switches to the `runtime-smb` image and gives it what
 Samba over FUSE needs: `/dev/fuse`, `CAP_SYS_ADMIN`, AppArmor unconfined,
 and a tmpfs at `/run/tritondrive`. It runs as root, unlike the default
-image, and is about 370 MB. It publishes SMB on 445, NFS on 2049 (TCP and
-UDP) and the port mapper on 111 (TCP and UDP), and sets `TD_SMB=on` and
-`TD_NFS_LISTEN=:2049`. For NFS alone, the default image is enough: set
-`TD_NFS_LISTEN` and publish the same ports.
+image, and is about 310 MB (81 MB to download). It publishes SMB on 445,
+NFS on 2049 (TCP and UDP) and the port mapper on 111 (TCP and UDP), and
+sets `TD_SMB=on` and `TD_NFS_LISTEN=:2049`. For NFS alone, the default
+image is enough: set `TD_NFS_LISTEN` and publish the same ports.
 
 **SMB.**
 
