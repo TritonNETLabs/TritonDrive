@@ -133,6 +133,7 @@ type open4 struct {
 	truncate     bool    // a size of 0 among the attributes
 	claimFH      bool    // CLAIM_FH on the current filehandle, not CLAIM_NULL
 	previous     bool    // CLAIM_PREVIOUS: a reclaim
+	reclaimRead  bool    // of a read delegation too
 }
 
 // fattrMode encodes a fattr4 setting the mode, or nothing for -1.
@@ -182,7 +183,11 @@ func (o open4) put(b *nfs4client.Compound, name string) {
 	switch {
 	case o.previous:
 		e.Uint32(1) // CLAIM_PREVIOUS
-		e.Uint32(0) // no delegation
+		if o.reclaimRead {
+			e.Uint32(1) // OPEN_DELEGATE_READ
+		} else {
+			e.Uint32(0) // no delegation
+		}
 	case o.claimFH:
 		e.Uint32(4)
 	default:
@@ -265,6 +270,7 @@ func (c *client4) read(fh []byte, sid stateid, off uint64, n uint32) (string, nf
 // lock4 is a LOCK asked for.
 type lock4 struct {
 	write          bool
+	wait           bool // READW_LT or WRITEW_LT: a blocking lock
 	reclaim        bool
 	off, length    uint64
 	open           stateid // with owner: a new lock owner
@@ -289,11 +295,14 @@ func (c *client4) lock(fh []byte, l lock4) (stateid, denied4, nfsv4.Status) {
 	c.t.Helper()
 	r := c.on(fh, func(b *nfs4client.Compound) {
 		e := b.Op(nfsv4.OpLock)
+		typ := uint32(1)
 		if l.write {
-			e.Uint32(2)
-		} else {
-			e.Uint32(1)
+			typ = 2
 		}
+		if l.wait {
+			typ += 2
+		}
+		e.Uint32(typ)
 		e.Bool(l.reclaim)
 		e.Uint64(l.off)
 		e.Uint64(l.length)

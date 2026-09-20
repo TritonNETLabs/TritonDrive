@@ -190,6 +190,20 @@ func (k *locks4) Unlock(r *nfsv4.Request, fh nfsv4.FileHandle, owner uint64, off
 	return nil
 }
 
+// WatchLocks implements nfsv4.LockWatcher: a client waiting for a lock is
+// told once one of the file's locks goes, whichever protocol held it
+// (ADR-0043).
+func (k *locks4) WatchLocks(r *nfsv4.Request, fh nfsv4.FileHandle) (func() <-chan struct{}, error) {
+	vol, ref, err := k.target(r, fh)
+	if vol == nil {
+		if err == nil {
+			err = nfsv4.ErrInval // a snapshot's file: nothing to wait for
+		}
+		return nil, err
+	}
+	return func() <-chan struct{} { return vol.LockGone(ref.File) }, nil
+}
+
 // held finds the file fh names among owner's.
 func (k *locks4) held(fh nfsv4.FileHandle, owner uint64) (fileRef, *vfs.Volume, bool) {
 	k.mu.Lock()

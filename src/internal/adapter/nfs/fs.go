@@ -152,13 +152,8 @@ func (s *shareFS) stat(rel string) (vfs.Entry, error) {
 	if err != nil || e.IsDir {
 		return e, err
 	}
-	if of := s.h.lookup(s.key(e.ID)); of != nil {
-		if of.dirty {
-			if fi, err := of.f.Stat(); err == nil {
-				e.Size, e.ModTime = fi.Size(), fi.ModTime()
-			}
-		}
-		of.mu.Unlock()
+	if u := s.h.unstored(s.key(e.ID)); u != nil {
+		e.Size, e.ModTime = u.size, u.mod
 	}
 	return e, nil
 }

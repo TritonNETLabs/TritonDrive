@@ -59,16 +59,43 @@ var timeAfterFunc = time.AfterFunc
 // contacting any clients.
 func (s *Server) Recall(ctx context.Context, fhs ...FileHandle) (release func(), err error) {
 	s.init()
-	m := s.state
 	keys := make([]string, len(fhs))
+	for i, fh := range fhs {
+		keys[i] = s.objectKey(fh)
+	}
+	rel, err := s.RecallKeys(ctx, 0, keys...)
+	if err != nil {
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(rel) }, nil
+}
+
+// RecallKeys is Recall for objects by their ObjectKeyer keys (TritonDrive),
+// sparing the delegations of the client whose ClientInfo.ID is except (0
+// for none): a client's own change doesn't recall its delegations, as it
+// knows of the change; and blocking it on a recall of its own delegation,
+// which it may only return once the change is answered, could deadlock.
+// Objects recalled from other clients aren't delegated again for
+// RecallHoldoff after release, which must be called once.
+//
+// While no delegation is held, it costs a few atomic operations and no
+// lock, allocating nothing.
+func (s *Server) RecallKeys(ctx context.Context, except uint64, keys ...string) (release func(), err error) {
+	s.init()
+	if done, ok := s.QuietChange(); ok {
+		return done, nil
+	}
+	m := s.state
 	var ds []*delegState
 	m.mu.Lock()
-	for i, fh := range fhs {
-		key := string(fh)
-		keys[i] = key
+	for _, key := range keys {
 		m.noteInvalidationLocked(key)
 		m.recalling[key]++
-		for d := range m.delegsByFH[key] {
+		for d := range m.delegsByKey[key] {
+			if except != 0 && d.client.id == except {
+				continue
+			}
 			ds = append(ds, d)
 		}
 	}
@@ -79,12 +106,20 @@ func (s *Server) Recall(ctx context.Context, fhs ...FileHandle) (release func(),
 		once.Do(func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			var now time.Time
+			if len(ds) > 0 && s.RecallHoldoff > 0 {
+				now = time.Now()
+				m.pruneRecalledLocked(now)
+			}
 			for _, key := range keys {
 				// Requests that fetched attributes before now
 				// must not be granted delegations.
 				m.noteInvalidationLocked(key)
 				if m.recalling[key]--; m.recalling[key] <= 0 {
 					delete(m.recalling, key)
+				}
+				if !now.IsZero() {
+					m.recalled[key] = now
 				}
 			}
 		})
@@ -107,28 +142,122 @@ func (s *Server) Recall(ctx context.Context, fhs ...FileHandle) (release func(),
 	return release, nil
 }
 
-func (m *stateManager) invalEpochNow() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.invalEpoch
+// QuietChange is RecallKeys for a change made while no delegation is held
+// (TritonDrive), before its keys are known: ok, and done to call once the
+// change is made; or false, and the caller recalls with RecallKeys.
+func (s *Server) QuietChange() (done func(), ok bool) {
+	s.init()
+	m := s.state
+	m.quiet.Add(1)
+	if m.delegs.Load() == 0 {
+		return m.quietDone, true
+	}
+	m.quiet.Add(-1)
+	return nil, false
 }
 
+// RecallAll is RecallKeys for every object (TritonDrive): for an FS whose
+// objects all change at once, such as one put in place of another.
+func (s *Server) RecallAll(ctx context.Context, except uint64) (release func(), err error) {
+	s.init()
+	m := s.state
+	var ds []*delegState
+	m.mu.Lock()
+	m.invalEpoch.Add(1)
+	m.recallingAll++
+	for _, set := range m.delegsByKey {
+		for d := range set {
+			if except == 0 || d.client.id != except {
+				ds = append(ds, d)
+			}
+		}
+	}
+	m.mu.Unlock()
+	var once sync.Once
+	release = func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.invalEpoch.Add(1)
+			m.recallingAll--
+		})
+	}
+	for _, d := range ds {
+		m.startRecall(d)
+	}
+	for _, d := range ds {
+		select {
+		case <-d.done:
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		case <-s.ctx.Done():
+			release()
+			return nil, ErrServerClosed
+		}
+	}
+	return release, nil
+}
+
+// objectKey is fh's object's key (ObjectKeyer).
+func (s *Server) objectKey(fh FileHandle) string {
+	if k, ok := s.FS.(ObjectKeyer); ok {
+		return k.ObjectKey(fh)
+	}
+	return string(fh)
+}
+
+// maxRecalled bounds the objects remembered as recalled: past it, those
+// whose holdoff has ended are forgotten.
+const maxRecalled = 4096
+
+// pruneRecalledLocked forgets objects whose holdoff has ended, once there
+// are many.
+func (m *stateManager) pruneRecalledLocked(now time.Time) {
+	if len(m.recalled) < maxRecalled {
+		return
+	}
+	for key, t := range m.recalled {
+		if now.Sub(t) >= m.s.RecallHoldoff {
+			delete(m.recalled, key)
+		}
+	}
+}
+
+// heldOffLocked reports whether key was recalled too recently to be
+// delegated again (RecallHoldoff).
+func (m *stateManager) heldOffLocked(key string) bool {
+	t, ok := m.recalled[key]
+	if !ok {
+		return false
+	}
+	if time.Since(t) < m.s.RecallHoldoff {
+		return true
+	}
+	delete(m.recalled, key)
+	return false
+}
+
+func (m *stateManager) invalEpochNow() uint64 { return m.invalEpoch.Load() }
+
 func (m *stateManager) noteInvalidationLocked(key string) {
-	m.invalEpoch++
-	m.invalRing[m.invalEpoch%recentInvalidations] = invalRecord{epoch: m.invalEpoch, key: key}
+	e := m.invalEpoch.Add(1)
+	m.invalRing[e%recentInvalidations] = invalRecord{epoch: e, key: key}
 }
 
 // invalidatedSinceLocked reports whether key may have been invalidated
-// after epoch.
+// after epoch. TritonDrive: an invalidation not recorded -- of a change
+// that recalled nothing, or of everything -- counts for every key.
 func (m *stateManager) invalidatedSinceLocked(key string, epoch uint64) bool {
-	if m.invalEpoch == epoch {
+	now := m.invalEpoch.Load()
+	if now == epoch {
 		return false
 	}
-	if m.invalEpoch-epoch >= recentInvalidations {
+	if now-epoch >= recentInvalidations {
 		return true // too many to check; be conservative
 	}
-	for e := epoch + 1; e <= m.invalEpoch; e++ {
-		if r := m.invalRing[e%recentInvalidations]; r.epoch == e && r.key == key {
+	for e := epoch + 1; e <= now; e++ {
+		if r := m.invalRing[e%recentInvalidations]; r.epoch != e || r.key == key {
 			return true
 		}
 	}
@@ -180,6 +309,15 @@ func (m *stateManager) recall(d *delegState) {
 	// delegation. It's set once a CB_RECALL has been sent, so recalls
 	// queued behind others to the same client aren't penalized.
 	var deadline time.Time
+	// TritonDrive: hard is when to give up, whatever happened, with a
+	// RecallTimeout: the change waiting may wait that long at most.
+	var hard time.Time
+	if s.RecallTimeout > 0 {
+		hard = start.Add(s.RecallTimeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, hard)
+		defer cancel()
+	}
 	revoke := func(why string) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -195,17 +333,22 @@ func (m *stateManager) recall(d *delegState) {
 		case <-d.done:
 			return false
 		case <-ctx.Done():
-			return false
+			// At the hard deadline, the loop revokes it.
+			return !hard.IsZero() && s.ctx.Err() == nil
 		case <-t.C:
 			return true
 		}
 	}
 
 	for attempt := 0; ; attempt++ {
-		if isClosed(d.done) || ctx.Err() != nil {
+		if isClosed(d.done) || s.ctx.Err() != nil {
 			return
 		}
 		now := time.Now()
+		if !hard.IsZero() && !now.Before(hard) {
+			revoke(fmt.Sprintf("not returned within %v", s.RecallTimeout))
+			return
+		}
 		if !deadline.IsZero() && now.After(deadline) {
 			revoke("not returned within the lease time")
 			return
@@ -278,16 +421,41 @@ func (m *stateManager) recall(d *delegState) {
 // sendRecall sends one CB_COMPOUND with CB_SEQUENCE and CB_RECALL for d
 // over sess's backchannel. It returns the status of the compound.
 func (m *stateManager) sendRecall(ctx context.Context, sess *session, d *delegState) (Status, error) {
+	m.mu.Lock()
+	replySent := d.replySent
+	m.mu.Unlock()
+	var refer *referringCall
+	if !replySent {
+		// The reply granting the delegation may not have reached
+		// the client yet. Tell it which request to wait for.
+		refer = &referringCall{sess: d.grantSess, seq: d.grantSeq, slot: d.grantSlot}
+	}
+	return m.callback(ctx, sess, refer, func(e *xdr.Encoder) {
+		e.Uint32(uint32(CBOpRecall))
+		encodeStateID(e, d.stateID())
+		e.Bool(false) // truncate
+		e.Opaque(d.fh)
+	})
+}
+
+// referringCall is a request a callback may overtake, for CB_SEQUENCE's
+// referring call list: the client waits for its reply first.
+type referringCall struct {
+	sess      sessionID
+	seq, slot uint32
+}
+
+// callback sends one CB_COMPOUND over sess's backchannel: CB_SEQUENCE,
+// referring to refer if it is set, then the operation op encodes. It
+// returns the status of the compound. TritonDrive: recalls and lock
+// notices share it.
+func (m *stateManager) callback(ctx context.Context, sess *session, refer *referringCall, op func(e *xdr.Encoder)) (Status, error) {
 	c := m.backConn(sess)
 	if c == nil {
 		return 0, errConnClosed
 	}
 	sess.cbMu.Lock()
 	defer sess.cbMu.Unlock()
-
-	m.mu.Lock()
-	replySent := d.replySent
-	m.mu.Unlock()
 
 	seq := sess.cbSeq + 1
 	var e xdr.Encoder
@@ -301,21 +469,16 @@ func (m *stateManager) sendRecall(ctx context.Context, sess *session, d *delegSt
 	e.Uint32(0) // slot
 	e.Uint32(0) // highest slot
 	e.Bool(false)
-	if !replySent {
-		// The reply granting the delegation may not have reached
-		// the client yet. Tell it which request to wait for.
+	if refer != nil {
 		e.Uint32(1)
-		e.FixedOpaque(d.grantSess[:])
+		e.FixedOpaque(refer.sess[:])
 		e.Uint32(1)
-		e.Uint32(d.grantSeq)
-		e.Uint32(d.grantSlot)
+		e.Uint32(refer.seq)
+		e.Uint32(refer.slot)
 	} else {
 		e.Uint32(0)
 	}
-	e.Uint32(uint32(CBOpRecall))
-	encodeStateID(&e, d.stateID())
-	e.Bool(false) // truncate
-	e.Opaque(d.fh)
+	op(&e)
 
 	cctx, cancel := context.WithTimeout(ctx, cbCallTimeout)
 	defer cancel()

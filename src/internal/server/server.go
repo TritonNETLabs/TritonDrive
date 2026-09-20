@@ -167,6 +167,7 @@ type Server struct {
 	fsMu   sync.RWMutex
 	fs     *vfs.FS // nil until a pool exists
 	files  fileWatchers
+	guards fileGuards
 	keep   keeper // locks kept across restarts
 
 	trafficDone chan struct{} // closed when the traffic saver stops

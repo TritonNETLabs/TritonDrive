@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,15 +65,18 @@ func machine() Machine {
 // Results are a run's results, written to its report directory.
 type Results struct {
 	mu       sync.Mutex
-	dir      string         // written to after each scenario, if set
-	Started  time.Time      `json:"started"`
-	Finished time.Time      `json:"finished"`
-	Profile  string         `json:"profile"`
-	Commit   string         `json:"commit,omitempty"`
-	Scale    float64        `json:"scale"`
-	Machine  Machine        `json:"machine"`
-	Results  []Result       `json:"results"`
-	Clouds   []CloudAccount `json:"clouds,omitempty"`
+	dir      string    // written to after each scenario, if set
+	Started  time.Time `json:"started"`
+	Finished time.Time `json:"finished"`
+	Profile  string    `json:"profile"`
+	Commit   string    `json:"commit,omitempty"`
+	// NFSDelegations is "off" for a run without NFSv4 read delegations
+	// (E2E_NFS_DELEGATIONS), to compare with one with them.
+	NFSDelegations string         `json:"nfs_delegations,omitempty"`
+	Scale          float64        `json:"scale"`
+	Machine        Machine        `json:"machine"`
+	Results        []Result       `json:"results"`
+	Clouds         []CloudAccount `json:"clouds,omitempty"`
 }
 
 // Add records a result.
@@ -108,9 +112,10 @@ func mbps(bytes int64, seconds float64) string {
 	return fmt.Sprintf("%.1f", float64(bytes)/seconds/(1<<20))
 }
 
-// groups is the order the report shows the groups in.
-var groups = []string{"smoke", "large file", "small files", "cloud profiles", "fio", "folder listings", "tree walk",
-	"thumbnails", "across protocols", "many clients", "pool", "losses", "recovery"}
+// groups is the order the report shows the groups in; any other group
+// comes after them.
+var groups = []string{"smoke", "large file", "small files", "cloud profiles", "fio", "reread", "folder listings",
+	"tree walk", "thumbnails", "across protocols", "many clients", "pool", "losses", "recovery"}
 
 // Write writes results.json, summary.md and baseline.json into dir.
 func (r *Results) Write(dir string) error {
@@ -151,6 +156,9 @@ func (r *Results) write(dir string) error {
 	if r.Commit != "" {
 		fmt.Fprintf(&b, " Commit %s.", r.Commit)
 	}
+	if r.NFSDelegations == "off" {
+		b.WriteString(" NFSv4 read delegations off.")
+	}
 	fmt.Fprintf(&b, " Docker had %d CPUs and %.0f GiB.\n", r.Machine.CPUs, float64(r.Machine.Memory)/(1<<30))
 	results := append([]Result(nil), r.Results...)
 	sort.SliceStable(results, func(i, j int) bool { return results[i].Scenario < results[j].Scenario })
@@ -170,7 +178,13 @@ func (r *Results) write(dir string) error {
 				secs(x.Write), secs(x.Read), mbps(x.Bytes, x.Write), mbps(x.Bytes, x.Read), secs(x.Visible))
 		}
 	}
-	for _, g := range groups {
+	order := slices.Clone(groups)
+	for _, x := range results {
+		if !slices.Contains(order, x.Group) {
+			order = append(order, x.Group)
+		}
+	}
+	for _, g := range order {
 		if g == "smoke" || len(byGroup[g]) == 0 {
 			continue
 		}
@@ -219,11 +233,12 @@ func (r *Results) write(dir string) error {
 // Baseline is a run's figures, by scenario and measure, to compare later
 // runs with: baselines/<suite>.json is one, committed.
 type Baseline struct {
-	Commit  string             `json:"commit,omitempty"`
-	Taken   time.Time          `json:"taken"`
-	Scale   float64            `json:"scale"`
-	Machine Machine            `json:"machine"`
-	Figures map[string]Figures `json:"figures"`
+	Commit         string             `json:"commit,omitempty"`
+	NFSDelegations string             `json:"nfs_delegations,omitempty"`
+	Taken          time.Time          `json:"taken"`
+	Scale          float64            `json:"scale"`
+	Machine        Machine            `json:"machine"`
+	Figures        map[string]Figures `json:"figures"`
 }
 
 // Figures are one measure's: seconds, and the speeds and per-operation
@@ -239,7 +254,7 @@ type Figures struct {
 }
 
 func (r *Results) writeBaseline(dir string) error {
-	bl := Baseline{Commit: r.Commit, Taken: r.Finished, Scale: r.Scale, Machine: r.Machine, Figures: map[string]Figures{}}
+	bl := Baseline{Commit: r.Commit, NFSDelegations: r.NFSDelegations, Taken: r.Finished, Scale: r.Scale, Machine: r.Machine, Figures: map[string]Figures{}}
 	for _, x := range r.Results {
 		if !x.Passed {
 			continue

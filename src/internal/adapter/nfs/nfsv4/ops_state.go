@@ -193,6 +193,7 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 	cl := cp.cl
 	delegClaim := claimType == claimDelegateCur || claimType == claimDelegCurFH
 	key := openKey{owner: string(owner), fh: string(fh)}
+	objKey := cp.s.objectKey(fh)
 	m.mu.Lock()
 	if delegClaim {
 		// The client is converting opens it did locally under a
@@ -208,7 +209,7 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 			return ErrBadStateID
 		}
 	}
-	if m.shareConflictLocked(key, cl, access, deny) {
+	if m.shareConflictLocked(objKey, key, cl, access, deny) {
 		m.mu.Unlock()
 		return ErrShareDenied
 	}
@@ -230,14 +231,18 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 		defer opener.Close(fh)
 	}
 
+	// TritonDrive: read delegations go with opens for reading only, and
+	// not to reclaims after a restart, whose files may have changed
+	// meanwhile unrecalled.
 	var policy Delegation
 	dg, isDelegator := cp.s.FS.(Delegator)
-	if isDelegator && !delegClaim && want != shareAccessWantNoDeleg && want != shareAccessWantCancel {
+	readOnly := access&shareAccessWrite == 0 && claimType != claimPrevious
+	if isDelegator && readOnly && !delegClaim && want != shareAccessWantNoDeleg && want != shareAccessWantCancel {
 		policy = dg.Delegate(&cp.req, fh, attrs)
 	}
 
 	m.mu.Lock()
-	if m.shareConflictLocked(key, cl, access, deny) {
+	if m.shareConflictLocked(objKey, key, cl, access, deny) {
 		// Another open came in meanwhile.
 		m.mu.Unlock()
 		if opener != nil && !isReopen {
@@ -252,14 +257,15 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 			client: cl,
 			key:    key,
 			fh:     slices.Clone(fh),
+			objKey: objKey,
 			locks:  make(map[*lockState]bool),
 		}
 		cl.opens[key] = o
 		m.states[o.other] = o
-		set := m.opensByFH[key.fh]
+		set := m.opensByKey[objKey]
 		if set == nil {
 			set = make(map[*openState]bool)
-			m.opensByFH[key.fh] = set
+			m.opensByKey[objKey] = set
 		}
 		set[o] = true
 	} else if opener != nil && !isReopen {
@@ -282,7 +288,7 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 		why = wndNotWanted
 	}
 	if policy.Grant {
-		deleg, why = cp.grantDelegLocked(fh, false, policy, epoch)
+		deleg, why = cp.grantDelegLocked(fh, objKey, false, policy, epoch)
 	}
 	m.mu.Unlock()
 
@@ -299,7 +305,7 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 
 	encodeStateID(e, sid)
 	encodeChangeInfo(e, cinfo)
-	e.Uint32(openResultLocktypePOSIX)
+	e.Uint32(cp.openResultFlags())
 	encodeBitmap(e, attrset)
 	switch {
 	case deleg != nil:
@@ -323,10 +329,10 @@ func (cp *compound) opOpen(d *xdr.Decoder, e *xdr.Encoder) Status {
 }
 
 // shareConflictLocked reports whether an open of key by cl, for access and
-// denying deny, conflicts with another open's share reservation
-// (TritonDrive).
-func (m *stateManager) shareConflictLocked(key openKey, cl *client, access, deny uint32) bool {
-	for o := range m.opensByFH[key.fh] {
+// denying deny, conflicts with another open's share reservation on the
+// object objKey (TritonDrive).
+func (m *stateManager) shareConflictLocked(objKey string, key openKey, cl *client, access, deny uint32) bool {
+	for o := range m.opensByKey[objKey] {
 		if o.client == cl && o.key == key {
 			continue
 		}
@@ -341,31 +347,45 @@ func (m *stateManager) shareConflictLocked(key openKey, cl *client, access, deny
 // and delegation decisions.
 var openAttrsWant = MakeAttrMask(AttrType, AttrChange, AttrSize, AttrFileID, AttrMode, AttrOwner, AttrOwnerGroup, AttrTimeModify)
 
-// grantDelegLocked grants a read delegation on fh to the compound's
-// client if possible. It returns the delegation, or nil and a
-// why_no_delegation4 reason. epoch is the invalidation epoch from before
+// grantDelegLocked grants a read delegation on fh, whose object is key, to
+// the compound's client if possible. It returns the delegation, or nil and
+// a why_no_delegation4 reason. epoch is the invalidation epoch from before
 // the object's attributes were fetched.
-func (cp *compound) grantDelegLocked(fh FileHandle, isDir bool, policy Delegation, epoch uint64) (*delegState, uint32) {
+func (cp *compound) grantDelegLocked(fh FileHandle, key string, isDir bool, policy Delegation, epoch uint64) (*delegState, uint32) {
 	m := cp.m
 	cl := cp.cl
 	if m.clientBackchannelLocked(cl) == nil {
 		return nil, wndResource
 	}
-	key := string(fh)
-	if m.recalling[key] > 0 || m.invalidatedSinceLocked(key, epoch) {
+	if m.recallingAll > 0 || m.recalling[key] > 0 || m.invalidatedSinceLocked(key, epoch) || m.heldOffLocked(key) {
 		return nil, wndContention
 	}
-	for d := range m.delegsByFH[key] {
+	// TritonDrive: not while it's open for writing, its writes not
+	// yet stored.
+	for o := range m.opensByKey[key] {
+		if o.access&shareAccessWrite != 0 {
+			return nil, wndContention
+		}
+	}
+	for d := range m.delegsByKey[key] {
 		if d.client == cl {
 			// Already delegated to this client.
 			return nil, wndNotWanted
 		}
+	}
+	// TritonDrive: counted first, then no change recalling nothing
+	// may be in progress (RecallKeys).
+	m.delegs.Add(1)
+	if m.quiet.Load() > 0 {
+		m.delegs.Add(-1)
+		return nil, wndContention
 	}
 	d := &delegState{
 		other:     m.newOther(),
 		client:    cl,
 		fh:        slices.Clone(fh),
 		isDir:     isDir,
+		key:       key,
 		grantSess: cp.sess.id,
 		grantSlot: cp.slotID,
 		grantSeq:  cp.seqID,
@@ -373,10 +393,10 @@ func (cp *compound) grantDelegLocked(fh FileHandle, isDir bool, policy Delegatio
 	}
 	m.states[d.other] = d
 	cl.delegs[d.other] = d
-	set := m.delegsByFH[key]
+	set := m.delegsByKey[key]
 	if set == nil {
 		set = make(map[*delegState]bool)
-		m.delegsByFH[key] = set
+		m.delegsByKey[key] = set
 	}
 	set[d] = true
 	if policy.MaxAge > 0 {
@@ -430,10 +450,10 @@ func (m *stateManager) removeOpenLocked(o *openState) []lockForget {
 	}
 	delete(m.states, o.other)
 	delete(o.client.opens, o.key)
-	if set := m.opensByFH[o.key.fh]; set != nil {
+	if set := m.opensByKey[o.objKey]; set != nil {
 		delete(set, o)
 		if len(set) == 0 {
-			delete(m.opensByFH, o.key.fh)
+			delete(m.opensByKey, o.objKey)
 		}
 	}
 	return forgets
@@ -606,8 +626,9 @@ func (cp *compound) opGetDirDelegation(d *xdr.Decoder, e *xdr.Encoder) Status {
 	}
 	var deleg *delegState
 	if policy.Grant {
+		key := cp.s.objectKey(cp.curFH)
 		cp.m.mu.Lock()
-		deleg, _ = cp.grantDelegLocked(cp.curFH, true, policy, epoch)
+		deleg, _ = cp.grantDelegLocked(cp.curFH, key, true, policy, epoch)
 		cp.m.mu.Unlock()
 	}
 	if deleg == nil {

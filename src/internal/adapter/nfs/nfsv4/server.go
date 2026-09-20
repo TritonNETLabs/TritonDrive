@@ -86,6 +86,17 @@ type Server struct {
 	// FS fills Attrs.ACL when asked, and SetAttr sets SetAttrs.ACL.
 	ACLs bool
 
+	// RecallTimeout, if non-zero, is how long a recall waits for a
+	// delegation to come back, from its start: then it's revoked
+	// (TritonDrive). Zero waits a lease time from the first CB_RECALL.
+	RecallTimeout time.Duration
+
+	// RecallHoldoff, if non-zero, is how long after a delegation is
+	// recalled for a change that its object isn't delegated again
+	// (TritonDrive): an object changing often would otherwise make every
+	// change wait for a recall.
+	RecallHoldoff time.Duration
+
 	initOnce sync.Once
 	fsAttrs  fsAttrs
 	bootTime time.Time
@@ -297,6 +308,8 @@ type serverStats struct {
 	compounds atomic.Uint64
 	recalls   atomic.Uint64
 	revokes   atomic.Uint64
+	// lockNotices counts CB_NOTIFY_LOCKs sent (TritonDrive).
+	lockNotices atomic.Uint64
 }
 
 const maxOpStat = 80
@@ -321,6 +334,10 @@ type Stats struct {
 	// the number of delegations revoked because the client failed to
 	// return them in time.
 	Recalls, Revocations uint64
+
+	// LockNotices is the number of CB_NOTIFY_LOCKs sent: clients told
+	// that a lock they wait for may be free (TritonDrive).
+	LockNotices uint64
 }
 
 // Stats returns a snapshot of the server's statistics.
@@ -331,6 +348,7 @@ func (s *Server) Stats() Stats {
 		Compounds:   s.stats.compounds.Load(),
 		Recalls:     s.stats.recalls.Load(),
 		Revocations: s.stats.revokes.Load(),
+		LockNotices: s.stats.lockNotices.Load(),
 	}
 	for i := range s.stats.ops {
 		if n := s.stats.ops[i].Load(); n > 0 {

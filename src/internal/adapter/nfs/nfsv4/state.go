@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/oncrpc"
@@ -105,6 +106,10 @@ type client struct {
 	locks    map[lockKey]*lockState
 	delegs   map[stateOther]*delegState
 	revoked  map[stateOther]*delegState // revoked, awaiting FREE_STATEID
+
+	// lockWaits are its refused blocking locks, to tell it of
+	// (TritonDrive, notify_lock.go).
+	lockWaits map[*lockWait]bool
 }
 
 type openKey struct {
@@ -123,6 +128,8 @@ type openState struct {
 	client *client
 	key    openKey
 	fh     FileHandle
+	// objKey is fh's object (ObjectKeyer) (TritonDrive).
+	objKey string
 	access uint32
 	deny   uint32
 	locks  map[*lockState]bool
@@ -145,6 +152,8 @@ type delegState struct {
 	client *client
 	fh     FileHandle
 	isDir  bool
+	// key is fh's object (ObjectKeyer) (TritonDrive).
+	key string
 
 	// grantSess, grantSlot, and grantSeq identify the request that
 	// granted the delegation, for CB_SEQUENCE referring call lists.
@@ -197,24 +206,45 @@ type slot struct {
 type stateManager struct {
 	s *Server
 
-	mu         sync.Mutex
-	clients    map[uint64]*client
-	byOwner    map[string]*ownerRecords
-	sessions   map[sessionID]*session
-	states     map[stateOther]any // *openState, *lockState, or *delegState
-	delegsByFH map[string]map[*delegState]bool
-	recalling  map[string]int // filehandle → number of in-progress recalls
-	nextID     uint64
+	mu       sync.Mutex
+	clients  map[uint64]*client
+	byOwner  map[string]*ownerRecords
+	sessions map[sessionID]*session
+	states   map[stateOther]any // *openState, *lockState, or *delegState
+	// TritonDrive: delegations, recalls and opens are by object
+	// (ObjectKeyer), not by handle.
+	delegsByKey map[string]map[*delegState]bool
+	recalling   map[string]int // object → number of in-progress recalls
+	// recalled is when objects' delegations were last recalled for a
+	// change, for Server.RecallHoldoff.
+	recalled map[string]time.Time
+	nextID   uint64
 
-	invalEpoch uint64 // number of Recall starts and releases
+	// invalEpoch counts invalidations: Recall starts and releases,
+	// recorded in invalRing by key, and changes that recalled nothing,
+	// not recorded: as if of every key (TritonDrive).
+	invalEpoch atomic.Uint64
 	invalRing  [recentInvalidations]invalRecord
+
+	// TritonDrive: a change while no delegation is held recalls nothing
+	// and takes no lock (RecallKeys); grants check for one instead.
+	// delegs counts the delegations held, quiet those changes in
+	// progress: each side adds to its own count, then reads the other's,
+	// so one of them sees the other. quietDone ends such a change.
+	delegs    atomic.Int64
+	quiet     atomic.Int64
+	quietDone func()
+	// recallingAll counts RecallAll calls in progress.
+	recallingAll int
 
 	// TritonDrive: opens by filehandle, for share reservations, and the
 	// grace period after a restart: the clients it waits for, by owner.
-	opensByFH  map[string]map[*openState]bool
+	opensByKey map[string]map[*openState]bool
 	grace      map[string]bool
 	graceEnd   func()
 	graceTimer *time.Timer
+	// lockWaits are the clients' refused blocking locks (notify_lock.go).
+	lockWaits map[lockWaitKey]*lockWait
 }
 
 // ownerRecords are the client records for one client owner: the confirmed
@@ -225,16 +255,23 @@ type ownerRecords struct {
 }
 
 func newStateManager(s *Server) *stateManager {
-	return &stateManager{
-		s:          s,
-		clients:    make(map[uint64]*client),
-		byOwner:    make(map[string]*ownerRecords),
-		sessions:   make(map[sessionID]*session),
-		states:     make(map[stateOther]any),
-		delegsByFH: make(map[string]map[*delegState]bool),
-		recalling:  make(map[string]int),
-		opensByFH:  make(map[string]map[*openState]bool),
+	m := &stateManager{
+		s:           s,
+		clients:     make(map[uint64]*client),
+		byOwner:     make(map[string]*ownerRecords),
+		sessions:    make(map[sessionID]*session),
+		states:      make(map[stateOther]any),
+		delegsByKey: make(map[string]map[*delegState]bool),
+		recalling:   make(map[string]int),
+		recalled:    make(map[string]time.Time),
+		opensByKey:  make(map[string]map[*openState]bool),
+		lockWaits:   make(map[lockWaitKey]*lockWait),
 	}
+	m.quietDone = func() {
+		m.invalEpoch.Add(1)
+		m.quiet.Add(-1)
+	}
+	return m
 }
 
 // newClientID returns a new client ID. The high 32 bits are the server's
@@ -271,6 +308,8 @@ func newClient(id uint64) *client {
 		locks:    make(map[lockKey]*lockState),
 		delegs:   make(map[stateOther]*delegState),
 		revoked:  make(map[stateOther]*delegState),
+
+		lockWaits: make(map[*lockWait]bool),
 	}
 }
 
@@ -326,6 +365,10 @@ func (m *stateManager) destroyClientLocked(cl *client) {
 	}
 	for _, d := range cl.revoked {
 		delete(m.states, d.other)
+	}
+	for lw := range cl.lockWaits {
+		m.forgetLockWaitLocked(lw)
+		close(lw.stop)
 	}
 	delete(m.clients, cl.id)
 	if or := m.byOwner[cl.ownerKey]; or != nil {
@@ -507,11 +550,10 @@ func (m *stateManager) lookupStateLocked(cl *client, sid stateID, cur *stateID) 
 func (m *stateManager) removeDelegLocked(d *delegState) {
 	delete(m.states, d.other)
 	delete(d.client.delegs, d.other)
-	key := string(d.fh)
-	if set := m.delegsByFH[key]; set != nil {
+	if set := m.delegsByKey[d.key]; set != nil {
 		delete(set, d)
 		if len(set) == 0 {
-			delete(m.delegsByFH, key)
+			delete(m.delegsByKey, d.key)
 		}
 	}
 	if d.timer != nil {
@@ -521,6 +563,7 @@ func (m *stateManager) removeDelegLocked(d *delegState) {
 	case <-d.done:
 	default:
 		close(d.done)
+		m.delegs.Add(-1)
 	}
 }
 

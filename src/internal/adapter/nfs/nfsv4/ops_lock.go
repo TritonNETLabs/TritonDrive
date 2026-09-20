@@ -133,9 +133,15 @@ func (cp *compound) opLock(d *xdr.Decoder, e *xdr.Encoder) Status {
 			return cp.fsErr("Lock", err)
 		}
 		if denied != nil {
+			if lockType == lockTypeReadW || lockType == lockTypeWriteW {
+				// A blocking lock: its client waits, and is told
+				// when the file's locks change (notify_lock.go).
+				cp.noteLockWait(lockOwner)
+			}
 			cp.encodeDenied(e, denied)
 			return ErrDenied
 		}
+		cp.lockGranted(lockOwner)
 	}
 
 	m.mu.Lock()

@@ -310,6 +310,82 @@ func TestKernelNFSv4Locks(t *testing.T) {
 	sh(t, fmt.Sprintf("printf X | dd of=%s/a.txt bs=1 seek=15 conv=notrunc oflag=direct,sync status=none", mnt))
 }
 
+// waitLockProc runs a process waiting for an exclusive POSIX lock on path
+// (F_SETLKW), which says "locked" once it has it and holds it until
+// released. The channel gets when it said so.
+func waitLockProc(t *testing.T, path string, start, length int) (<-chan time.Time, func()) {
+	t.Helper()
+	py := fmt.Sprintf(`import fcntl, os, sys
+fd = os.open(%q, os.O_RDWR)
+fcntl.lockf(fd, fcntl.LOCK_EX, %d, %d)
+print("locked", flush=True)
+sys.stdin.read()
+`, path, length, start)
+	c := exec.Command("python3", "-c", py)
+	in, _ := c.StdinPipe()
+	out, _ := c.StdoutPipe()
+	c.Stderr = os.Stderr
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan time.Time, 1)
+	go func() {
+		if l, _ := bufio.NewReader(out).ReadString('\n'); strings.TrimSpace(l) == "locked" {
+			got <- time.Now()
+		}
+	}()
+	release := func() {
+		in.Close()
+		c.Process.Kill()
+		io.Copy(io.Discard, out)
+		c.Wait()
+	}
+	t.Cleanup(release)
+	return got, release
+}
+
+// TestKernelNFSv4LockNotices: a process waiting for a lock another
+// protocol holds gets it at once when it goes (CB_NOTIFY_LOCK, ADR-0043).
+// Linux's client otherwise asks again after 1, 3 and 7 s: the lock below,
+// held 4 s, would come 3 s after its release.
+func TestKernelNFSv4LockNotices(t *testing.T) {
+	e := newEnv(t, time.Minute)
+	e.vol.WriteFile(ctx, "media/a.txt", []byte("0123456789"), 0o644)
+	a, _ := e.vol.Stat(ctx, "media/a.txt")
+	mnt := mount4(t, e, "4.2")
+
+	smb := vfs.LockOwner{Protocol: "smb", ID: 1}
+	if err := e.vol.Lock(ctx, a.ID, vfs.Lock{Owner: smb, Kind: vfs.ExclusiveLock, Start: 0, End: 9, Holder: "alice over SMB"}, false); err != nil {
+		t.Fatal(err)
+	}
+	got, release := waitLockProc(t, mnt+"/a.txt", 0, 5)
+	defer release()
+	select {
+	case <-got:
+		t.Fatal("locked under SMB's lock")
+	case <-time.After(4 * time.Second):
+	}
+	freed := time.Now()
+	e.vol.Unlock(a.ID, smb, 0, vfs.MaxOffset)
+	select {
+	case at := <-got:
+		if d := at.Sub(freed); d > time.Second {
+			t.Errorf("locked %v after SMB's lock went", d.Round(time.Millisecond))
+		} else {
+			t.Logf("locked %v after SMB's lock went", d.Round(time.Millisecond))
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("never locked")
+	}
+	if n := e.srv.v4.Stats().LockNotices; n == 0 {
+		t.Error("no CB_NOTIFY_LOCK sent")
+	}
+	waitFor(t, "the client's lock", func() bool {
+		held := e.vol.FileLocks(a.ID)
+		return len(held) == 1 && held[0].Owner.Protocol == "nfs"
+	})
+}
+
 // TestKernelNFSv4LocksAcrossRestarts: a client's lock outlives a restart of
 // the server, binding others meanwhile; the client reclaims it in the
 // grace period, which ends once it has; an administrator's release revokes

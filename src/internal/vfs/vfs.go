@@ -153,6 +153,7 @@ type FS struct {
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes
+	guards    guards    // who hears of them first (ADR-0043)
 	writes    writeCounters
 }
 
@@ -341,6 +342,11 @@ func (f *FS) DeleteVolume(ctx context.Context, name string) error {
 	if err != nil {
 		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
 	}
+	done, err := f.guardAll(ctx)
+	if err != nil {
+		return fmt.Errorf("vfs: delete volume %s: %w", name, err)
+	}
+	defer done()
 	if err := f.meta.Apply(ctx, meta.Change{Volume: v.ID, DropVolume: true}); err != nil {
 		return fmt.Errorf("vfs: delete volume %s: %w", name, mapErr(err))
 	}

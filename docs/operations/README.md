@@ -29,6 +29,7 @@ everything else is set up in the web application and kept in the
 | `TD_NFS_LISTEN` | `off` | NFS (NFSv4.2 and 4.1, and NFSv3 with MOUNT, on one port), such as `:2049` ([SMB and NFS shares](#smb-and-nfs-shares)) |
 | `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
 | `TD_NFS_LOCKS` | `on` | NFSv3 clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)). NFSv4 clients lock in the protocol, whatever this says |
+| `TD_NFS_DELEGATIONS` | `on` | NFSv4 read delegations: clients read files again from their own cache without asking, and are told before any protocol changes them ([NFS](#smb-and-nfs-shares)) |
 | `TD_S3_LISTEN` | `:9000` | S3, where shares are buckets ([S3](#s3)), or `off`; HTTPS with `TD_TLS_CERT` |
 | `TD_S3_PUBLIC_URL` | the public URL's host, the S3 port | The S3 endpoint shown to people, such as `https://s3.nas.example.com` behind a proxy |
 | `TD_S3_REGION` | `us-east-1` | The region S3 clients sign for; requests signed for another are refused |
@@ -250,6 +251,16 @@ image is enough: set `TD_NFS_LISTEN` and publish the same ports.
     own rpcbind, say), tritond logs it and carries on without NFSv3 locks;
     NFSv3 clients then mount with `nolock` (`nolocks` on macOS), and *How
     to connect* says so. `TD_NFS_LOCKS=off` turns NFSv3 locks off.
+  - An NFSv4 client waiting for a lock is told when it may be free, and
+    takes it at once instead of asking again up to 30 s later.
+- **Caching over NFSv4** (ADR-0043). A client opening a file only to read
+  gets a read delegation: it reads the file again from its own cache,
+  without asking. Before any protocol changes the file, TritonDrive calls
+  the delegation back and waits for it, a few milliseconds; a client that
+  doesn't answer within 5 s loses it, and the change goes ahead. A file
+  changed is not delegated again for a minute. `TD_NFS_DELEGATIONS=off`
+  turns them off: clients then check with the server each time they open
+  a file, as over NFSv3.
 - **ACLs.** Over NFSv4, `nfs4_getfacl` and `nfs4_setfacl` (package
   nfs4-acl-tools) read and set the same permissions as SMB and the web app,
   users and groups by id. A file without permissions shows its mode as
@@ -263,9 +274,8 @@ image is enough: set `TD_NFS_LISTEN` and publish the same ports.
 - **NFS share reservations.** The DOS share modes an NFSv3 client can ask
   for are granted, not kept. NFSv4 clients' bind each other, not other
   protocols.
-- **NFSv4 delegations**, which would let a client cache files without
-  asking: clients check with the server when they open a file, as over
-  NFSv3. Kerberos, and so encryption, isn't offered.
+- **NFSv4 write and directory delegations.** Clients get read
+  delegations only. Kerberos, and so encryption, isn't offered.
 - **Pool import.** SMB passwords aren't carried over by a pool import; make
   new ones.
 - **Switching back to the default image.** The default image runs as user

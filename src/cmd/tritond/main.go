@@ -20,6 +20,9 @@
 //	                 manager over TCP and UDP on the
 //	                 NFS port, and a port mapper on 111
 //	                 (NFSv4 locks in the protocol)
+//	TD_NFS_DELEGATIONS  NFSv4 read delegations:      on
+//	                 clients cache files, told
+//	                 before they change (ADR-0043)
 //	TD_SMB           SMB shares through Samba:       off
 //	                 on needs Linux, root, /dev/fuse and CAP_SYS_ADMIN
 //	                 (the runtime-smb image)
@@ -136,7 +139,7 @@ type options struct {
 	dataDir, listen, sftpListen, publicURL, kek string
 	nfsListen, smbRunDir                        string
 	s3Listen, s3PublicURL, s3Region, s3Domain   string // s3Listen "" or "off": no S3
-	smb, pack, nfsLocks                         bool
+	smb, pack, nfsLocks, nfsDelegations         bool
 	cacheBytes                                  int64
 	sftpPublicPort, nfsPublicPort, smbPort      int
 	tlsCert, tlsKey                             string
@@ -184,9 +187,9 @@ func loadOptions(env func(string) string) (options, error) {
 	if o.metricsToken != "" && len(o.metricsToken) < 16 {
 		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
 	}
-	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack, "TD_NFS_LOCKS": &o.nfsLocks} {
+	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack, "TD_NFS_LOCKS": &o.nfsLocks, "TD_NFS_DELEGATIONS": &o.nfsDelegations} {
 		def := "off"
-		if name == "TD_PACK" || name == "TD_NFS_LOCKS" {
+		if name == "TD_PACK" || name == "TD_NFS_LOCKS" || name == "TD_NFS_DELEGATIONS" {
 			def = "on"
 		}
 		switch v := get(name, def); v {
@@ -590,7 +593,11 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	var ns *nfs.Server
 	var portmap string
 	if nfsLn != nil {
-		ns = nfs.New(nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nfsPort, Keeper: srv})
+		cfg := nfs.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nfsPort, Keeper: srv}
+		if o.nfsDelegations {
+			cfg.Guard = srv.GuardFiles
+		}
+		ns = nfs.New(cfg)
 		defer func() {
 			if err := ns.Close(); err != nil {
 				log.Warn("NFS: committing open files failed", "err", err)

@@ -60,7 +60,10 @@ func (v *Volume) Symlink(ctx context.Context, target, p string) error {
 	}
 	if err == nil {
 		nw.Target = target
-		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+		err = v.fs.guarded(ctx, func() error {
+			_, err := v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+			return err
+		}, dir.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})
@@ -261,7 +264,7 @@ func (v *Volume) SetXattr(ctx context.Context, p, name string, value []byte, how
 		err = fs.ErrPermission
 	}
 	if err == nil {
-		err = v.fs.meta.SetXattr(ctx, n.ID, name, value, how)
+		err = v.fs.guarded(ctx, func() error { return v.fs.meta.SetXattr(ctx, n.ID, name, value, how) }, n.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Inode: n.ID})
@@ -277,7 +280,7 @@ func (v *Volume) RemoveXattr(ctx context.Context, p, name string) error {
 		err = fs.ErrPermission
 	}
 	if err == nil {
-		err = v.fs.meta.RemoveXattr(ctx, n.ID, name)
+		err = v.fs.guarded(ctx, func() error { return v.fs.meta.RemoveXattr(ctx, n.ID, name) }, n.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Inode: n.ID})

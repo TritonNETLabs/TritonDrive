@@ -283,6 +283,12 @@ func (f *File) WriteAt(p []byte, off int64) (int, error) { return f.WriteAtConte
 
 // WriteAtContext writes p at off, extending the file as needed.
 func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	// Others sharing the handle see the write at once (ADR-0043).
+	done, err := f.v.fs.guard(ctx, f.ino)
+	if err != nil {
+		return 0, f.err("write", err)
+	}
+	defer done()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
@@ -387,6 +393,11 @@ func (f *File) Write(p []byte) (int, error) {
 
 // Truncate changes the file's size.
 func (f *File) Truncate(size int64) error {
+	done, err := f.v.fs.guard(f.ctx, f.ino)
+	if err != nil {
+		return f.err("truncate", err)
+	}
+	defer done()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
@@ -596,6 +607,13 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		return nil
 	}
 	fsys := f.v.fs
+	// Buffered writes are not lost to a guard: it is waited for, and its
+	// failing does not fail the commit.
+	done, gerr := fsys.guard(context.WithoutCancel(ctx), f.ino)
+	if gerr != nil {
+		done = unguarded
+	}
+	defer done()
 	unlock := fsys.locks.Lock(f.ino)
 	defer unlock()
 

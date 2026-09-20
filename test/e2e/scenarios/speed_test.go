@@ -90,6 +90,19 @@ func TestSpeedFioSMBKernelUncached(t *testing.T) {
 	crossed.Start(t, "fio", c.Protocol, c.Name+" uncached").Fio(c)
 }
 
+// reread: small files read again and again on a mount kept mounted, then
+// half of them changed over the web app and all read once more, every byte
+// checked. NFS 4.2 with read delegations (ADR-0043) -- without them on a
+// run with E2E_NFS_DELEGATIONS=off -- NFSv3, which has none, and SMB, whose
+// clients cache under leases on this share.
+func reread(t *testing.T, c runner.Client) {
+	bench.Start(t, "reread", c.Protocol, c.Name).Reread(c, bench.WebApp(), bench.Count(runner.RereadCount), runner.SmallFileSize)
+}
+
+func TestSpeedRereadNFS42Kernel(t *testing.T) { reread(t, bench.NFSKernel(t, "4.2")) }
+func TestSpeedRereadNFS3Kernel(t *testing.T)  { reread(t, bench.NFSKernel(t, "3")) }
+func TestSpeedRereadSMBKernel(t *testing.T)   { reread(t, bench.SMBKernel(t)) }
+
 // TestSpeedManyClients: six clients at once, four files at a time each --
 // NFS 4.2 and 3, SMB, davfs2, S3 through rclone, and the web app -- write
 // 16 files of 16 MiB each, then read them back at once, cold.

@@ -265,8 +265,10 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 	}
 	for i := 1; ; i++ {
 		copyName := restoredName(name, src.Kind == meta.Dir, snap.snap.Created.In(v.fs.opts.TimeZone), i)
-		err := v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{
-			From: *snap.at, Sources: []meta.Name{nameOf(src)}, Into: parent.ID, Name: copyName}})
+		err := v.fs.guarded(ctx, func() error {
+			return v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{
+				From: *snap.at, Sources: []meta.Name{nameOf(src)}, Into: parent.ID, Name: copyName}})
+		}, parent.ID)
 		if errors.Is(err, fs.ErrExist) && i < 100 {
 			continue
 		}
@@ -289,9 +291,11 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 		if err != nil {
 			return err
 		}
+		ids := []int64{v.rec.Root}
 		for _, n := range live {
 			ch.Unlink = append(ch.Unlink, nameOf(n))
 			told = append(told, unlinked(n))
+			ids = append(ids, n.ID)
 		}
 		then, err := snap.children(ctx, src.ID)
 		if err != nil {
@@ -302,7 +306,7 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 			told = append(told, Change{Dir: v.rec.Root, Name: n.Name})
 		}
 		ch.Restore.Into = v.rec.Root
-		if err := v.fs.meta.Apply(ctx, ch); err != nil {
+		if err := v.fs.guarded(ctx, func() error { return v.fs.meta.Apply(ctx, ch) }, ids...); err != nil {
 			return err
 		}
 		v.fs.tell(ctx, told...)
@@ -317,6 +321,7 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 		return err
 	}
 	ch.Restore.Sources, ch.Restore.Into, ch.Restore.Name = []meta.Name{nameOf(src)}, parent.ID, path.Base(c)
+	ids := []int64{parent.ID}
 	cur, err := v.fs.meta.Lookup(ctx, parent.ID, path.Base(c))
 	switch {
 	case err == nil:
@@ -325,10 +330,11 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 		}
 		ch.Unlink = []meta.Name{nameOf(cur)}
 		told = append(told, unlinked(cur))
+		ids = append(ids, cur.ID)
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	if err := v.fs.meta.Apply(ctx, ch); err != nil {
+	if err := v.fs.guarded(ctx, func() error { return v.fs.meta.Apply(ctx, ch) }, ids...); err != nil {
 		return err
 	}
 	v.fs.tell(ctx, append(told, Change{Dir: parent.ID, Name: path.Base(c)})...)

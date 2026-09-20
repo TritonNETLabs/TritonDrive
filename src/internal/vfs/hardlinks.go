@@ -46,7 +46,10 @@ func (v *Volume) Link(ctx context.Context, oldPath, newPath string) error {
 		err = v.allow(ctx, dir, acl.AddFile)
 	}
 	if err == nil {
-		_, err = v.fs.meta.Link(ctx, v.rec.ID, src.ID, dir.ID, name)
+		err = v.fs.guarded(ctx, func() error {
+			_, err := v.fs.meta.Link(ctx, v.rec.ID, src.ID, dir.ID, name)
+			return err
+		}, src.ID, dir.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID})

@@ -390,7 +390,10 @@ func (v *Volume) Mkdir(ctx context.Context, p string, perm fs.FileMode) error {
 		nw, err = v.newInode(ctx, dir, meta.Dir, uint32(perm&fs.ModePerm))
 	}
 	if err == nil {
-		_, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+		err = v.fs.guarded(ctx, func() error {
+			_, err := v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+			return err
+		}, dir.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})
@@ -425,7 +428,11 @@ func (v *Volume) MkdirAll(ctx context.Context, p string, perm fs.FileMode) error
 			if nw, err = v.newInode(ctx, n, meta.Dir, uint32(perm&fs.ModePerm)); err != nil {
 				return pathErr("mkdir", c, err)
 			}
-			next, err = v.fs.meta.CreateNew(ctx, v.rec.ID, n.ID, name, nw)
+			err = v.fs.guarded(ctx, func() error {
+				var err error
+				next, err = v.fs.meta.CreateNew(ctx, v.rec.ID, n.ID, name, nw)
+				return err
+			}, n.ID)
 			if err == nil {
 				v.fs.tell(ctx, Change{Dir: n.ID, Name: name})
 			}
@@ -464,7 +471,9 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 		err = v.mayRemove(ctx, n, c)
 	}
 	if err == nil {
-		err = v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: []meta.Name{nameOf(n)}, RequireEmpty: true})
+		err = v.fs.guarded(ctx, func() error {
+			return v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: []meta.Name{nameOf(n)}, RequireEmpty: true})
+		}, n.ID, n.Parent)
 	}
 	if err == nil {
 		v.fs.tell(ctx, unlinked(n))
@@ -543,21 +552,26 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	if err != nil {
 		return pathErr("removeall", c, err)
 	}
-	names, gone := []meta.Name{nameOf(n)}, []meta.Inode{n}
+	names, gone, ids := []meta.Name{nameOf(n)}, []meta.Inode{n}, []int64{n.ID, n.Parent}
 	if c == "/" {
 		kids, err := v.children(ctx, n.ID)
 		if err != nil {
 			return pathErr("removeall", c, err)
 		}
-		names, gone = names[:0], kids
+		names, gone, ids = names[:0], kids, ids[:1]
 		for _, k := range kids {
 			names = append(names, nameOf(k))
+			ids = append(ids, k.ID)
 		}
 		if len(names) == 0 {
 			return nil
 		}
 	}
-	if err := v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: names}); err != nil {
+	// What was below a folder removed goes with its name: its files are
+	// not guarded one by one.
+	if err := v.fs.guarded(ctx, func() error {
+		return v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Unlink: names})
+	}, ids...); err != nil {
 		return pathErr("removeall", c, err)
 	}
 	for _, k := range gone {
@@ -622,12 +636,14 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 	if err := v.mayRemove(ctx, src, oc); err != nil {
 		return pathErr("rename", oc, err)
 	}
+	ids := []int64{src.ID, src.Parent, dir.ID}
 	if ch.Unlink != nil {
 		if err := v.mayRemove(ctx, dst, nc); err != nil {
 			return pathErr("rename", nc, err)
 		}
+		ids = append(ids, dst.ID)
 	}
-	if err := v.fs.meta.Apply(ctx, ch); err != nil {
+	if err := v.fs.guarded(ctx, func() error { return v.fs.meta.Apply(ctx, ch) }, ids...); err != nil {
 		return pathErr("rename", nc, err)
 	}
 	v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID, OldDir: src.Parent, OldName: src.Name})
@@ -651,7 +667,9 @@ func (v *Volume) Chmod(ctx context.Context, p string, mode fs.FileMode) error {
 	// An entry with an ACL keeps its mode: the ACL decides (ADR-0026), and
 	// cp -p, rsync -a and SFTP clients set modes as a matter of course.
 	if err == nil && n.Kind != meta.Symlink && n.ACLID == 0 {
-		if err = v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime); err == nil {
+		if err = v.fs.guarded(ctx, func() error {
+			return v.fs.meta.SetAttr(ctx, n.ID, uint32(mode&fs.ModePerm), n.MTime)
+		}, n.ID); err == nil {
 			v.fs.tell(ctx, Change{Inode: n.ID})
 		}
 	}
@@ -672,7 +690,7 @@ func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 		err = v.allow(ctx, n, acl.WriteAttributes)
 	}
 	if err == nil {
-		err = v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime)
+		err = v.fs.guarded(ctx, func() error { return v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime) }, n.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Inode: n.ID})
@@ -730,7 +748,11 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 		if nw, err = v.newInode(ctx, dir, meta.File, uint32(perm&fs.ModePerm)); err != nil {
 			return nil, pathErr("open", c, err)
 		}
-		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+		err = v.fs.guarded(ctx, func() error {
+			var err error
+			n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, dir.ID, name, nw)
+			return err
+		}, dir.ID)
 		made = err == nil
 		if made {
 			v.fs.tell(ctx, Change{Dir: dir.ID, Name: name})

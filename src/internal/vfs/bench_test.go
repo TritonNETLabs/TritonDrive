@@ -145,6 +145,34 @@ func BenchmarkWriteFileParallel(b *testing.B) {
 	})
 }
 
+// BenchmarkWriteFileParallelGuarded is WriteFileParallel with a guard as
+// the NFS server's is while no file is delegated: a count up and a load
+// before each change, a count down after (ADR-0043).
+func BenchmarkWriteFileParallelGuarded(b *testing.B) {
+	v := benchVolume(b)
+	var quiet, delegs atomic.Int64
+	done := func() { quiet.Add(-1) }
+	defer v.fs.Guard(func(context.Context, []int64) (func(), error) {
+		quiet.Add(1)
+		if delegs.Load() != 0 {
+			b.Error("delegated")
+		}
+		return done, nil
+	})()
+	ctx := context.Background()
+	var n atomic.Int64
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			i := n.Add(1)
+			if err := v.WriteFile(ctx, fmt.Sprintf("/d%d/p%d", i%benchDirs, i), []byte("z"), 0o644); err != nil {
+				b.Error(err)
+				return
+			}
+		}
+	})
+}
+
 // BenchmarkOverwrite rewrites existing files one after another: without
 // snapshots, and with a snapshot every 50 writes, so most writes are the
 // first change to their file since a snapshot and keep its old record in

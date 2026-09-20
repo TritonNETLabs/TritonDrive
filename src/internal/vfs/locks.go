@@ -387,6 +387,30 @@ func (v *Volume) Unlock(id int64, owner LockOwner, start, end int64) {
 	}
 }
 
+// LockGone returns a channel closed once one of the locks on the file with
+// id id goes -- released, given way to, or found lapsed -- and closed
+// already if the file has none: a lock refused may then be free. NFSv4
+// clients waiting for one are told so (ADR-0043). A lock that lapses is
+// found when the file's locks are next looked at, as by another call.
+func (v *Volume) LockGone(id int64) <-chan struct{} {
+	t := &v.fs.filelocks
+	if v.at == nil && t.files.Load() != 0 {
+		s, fl := t.open(id)
+		defer s.mu.Unlock()
+		if fl != nil {
+			return fl.signal()
+		}
+	}
+	return closedSignal
+}
+
+// closedSignal is a closed channel: there is nothing to wait for.
+var closedSignal = func() chan struct{} {
+	ch := make(chan struct{})
+	close(ch)
+	return ch
+}()
+
 // Conflict returns a lock someone other than l's owner holds that would
 // refuse l -- as Lock would -- and false if there is none.
 func (v *Volume) Conflict(id int64, l Lock) (Lock, bool) {

@@ -224,7 +224,10 @@ func (v *Volume) SetACL(ctx context.Context, p string, a *acl.ACL) error {
 		err = v.allow(ctx, n, acl.WriteACL)
 	}
 	if err == nil {
-		_, err = v.fs.meta.SetACL(ctx, n.ID, acl.Encode(acl.Normalize(a, n.Owner, n.Group)))
+		err = v.fs.guarded(ctx, func() error {
+			_, err := v.fs.meta.SetACL(ctx, n.ID, acl.Encode(acl.Normalize(a, n.Owner, n.Group)))
+			return err
+		}, n.ID)
 	}
 	if err == nil {
 		v.fs.tell(ctx, Change{Inode: n.ID})
@@ -272,7 +275,12 @@ func (v *Volume) SetACLTree(ctx context.Context, p string, a *acl.ACL) error {
 				return pathErr("setacl", kp, err)
 			}
 			inh := acl.Inherit(parent, k.Kind == meta.Dir, k.Owner, k.Group)
-			nk, err := v.fs.meta.SetACL(ctx, k.ID, acl.Encode(inh))
+			var nk meta.Inode
+			err = v.fs.guarded(ctx, func() error {
+				var err error
+				nk, err = v.fs.meta.SetACL(ctx, k.ID, acl.Encode(inh))
+				return err
+			}, k.ID)
 			if err != nil {
 				return pathErr("setacl", kp, err)
 			}
@@ -317,7 +325,7 @@ func (v *Volume) Chown(ctx context.Context, p string, owner, group int64) error 
 			return pathErr("chown", c, fs.ErrPermission)
 		}
 	}
-	if err := v.fs.meta.SetOwner(ctx, n.ID, owner, group); err != nil {
+	if err := v.fs.guarded(ctx, func() error { return v.fs.meta.SetOwner(ctx, n.ID, owner, group) }, n.ID); err != nil {
 		return pathErr("chown", c, err)
 	}
 	v.fs.tell(ctx, Change{Inode: n.ID})

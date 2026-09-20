@@ -195,9 +195,14 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   same storage only. `recredential` probes them, checks a pool member
   holds the pool's data as seen with them, stores them and reloads the
   pool. cloudsim keeps Google's revocations and replaces S3 keys.
+- **NFSv4 read delegations and lock notices** (ADR-0043): `vfs.FS.Guard`
+  calls guards before every change with the inodes it touches; the NFS
+  adapter's guard recalls delegations, kept by inode in the fork
+  (`ObjectKeyer`), and waits 5 s at most. `TD_NFS_DELEGATIONS`, on by
+  default. A refused blocking lock gets CB_NOTIFY_LOCK when one of the
+  file's locks goes (`vfs.Volume.LockGone`). macOS's NFSv4.1 client is
+  still untested.
 - Not done yet, in rough priority order:
-  - NFSv4 delegations and waiting-lock callbacks (CB_NOTIFY_LOCK);
-    macOS's NFSv4.1 client is untested.
   - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance

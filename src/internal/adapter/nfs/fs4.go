@@ -43,6 +43,8 @@ const shareFSIDMajor = 0x5444 // "TD"
 type fs4 struct {
 	h     *handler
 	locks *locks4
+	// delegate grants read delegations: changes are guarded (ADR-0043).
+	delegate bool
 }
 
 var (
@@ -55,6 +57,7 @@ var (
 	_ nfsv4.Opener   = (*fs4)(nil)
 
 	_ nfsv4.AttrOmitter = (*fs4)(nil)
+	_ nfsv4.LockWatcher = (*fs4)(nil)
 )
 
 // clientAddr is the address a request came from.
@@ -90,7 +93,7 @@ func (f *fs4) grant(r *nfsv4.Request, name string, id int64) (adapter.Grant, err
 // share is a share's filesystem for a request: it acts as the network's
 // user, and shows entries without an owner as the client's own (ADR-0026).
 func (f *fs4) share(r *nfsv4.Request, g adapter.Grant) *shareFS {
-	return &shareFS{h: f.h, ctx: g.Context(r.Context()), g: g, cred: nfsv3.UnixCred{UID: r.Cred.UID, GID: r.Cred.GID}}
+	return &shareFS{h: f.h, ctx: withClient4(g.Context(r.Context()), r), g: g, cred: nfsv3.UnixCred{UID: r.Cred.UID, GID: r.Cred.GID}}
 }
 
 // target is what a handle names: a folder or file of a share, its

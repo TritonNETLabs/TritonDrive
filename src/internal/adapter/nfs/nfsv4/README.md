@@ -58,6 +58,26 @@ Changes from upstream, most of them in files of their own
 - **ACLs.** With `Server.ACLs`, the acl and dacl attributes are supported
   (aclsupport: allow and deny entries), read from `Attrs.ACL` and set
   through `SetAttrs.ACL`.
+- **Lock notices** (`notify_lock.go`, ADR-0043). An FS whose Locker is a
+  `LockWatcher` says when one of a file's locks goes. OPEN then sets
+  OPEN4_RESULT_MAY_NOTIFY_LOCK, and a client refused a blocking lock
+  (READW_LT, WRITEW_LT) is sent CB_NOTIFY_LOCK, naming the file and its
+  lock owner, once one of the file's locks goes: for a lease time after the
+  refusal, at most 256 waits a client. Upstream sent none.
+- **Delegations kept by object** (ADR-0043). With an FS that is an
+  `ObjectKeyer`, delegations, recalls, share reservations and the opens
+  that refuse a delegation are kept by the object a handle names, not by
+  the handle: two handles of one file share them.
+  - Read delegations are not granted to reclaims (CLAIM_PREVIOUS), while
+    any client has the object open to write, or for `RecallHoldoff` after
+    a recall for a change.
+  - `RecallKeys` recalls an object's delegations but those of the client
+    making the change, and returns once they are back or revoked;
+    `RecallAll` recalls every one. `QuietChange` is the lock-free path
+    for a change while none is held: a grant racing it is refused.
+  - `RecallTimeout` is a deadline from the recall's start, after which the
+    delegation is revoked. Upstream waited a lease time from its first
+    CB_RECALL, and recalled only for its own opens.
 - **Attributes** the server supports depend on the FS (`fsAttrs.supported`):
   time_access_set and time_modify_set, which are never read, when it is a
   Writer; cansettime is true then.

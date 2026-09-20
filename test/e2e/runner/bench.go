@@ -104,6 +104,13 @@ func Open() (*Bench, error) {
 	}
 	b.Scale = scale
 	b.Results.Scale = scale
+	switch d := get("E2E_NFS_DELEGATIONS", "on"); d {
+	case "on":
+	case "off":
+		b.Results.NFSDelegations = d
+	default:
+		return nil, fmt.Errorf("E2E_NFS_DELEGATIONS %q: on or off", d)
+	}
 	b.Results.Machine = machine()
 	u, err := url.Parse(b.URL)
 	if err != nil {

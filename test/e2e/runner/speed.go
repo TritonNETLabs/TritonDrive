@@ -117,6 +117,50 @@ func (r *Run) SmallFiles(c Client, count int, size int64, prefix string) {
 	r.readBack(c, set, remote, label(prefix, "read warm"))
 }
 
+// Reread reads small files on a client's mount, kept mounted, again and
+// again, as an application reading the same files does: written over
+// another client, read once, then three times more -- under NFSv4 read
+// delegations, from the client's own cache without asking (ADR-0043). Then
+// half of them are changed over the other client and all read once more,
+// every byte checked: a client reading a changed file as it was fails it.
+func (r *Run) Reread(c, writer Client, count int, size int64) {
+	r.T.Helper()
+	set := r.makeSet("reread", Numbered(count, size))
+	remote := r.remote("reread")
+	r.Measure("written over "+writer.Label(), count, set.Bytes(), func() (Ops, error) {
+		return writer.Put(r.Ctx, Job{Local: set.Dir, Remote: remote, Names: set.Names()})
+	})
+	dir, unmount, err := c.Mount(r.Ctx)
+	if err != nil {
+		r.Fatalf("mounting: %v", err)
+	}
+	defer unmount()
+	from := filepath.Join(dir, filepath.FromSlash(remote))
+	read := func(what string, want Set) {
+		r.T.Helper()
+		out := r.Dir(strings.ReplaceAll(what, " ", "-"))
+		defer os.RemoveAll(out)
+		r.Measure(what, len(want.Files), want.Bytes(), func() (Ops, error) {
+			return each(want.Names(), 0, func(n string) error {
+				return copyFile(filepath.Join(from, n), filepath.Join(out, n))
+			})
+		})
+		if err := want.Verify(out); err != nil {
+			r.Fatalf("%s: %v", what, err)
+		}
+	}
+	for _, what := range []string{"read", "read again", "read a third time", "read a fourth time"} {
+		read(what, set)
+	}
+	half := r.makeSet("changed", Numbered(max(1, count/2), size))
+	r.Measure("half changed over "+writer.Label(), len(half.Files), half.Bytes(), func() (Ops, error) {
+		return writer.Put(r.Ctx, Job{Local: half.Dir, Remote: remote, Names: half.Names()})
+	})
+	now := Set{Files: append([]File(nil), half.Files...)}
+	now.Files = append(now.Files, set.Files[len(half.Files):]...)
+	read("read after the change", now)
+}
+
 // LargeFileSize and the small files' are the speed scenarios' sizes, before
 // scaling.
 const (
@@ -124,6 +168,7 @@ const (
 	SmallFileCount    = 10000
 	SmallFileSize     = 20 << 10
 	ProfileSmallCount = 2000
+	RereadCount       = 2000
 	ManyFileSize      = 16 << 20
 	ThumbFiles        = 300
 	ThumbFileSize     = 3 << 20

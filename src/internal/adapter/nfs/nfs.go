@@ -36,6 +36,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -72,6 +73,11 @@ type Config struct {
 	// it, and the grace period after a restart; default 90 seconds. For
 	// tests.
 	Lease time.Duration
+	// Guard, if set, registers a function to call before every change to
+	// the volumes (server.Server.GuardFiles): NFSv4 clients then get read
+	// delegations, recalled before their files change (ADR-0043). Without
+	// it they get none.
+	Guard func(vfs.GuardFunc) (stop func())
 }
 
 // Server is an NFS server. It is safe for concurrent use.
@@ -88,6 +94,7 @@ type Server struct {
 	mu        sync.Mutex
 	listeners map[net.Listener]bool
 	done      chan struct{}
+	unguard   func()
 }
 
 var logOnce sync.Once
@@ -117,13 +124,20 @@ func New(cfg Config) *Server {
 	s.locks = newLockManager(ctx, s.h, cfg.Keeper, uint16(cfg.ClientPortmapper), s.pmap)
 	s.locks4 = newLocks4(s.h, cfg.Keeper)
 	s.v4 = &nfsv4.Server{
-		FS:          &fs4{h: s.h, locks: s.locks4},
+		FS:          &fs4{h: s.h, locks: s.locks4, delegate: cfg.Guard != nil},
 		ACLs:        true,
 		LeaseTime:   cfg.Lease,
 		ServerScope: "TritonDrive",
 		Logf:        func(format string, args ...any) { cfg.Logger.Warn(fmt.Sprintf(format, args...)) },
+
+		RecallTimeout: recallTimeout,
+		RecallHoldoff: recallHoldoff,
 	}
 	s.locks4.srv = s.v4
+	s.unguard = func() {}
+	if cfg.Guard != nil {
+		s.unguard = cfg.Guard(s.guard)
+	}
 	go s.reap()
 	return s
 }
@@ -148,6 +162,11 @@ func (f *fs4) Holds(fh nfsv4.FileHandle, owner uint64) bool { return f.locks.Hol
 
 // Forget implements nfsv4.Locker.
 func (f *fs4) Forget(fh nfsv4.FileHandle, owner uint64) { f.locks.Forget(fh, owner) }
+
+// WatchLocks implements nfsv4.LockWatcher.
+func (f *fs4) WatchLocks(r *nfsv4.Request, fh nfsv4.FileHandle) (func() <-chan struct{}, error) {
+	return f.locks.WatchLocks(r, fh)
+}
 
 // Serve accepts NFS clients on l until Close. It serves NFSv3, its mount
 // protocol, the lock manager and the status monitor, and NFSv4.1 and 4.2,
@@ -238,6 +257,7 @@ func (s *Server) Close() error {
 		l.Close()
 	}
 	s.mu.Unlock()
+	s.unguard()
 	s.v4.Close()
 	<-s.done
 	return s.h.closeAll(context.Background())
@@ -534,6 +554,25 @@ type openFile struct {
 	mod      time.Time // changes made elsewhere
 	used     time.Time
 	gone     bool // closed and out of the table: look again
+	// unstored is the size and time the writes not yet committed give
+	// the file, for attributes read without mu: a write may hold mu
+	// while a delegation of the file is recalled, and the client
+	// returning it asks for them first (ADR-0043).
+	unstored atomic.Pointer[sizeTime]
+}
+
+type sizeTime struct {
+	size int64
+	mod  time.Time
+}
+
+// wrote records the size and time the handle's writes give the file.
+// Called with of.mu held.
+func (of *openFile) wrote() {
+	of.dirty = true
+	if fi, err := of.f.Stat(); err == nil {
+		of.unstored.Store(&sizeTime{fi.Size(), fi.ModTime()})
+	}
 }
 
 // committed records that the handle's writes are stable, and the size and
@@ -541,6 +580,7 @@ type openFile struct {
 // a change made elsewhere. Called with of.mu held.
 func (of *openFile) committed() {
 	of.dirty = false
+	of.unstored.Store(nil)
 	if fi, err := of.f.Stat(); err == nil {
 		of.size, of.mod = fi.Size(), fi.ModTime()
 	}
@@ -615,6 +655,18 @@ func (h *handler) forget(key fileKey, of *openFile) {
 	h.mu.Unlock()
 }
 
+// unstored is the size and time writes not yet committed give the file
+// key, or nil; it waits for no request.
+func (h *handler) unstored(key fileKey) *sizeTime {
+	h.mu.Lock()
+	of := h.files[key]
+	h.mu.Unlock()
+	if of == nil {
+		return nil
+	}
+	return of.unstored.Load()
+}
+
 // lookup returns the open file for key, locked, or nil.
 func (h *handler) lookup(key fileKey) *openFile {
 	h.mu.Lock()
@@ -646,6 +698,7 @@ func (h *handler) release(ctx context.Context, key fileKey, abort bool) error {
 		err = of.f.CloseContext(ctx)
 	}
 	of.f, of.gone = nil, true
+	of.unstored.Store(nil)
 	h.forget(key, of)
 	return err
 }
@@ -682,6 +735,7 @@ func (h *handler) closeIdle(ctx context.Context, before time.Time) {
 				h.mu.Unlock()
 			}
 			of.f, of.gone = nil, true
+			of.unstored.Store(nil)
 			h.forget(k, of)
 		}
 		of.mu.Unlock()
@@ -767,7 +821,7 @@ func (h *handler) writeAt(ctx context.Context, sf *shareFS, rel string, data []b
 	defer of.mu.Unlock()
 	n, err := of.f.WriteAtContext(ctx, data, off)
 	if n > 0 {
-		of.dirty = true
+		of.wrote()
 	}
 	if err != nil || !stable {
 		return n, false, err

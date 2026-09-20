@@ -127,6 +127,15 @@ func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) er
 	case !errors.Is(err, fs.ErrNotExist):
 		return pathErr("place", nc, err)
 	}
+	ids := []int64{src.ID, src.Parent, dir.ID}
+	if ch.Unlink != nil {
+		ids = append(ids, dst.ID)
+	}
+	done, err := v.fs.guard(ctx, ids...)
+	if err != nil {
+		return pathErr("place", nc, err)
+	}
+	defer done()
 	if err := v.fs.meta.SetOwner(ctx, src.ID, made.Owner, made.Group); err != nil {
 		return pathErr("place", nc, err)
 	}

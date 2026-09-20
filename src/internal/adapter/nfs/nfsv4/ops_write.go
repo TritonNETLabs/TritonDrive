@@ -318,7 +318,7 @@ func (cp *compound) checkWriteStateID(sid stateID) Status {
 			return ErrOpenMode
 		}
 	}
-	for other := range m.opensByFH[string(cp.curFH)] {
+	for other := range m.opensByKey[cp.s.objectKey(cp.curFH)] {
 		if other != o && other.deny&shareAccessWrite != 0 {
 			return ErrLocked
 		}

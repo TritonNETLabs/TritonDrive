@@ -88,7 +88,9 @@ func (e *env) grant(writable bool) adapter.Grant {
 }
 
 func (e *env) start() {
-	cfg := Config{Directory: e.hosts, Observe: e.obs, IdleClose: e.idle}
+	// Changes are guarded, as tritond does by default: NFSv4 clients get
+	// read delegations (ADR-0043).
+	cfg := Config{Directory: e.hosts, Observe: e.obs, IdleClose: e.idle, Guard: e.fs.Guard}
 	for _, fn := range e.tweak {
 		fn(&cfg)
 	}

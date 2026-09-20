@@ -26,6 +26,8 @@
 #   E2E_SKIP=SMB ./run.sh             not those matching one
 #   E2E_SCALE=0.05 ./run.sh speed     smaller files and fewer, for a quick run
 #   E2E_KEEP=1 ./run.sh               leave the bench running afterwards
+#   E2E_NFS_DELEGATIONS=off ./run.sh  TritonDrive without NFSv4 read
+#                                     delegations, to compare with
 #   E2E_SUBNET=10.99.0.0/24 ./run.sh  another network, if 172.30.231.0/24 is taken
 set -eu
 cd "$(dirname "$0")"

@@ -371,6 +371,17 @@ type Delegator interface {
 	Delegate(r *Request, fh FileHandle, attrs *Attrs) Delegation
 }
 
+// ObjectKeyer is an optional interface for an FS whose objects have more
+// than one file handle (TritonDrive). The server keys what belongs to the
+// object rather than the handle by the key it returns: share reservations,
+// delegations, and the recalls and changes that hold delegations back
+// (Server.RecallKeys). Without it, the key is the handle.
+type ObjectKeyer interface {
+	// ObjectKey returns the key of the object fh names. It must not
+	// block: it's called with the server's state locked.
+	ObjectKey(fh FileHandle) string
+}
+
 // Opener is an optional interface an FS can implement to observe or veto
 // opens of regular files.
 //

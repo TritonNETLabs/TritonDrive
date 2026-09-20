@@ -73,6 +73,7 @@ E2E_PATTERN=NFS sh test/e2e/run.sh        # only scenarios matching NFS
 E2E_SKIP=SMB sh test/e2e/run.sh speed     # all but those matching SMB
 E2E_SCALE=0.05 sh test/e2e/run.sh speed   # files and counts at 5%, for a quick run
 E2E_KEEP=1 sh test/e2e/run.sh             # leave the bench running afterwards
+E2E_NFS_DELEGATIONS=off sh test/e2e/run.sh speed  # without NFSv4 read delegations, to compare
 E2E_TOPOLOGY=mine sh test/e2e/run.sh      # topologies/mine.yaml instead of the suite's
 E2E_SUBNET=10.99.0.0/24 sh test/e2e/run.sh  # if 172.30.231.0/24 is taken
 ```
@@ -257,6 +258,7 @@ NFS 4.2, 4.1 and 3 with the kernel; S3 with the AWS CLI and rclone.
 | `TestSpeedRegionalNFS42Kernel`, `TestSpeedFarNFS42Kernel`, `TestSpeedCappedNFS42Kernel` | The 1 GiB file and 2,000 small files with every cloud account 50 ms away, 200 ms away, or 50 ms away with 20 Mbit/s up and 100 Mbit/s down each |
 | `TestSpeedFio<Mount>`: SMB kernel, NFS 4.2, 4.1, 3 | fio, direct I/O: sequential 1 MiB writes and reads, random 4 KiB reads, random 4 KiB reads and writes mixed 70/30, 30 s each |
 | `TestSpeedManyClients` | NFS 4.2 and 3, SMB, davfs2, S3 (rclone) and the web app at once, four files at a time each: each one's speed and all together, writing and then reading cold |
+| `TestSpeedRereadNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 2,000 files of 20 KiB written over the web app, then read four times on one mount kept mounted; half changed over the web app, and all read again, every byte checked. NFS 4.2 reads them again under read delegations, without asking (ADR-0043); a run with `E2E_NFS_DELEGATIONS=off` has it without, to compare. NFSv3 has no delegations; SMB clients cache under leases on this share |
 | `TestSpeedLargeFileSMBKernelUncached`, `TestSpeedFioSMBKernelUncached` | The 1 GiB file and fio over SMB on the `crossed` share, which SMB clients may not cache, as new shares are (ADR-0036): what turning caching off costs, beside the main share's figures |
 
 The main share lets SMB clients cache, as shares did before ADR-0036, so

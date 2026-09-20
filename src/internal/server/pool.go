@@ -315,9 +315,17 @@ func (s *Server) openFS(ctx context.Context) error {
 		return fmt.Errorf("server: %w", err)
 	}
 	f.Watch(s.files.tell)
+	// What was guarded of the filesystem before -- another pool's, whose
+	// inode ids this one's may repeat -- is all let go first (ADR-0043).
+	done, err := s.guards.attach(ctx, f)
+	if err != nil {
+		f.Close()
+		return fmt.Errorf("server: %w", err)
+	}
 	s.fsMu.Lock()
 	s.fs = f
 	s.fsMu.Unlock()
+	done()
 	s.access.changed()
 	return nil
 }
@@ -356,6 +364,76 @@ func (s *Server) WatchFiles(fn func(vfs.Change)) (stop func()) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		delete(w.fns, id)
+	}
+}
+
+// fileGuards are called before the volumes' changes, on whichever
+// filesystem the pool opens (ADR-0043). Each is registered with the
+// filesystem itself, so one without any costs a change nothing.
+type fileGuards struct {
+	mu    sync.Mutex
+	next  int
+	fns   map[int]vfs.GuardFunc
+	fs    *vfs.FS
+	stops map[int]func()
+}
+
+// attach registers the guards with f, in place of the filesystem before,
+// after each has been called for every file. done is called once f is in
+// place.
+func (g *fileGuards) attach(ctx context.Context, f *vfs.FS) (done func(), err error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var dones []func()
+	done = func() {
+		for _, d := range dones {
+			d()
+		}
+	}
+	for _, fn := range g.fns {
+		d, err := fn(ctx, nil)
+		if err != nil {
+			done()
+			return nil, err
+		}
+		dones = append(dones, d)
+	}
+	for _, stop := range g.stops {
+		stop()
+	}
+	g.fs, g.stops = f, map[int]func(){}
+	for id, fn := range g.fns {
+		g.stops[id] = f.Guard(fn)
+	}
+	return done, nil
+}
+
+// GuardFiles calls fn before every change to the volumes, as vfs.FS.Guard
+// does, on whichever filesystem the pool opens -- and for every file, with
+// nil ids, before one is put in place of another: the NFSv4 server recalls
+// the delegations its clients cache files under (ADR-0043). The returned
+// function stops the calls.
+func (s *Server) GuardFiles(fn vfs.GuardFunc) (stop func()) {
+	g := &s.guards
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.fns == nil {
+		g.fns, g.stops = map[int]vfs.GuardFunc{}, map[int]func(){}
+	}
+	id := g.next
+	g.next++
+	g.fns[id] = fn
+	if g.fs != nil {
+		g.stops[id] = g.fs.Guard(fn)
+	}
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		delete(g.fns, id)
+		if stop, ok := g.stops[id]; ok {
+			stop()
+			delete(g.stops, id)
+		}
 	}
 }
 
