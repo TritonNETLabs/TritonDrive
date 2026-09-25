@@ -14,6 +14,7 @@ import (
 //	td/<pool>/sb                                              superblock
 //	td/<pool>/b/<block>_<gen>_<scheme>_<k>_<m>_<size>_<idx>   shard
 //	td/<pool>/m/<snapshot-gen>/<part>/<chunk>                 metadata snapshot
+//	td/<pool>/keys                                            key slots (ADR-0044)
 //
 // Layer 1 never reads, writes or deletes anything outside td/<pool>/.
 

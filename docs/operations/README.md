@@ -38,7 +38,7 @@ everything else is set up in the web application and kept in the
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
-| `TD_KEK` | key file in the data directory | `local:///path` or `env://VAR` |
+| `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR` |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_PACK` | `on` | Pack small files together ([below](#small-files)); needs the cache |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
@@ -547,20 +547,61 @@ rewritten and the old ones deleted after the usual grace period. Files
 written while packing was off (`TD_PACK=off`) stay one object each when it
 is turned on: they are not repacked.
 
-## Keep the recovery key
+## Recovery keys, passphrases and the master key
 
 Everything — file contents, file names in snapshots, provider credentials —
-is sealed with the node's key-encryption key. *Settings → Recovery key*
-downloads it after you re-enter your password (or, with an identity
-provider, sign in there again). Keep it away from the machine.
-Without it a pool cannot be imported anywhere, by anyone.
+is encrypted under a master key. TritonDrive keeps it only sealed, in *key
+slots* (ADR-0044): in `keyslots.json` in the data directory and, without
+this machine's own, with the pool in the clouds. *Settings → Encryption
+keys* lists them:
+
+- **This machine**: the key file `kek.key` in the data directory, or the key
+  `TD_KEK` names, opens it when TritonDrive starts. Back up the data
+  directory as a whole: the key file opens nothing without `keyslots.json`.
+- **Recovery keys**: *Add recovery key* shows one once, `TDRK1-…`. Copy or
+  download it, and keep it away from the machine: on paper, in a password
+  manager, with someone you trust.
+- **Passphrases**: *Add passphrase*, 12 characters or more; four or five
+  unrelated words work well.
+
+Either opens the pool on a new machine. Without one, a pool cannot be
+imported anywhere, by anyone: Settings warns until there is one, and the
+last one cannot be removed. Each change asks for your password again (or,
+with an identity provider, a sign-in there).
+
+**One that got out**: remove its slot, then *Rotate master key*. Removing
+it is not enough on its own: the pool's copy of the slots from before
+still opens with it.
+
+**Rotate master key** makes a new master key, wraps every file's key and
+every stored secret again under it, takes fresh metadata snapshots, and
+removes the old one from every slot, here and in the clouds. It runs in the
+background -- on the bench, a second or so for 300 files -- while files
+stay readable and writable, and if TritonDrive stops, it goes on at the
+next start. Recovery keys and passphrases keep working. It does not encrypt
+the files again: someone who already has the old master key and an old
+copy of the pool's metadata can still read the files that have not changed
+since, and a provider that keeps deleted objects (a versioned bucket, a
+trash) keeps old snapshots.
+
+**From before key slots**: the first start makes the old key file the
+master key, so everything opens as before, and gives the node a new key
+file. A recovery key downloaded before still opens the pool until you
+rotate; Settings says so.
+
+**With `TD_KEK`**, the key it names opens this machine's slot, and still
+does after a rotation: always start with the same one. To replace it, start
+a node with a new `TD_KEK` and an empty data directory, and import the pool
+with a recovery key.
 
 ## Move to a new machine, or recover from a lost one
 
-1. Start a fresh node **with the old key**: `TD_KEK=local:///path/to/recovery.key`.
+1. Start a fresh node. For a pool from before key slots, start it with the
+   old key file: `TD_KEK=local:///path/to/recovery.key`.
 2. Create an administrator (or sign in through the identity provider), and
    register the pool's accounts under **the same account names** as before.
-3. *Storage pool → Look for pools*, then *Import*. The node restores the
+3. *Storage pool → Look for pools*, enter a recovery key or passphrase,
+   then *Import*. The node restores the
    newest metadata snapshot (taken every 15 minutes and at shutdown):
    volumes and their snapshots, files, shares and share users. Changes
    after that snapshot are lost; blocks written after it are cleaned up.
@@ -746,7 +787,7 @@ curl -o trace.out 'http://127.0.0.1:6060/debug/pprof/trace?seconds=5' && go tool
 - Layer 1: `stack.Create`, `stack.Import`, `Drain`, `Rebalance`, `Migrate`,
   `Status`; watch `LostDirty` in cache stats (non-zero means a write-back
   block was lost: an incident).
-- Layer 2: rotate the KEK by adding a new current KEK and keeping the old
-  one until `Engine.Rewrap` has re-wrapped every file key; watch
-  `RangeFallbacks` and `AuthFailures` (the latter should always be zero).
+- Layer 2: rotate the master key from *Settings → Encryption keys*
+  (`server.RotateKeys`, ADR-0044); watch `RangeFallbacks` and
+  `AuthFailures` (the latter should always be zero).
 - Layer 3: `vfs.FS.Reconcile` after an import; `Purge` runs on a schedule.

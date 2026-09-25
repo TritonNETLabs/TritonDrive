@@ -87,7 +87,7 @@ func TestGoogleAccountWithNoLimit(t *testing.T) {
 	}
 	x.folder("d1")
 	x.folder("d2")
-	if _, err := s.ImportPool(ctx, "any", []string{"d1", "gdrive"}); !errors.Is(err, ErrInvalid) {
+	if _, err := s.ImportPool(ctx, "any", []string{"d1", "gdrive"}, ""); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("import with it: %v", err)
 	}
 	if err := s.CreatePool(ctx, "home", []string{"d1", "d2", "gdrive"}); !errors.Is(err, ErrInvalid) {

@@ -767,11 +767,17 @@ func s3Keys(t *testing.T, s systemstore.Store) {
 		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKNOBODY", UserID: 9999, Name: "x", Secret: []byte("x"), Created: t0}); !errors.Is(err, systemstore.ErrNotFound) {
 			t.Errorf("a key for no user: %v", err)
 		}
+		if err := tx.SetS3KeySecret("TDKALICE2", []byte("sealed again")); err != nil {
+			return err
+		}
+		if err := tx.SetS3KeySecret("TDKNONE", []byte("x")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("sealing a missing key's secret: %v", err)
+		}
 		return tx.TouchS3Key("TDKALICE2", t0.Add(time.Hour))
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		k, err := tx.S3Key("TDKALICE2")
-		if err != nil || k.User != "alice" || k.UserID != alice || k.Name != "backups" || string(k.Secret) != "sealed-2" ||
+		if err != nil || k.User != "alice" || k.UserID != alice || k.Name != "backups" || string(k.Secret) != "sealed again" ||
 			!k.Created.Equal(t0.Add(time.Minute)) || !k.LastUsed.Equal(t0.Add(time.Hour)) {
 			t.Errorf("S3Key = %+v, %v", k, err)
 		}

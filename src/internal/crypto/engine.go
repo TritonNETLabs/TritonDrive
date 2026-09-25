@@ -162,6 +162,9 @@ func (e *Engine) dek(ctx context.Context, fk FileKey) ([]byte, error) {
 	return d, nil
 }
 
+// CurrentKEK is the id of the KEK new file keys are wrapped by.
+func (e *Engine) CurrentKEK() string { return e.ring.Current() }
+
 // Rewrap re-wraps a file key with the ring's current KEK, for KEK rotation.
 // The data key, and therefore every stored block, is unchanged: rotation is
 // a metadata update. A key already wrapped by the current KEK is returned as

@@ -245,6 +245,19 @@ func TestSealBytesAndStorelessEngine(t *testing.T) {
 	if _, err := e.OpenBytes(ctx, flip(sealed, len(sealed)-1)); err == nil {
 		t.Fatal("tampered secret opened")
 	}
+	// The header says which KEK wrapped its key, without opening it.
+	if kek, err := SealedKEK(sealed); err != nil || kek != "k" {
+		t.Fatalf("SealedKEK = %q, %v", kek, err)
+	}
+	for name, bad := range map[string][]byte{
+		"empty":      nil,
+		"not sealed": []byte("plain text, long enough to have a header's length"),
+		"truncated":  sealed[:len(blobMagic)+1+4+8+KeyIDSize+1],
+	} {
+		if _, err := SealedKEK(bad); !errors.Is(err, ErrBlob) {
+			t.Errorf("SealedKEK of %s: %v", name, err)
+		}
+	}
 	// File operations need a store.
 	if _, _, err := e.Write(ctx, []byte("x")); !errors.Is(err, ErrNoStore) {
 		t.Fatalf("Write without a store: %v", err)

@@ -35,9 +35,9 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   deleted, corrupted and lost beyond what the profile tolerates, an account
   wiped, down, throttling, full or revoked, and TritonDrive killed while
   clients write. About half an hour.
-- **recovery** loses the machine: TritonDrive's data volume is wiped, and a
-  new one with the recovery key imports the pool from the clouds. About
-  five minutes.
+- **recovery** rotates the master key and loses the machine: TritonDrive's
+  data volume is wiped, and a new one imports the pool from the clouds with
+  a recovery key made before the rotation. About five minutes.
 - **conformance** runs TritonDrive's own S3 and Google Drive drivers against
   cloudsim: the backend contract suite every driver passes, Google's sign-in,
   and how each driver reports each of cloudsim's faults (`TestCloudsim` in
@@ -197,8 +197,8 @@ an administrator could: once nothing waits on TritonDrive's disk to go up,
 it stops the `tritond` container through Docker's socket, empties
 `/var/lib/tritondrive/cache` with a throwaway container of the same image,
 and starts it again. The losses suite kills it instead, with no shutdown,
-and the recovery suite empties its whole data directory and writes the
-recovery key back, as on a new machine. It touches only the bench
+and the recovery suite empties its whole data directory, as on a new
+machine. It touches only the bench
 project's containers and volumes.
 
 ## The scenarios
@@ -308,7 +308,7 @@ one).
 
 | Scenario | What |
 | --- | --- |
-| `TestRecoveryFromTheClouds` | The losses data set written, a metadata snapshot taken, five more files written. The recovery key downloaded, TritonDrive killed and its data directory emptied, the key put back: set up again, its accounts added under the same names, the pool found and imported. The volume, both shares and the share user come back, every file the snapshot saw reads right, the five written after it are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
+| `TestRecoveryFromTheClouds` | The losses data set written and a metadata snapshot taken. A recovery key added (ADR-0044), then the master key rotated: every file version re-wrapped, the old master key retired, the pool's copy of the slots saved. Five more files written. TritonDrive killed and its data directory emptied: set up again, its accounts added under the same names, the pool found and imported with the recovery key from before the rotation. The volume, both shares and the share user come back, every file the snapshots saw reads right, the five written after them are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
 
 ## Baselines
 

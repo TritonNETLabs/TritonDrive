@@ -190,7 +190,7 @@ func TestPackedSmallFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := b.ImportPool(ctx, "", []string{"d1", "d2", "d3"}); err != nil {
+	if _, err := b.ImportPool(ctx, "", []string{"d1", "d2", "d3"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	v, err = b.Volume(ctx, "docs")

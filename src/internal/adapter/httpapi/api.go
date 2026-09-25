@@ -146,7 +146,11 @@ func (a *API) Handler() http.Handler {
 	auth("PUT /api/groups/{name}", a.setGroup)
 	auth("DELETE /api/groups/{name}", a.deleteGroup)
 
-	auth("POST /api/recovery-key", a.recoveryKey)
+	auth("GET /api/keys", a.keys)
+	auth("POST /api/keys/recovery", a.addRecoveryKey)
+	auth("POST /api/keys/passphrase", a.addPassphrase)
+	auth("DELETE /api/keys/slots/{id}", a.removeKeySlot)
+	auth("POST /api/keys/rotate", a.rotateKeys)
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
@@ -376,20 +380,55 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (a *API) recoveryKey(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Password string `json:"password"`
+// ---- Key slots (ADR-0044) ---------------------------------------------------------------
+
+func (a *API) keys(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Keys(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+// keySlotRequest carries the proof a key slot change asks for -- the
+// password, or with an identity provider a fresh sign-in there -- and what
+// to add.
+type keySlotRequest struct {
+	Password   string `json:"password"`
+	Label      string `json:"label"`
+	Passphrase string `json:"passphrase"`
+}
+
+func (a *API) addRecoveryKey(w http.ResponseWriter, r *http.Request) {
+	var body keySlotRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		v, err := a.S.AddRecoveryKey(r.Context(), c.Value, body.Password, body.Label)
+		a.respond(w, r, http.StatusCreated, v, err)
 	}
-	if !decode(w, r, &body) {
-		return
+}
+
+func (a *API) addPassphrase(w http.ResponseWriter, r *http.Request) {
+	var body keySlotRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		v, err := a.S.AddPassphrase(r.Context(), c.Value, body.Password, body.Label, body.Passphrase)
+		a.respond(w, r, http.StatusCreated, v, err)
 	}
-	c, _ := r.Cookie(CookieName) // present: guard checked the session
-	key, err := a.S.RecoveryKey(r.Context(), c.Value, body.Password)
-	if err != nil {
-		a.fail(w, r, err)
-		return
+}
+
+func (a *API) rotateKeys(w http.ResponseWriter, r *http.Request) {
+	var body keySlotRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		v, err := a.S.RotateKeys(r.Context(), c.Value, body.Password)
+		a.respond(w, r, http.StatusAccepted, v, err)
 	}
-	reply(w, http.StatusOK, map[string]string{"key": string(key)})
+}
+
+func (a *API) removeKeySlot(w http.ResponseWriter, r *http.Request) {
+	var body keySlotRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		a.respond(w, r, 0, nil, a.S.RemoveKeySlot(r.Context(), c.Value, body.Password, r.PathValue("id")))
+	}
 }
 
 // ---- Sign-in through an identity provider -------------------------------------------
@@ -701,6 +740,9 @@ type accountList struct {
 	Name     string   `json:"name"`
 	PoolID   string   `json:"pool_id"`
 	Accounts []string `json:"accounts"`
+	// Secret opens an imported pool's key slots: a recovery key or a
+	// passphrase (ADR-0044).
+	Secret string `json:"secret"`
 }
 
 func (a *API) createPool(w http.ResponseWriter, r *http.Request) {
@@ -748,7 +790,7 @@ func (a *API) scanPools(w http.ResponseWriter, r *http.Request) {
 func (a *API) importPool(w http.ResponseWriter, r *http.Request) {
 	var body accountList
 	if decode(w, r, &body) {
-		v, err := a.S.ImportPool(r.Context(), body.PoolID, body.Accounts)
+		v, err := a.S.ImportPool(r.Context(), body.PoolID, body.Accounts, body.Secret)
 		a.respond(w, r, http.StatusOK, v, err)
 	}
 }

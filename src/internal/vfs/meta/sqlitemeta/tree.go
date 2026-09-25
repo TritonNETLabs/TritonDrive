@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1092,4 +1093,77 @@ func (s *Store) NamesAt(ctx context.Context, at meta.View, id int64) ([]meta.Nam
 // HistoryFiles implements meta.Store.
 func (s *Store) HistoryFiles(ctx context.Context, volume int64) ([]meta.Inode, error) {
 	return inodes(ctx, s.db, plain, `SELECT `+inodeCols+` FROM history WHERE volume = ? AND content IS NOT NULL`, volume)
+}
+
+// Contents implements meta.Store.
+func (s *Store) Contents(ctx context.Context, fn func(meta.Version, []byte) error) error {
+	return s.db.Read(ctx, func(tx *sql.Tx) error {
+		for _, kept := range []bool{false, true} {
+			q := `SELECT id, 0, content FROM inodes WHERE content IS NOT NULL ORDER BY id`
+			if kept {
+				q = `SELECT id, born, content FROM history WHERE content IS NOT NULL ORDER BY id, born`
+			}
+			rows, err := tx.QueryContext(ctx, q)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				v := meta.Version{Kept: kept}
+				var content []byte
+				if err := rows.Scan(&v.Inode, &v.Born, &content); err != nil {
+					rows.Close()
+					return err
+				}
+				if err := fn(v, content); err != nil {
+					rows.Close()
+					return err
+				}
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ReplaceContent implements meta.Store.
+func (s *Store) ReplaceContent(ctx context.Context, v meta.Version, old, content []byte) error {
+	was, err := s.blocksOf(old)
+	if err != nil {
+		return err
+	}
+	is, err := s.blocksOf(content)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(was, is) {
+		return fmt.Errorf("%w: new content of inode %d names other blocks", meta.ErrConflict, v.Inode)
+	}
+	return s.db.Write(ctx, func(tx *sql.Tx) error {
+		update, exists := `UPDATE inodes SET content = ? WHERE id = ? AND content = ?`, `SELECT COUNT(*) FROM inodes WHERE id = ?`
+		args := []any{v.Inode}
+		if v.Kept {
+			update, exists = `UPDATE history SET content = ? WHERE id = ? AND born = ? AND content = ?`, `SELECT COUNT(*) FROM history WHERE id = ? AND born = ?`
+			args = append(args, v.Born)
+		}
+		res, err := tx.ExecContext(ctx, update, append(append([]any{content}, args...), old)...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 1 {
+			return err
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, exists, args...).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return fmt.Errorf("%w: version of inode %d", meta.ErrNotExist, v.Inode)
+		}
+		return fmt.Errorf("%w: inode %d changed", meta.ErrConflict, v.Inode)
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 )
 
 // Errors returned by wrappers, wrapped with detail. Compare with errors.Is.
@@ -35,8 +36,11 @@ type Wrapper interface {
 }
 
 // Ring is the set of KEKs a deployment holds: one current KEK used for every
-// new wrap, and older ones kept only to unwrap keys not yet rotated.
+// new wrap, and older ones kept only to unwrap keys not yet rotated. A node
+// adds keys and changes the current one while running: importing a pool,
+// rotating its master key (ADR-0044). Safe for concurrent use.
 type Ring struct {
+	mu      sync.RWMutex
 	current Wrapper
 	byID    map[string]Wrapper
 }
@@ -60,10 +64,51 @@ func NewRing(current Wrapper, older ...Wrapper) (*Ring, error) {
 }
 
 // Current returns the id of the KEK new keys are wrapped with.
-func (r *Ring) Current() string { return r.current.ID() }
+func (r *Ring) Current() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.current.ID()
+}
+
+// Has says whether the ring holds the KEK named id.
+func (r *Ring) Has(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.byID[id]
+	return ok
+}
+
+// Add puts w in the ring to unwrap with. A KEK already held under its id is
+// kept; w must then be the same key, which Add cannot check.
+func (r *Ring) Add(w Wrapper) error {
+	if w == nil || w.ID() == "" {
+		return fmt.Errorf("keys: KEK with no id")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.byID[w.ID()]; !ok {
+		r.byID[w.ID()] = w
+	}
+	return nil
+}
+
+// SetCurrent makes the KEK named id, which the ring must hold, the one new
+// keys are wrapped with.
+func (r *Ring) SetCurrent(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	w, ok := r.byID[id]
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownKEK, id)
+	}
+	r.current = w
+	return nil
+}
 
 // IDs lists every KEK in the ring, sorted.
 func (r *Ring) IDs() []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	ids := make([]string, 0, len(r.byID))
 	for id := range r.byID {
 		ids = append(ids, id)
@@ -75,16 +120,21 @@ func (r *Ring) IDs() []string {
 // Wrap seals plaintext with the current KEK and returns that KEK's id with
 // the result.
 func (r *Ring) Wrap(ctx context.Context, plaintext, aad []byte) (kekID string, wrapped []byte, err error) {
-	wrapped, err = r.current.Wrap(ctx, plaintext, aad)
+	r.mu.RLock()
+	cur := r.current
+	r.mu.RUnlock()
+	wrapped, err = cur.Wrap(ctx, plaintext, aad)
 	if err != nil {
-		return "", nil, fmt.Errorf("keys: wrap with %s: %w", r.current.ID(), err)
+		return "", nil, fmt.Errorf("keys: wrap with %s: %w", cur.ID(), err)
 	}
-	return r.current.ID(), wrapped, nil
+	return cur.ID(), wrapped, nil
 }
 
 // Unwrap opens wrapped with the KEK named kekID.
 func (r *Ring) Unwrap(ctx context.Context, kekID string, wrapped, aad []byte) ([]byte, error) {
+	r.mu.RLock()
 	w, ok := r.byID[kekID]
+	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("%w: %q (ring holds %v)", ErrUnknownKEK, kekID, r.IDs())
 	}

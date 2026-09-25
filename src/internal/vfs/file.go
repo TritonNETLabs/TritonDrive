@@ -751,8 +751,17 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 			release = append(release, id)
 		}
 	}
+	// The file key goes out wrapped by the current master key, whichever
+	// it was read with: a rotation's switch waits for this (ADR-0044).
+	fsys.keyGate.RLock()
+	cur.Key, err = fsys.engine.Rewrap(ctx, cur.Key)
+	if err != nil {
+		fsys.keyGate.RUnlock()
+		return fail(err)
+	}
 	content, err := cur.MarshalBinary()
 	if err != nil {
+		fsys.keyGate.RUnlock()
 		return fail(err)
 	}
 	err = fsys.meta.Apply(ctx, meta.Change{
@@ -760,6 +769,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		Content: &meta.ContentUpdate{Inode: f.ino, Old: n.Content, Size: cur.Size, Content: content, MTime: f.mtime},
 		Added:   publish, Removed: release,
 	})
+	fsys.keyGate.RUnlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		fsys.meta.Discard(context.WithoutCancel(ctx), added)
 		if wait {

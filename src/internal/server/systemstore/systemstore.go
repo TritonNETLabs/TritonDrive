@@ -249,6 +249,9 @@ type Tx interface {
 	CreateS3Key(k S3Key) error
 	// TouchS3Key records when a key was last used.
 	TouchS3Key(accessKey string, used time.Time) error
+	// SetS3KeySecret replaces a key's sealed secret: the same secret,
+	// sealed again under another master key (ADR-0044).
+	SetS3KeySecret(accessKey string, sealed []byte) error
 	DeleteS3Key(accessKey string) error
 
 	// Groups.

@@ -470,6 +470,17 @@ func (s *Stack) Superblock(ctx context.Context) (pool.Superblock, error) {
 	return s.Vault.ReadSuperblock(ctx)
 }
 
+// WriteKeys keeps the control plane's key slot table, generation gen, with
+// the pool on every backend (ADR-0044).
+func (s *Stack) WriteKeys(ctx context.Context, gen uint64, raw []byte) error {
+	return s.Vault.WriteKeys(ctx, gen, raw)
+}
+
+// ReadKeys returns the newest key slot table kept with the pool.
+func (s *Stack) ReadKeys(ctx context.Context) (gen uint64, raw []byte, err error) {
+	return s.Vault.ReadKeys(ctx)
+}
+
 // ---- Snapshots -------------------------------------------------------------
 
 // Snapshot takes a metadata snapshot: a consistent copy of the placement

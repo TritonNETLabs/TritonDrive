@@ -67,6 +67,7 @@ func Run(t *testing.T, open Opener) {
 		"OwnersInSnapshots":             s.ownersInSnapshots,
 		"ConcurrentOwners":              s.concurrentOwners,
 		"LookupIgnoringCase":            s.lookupFold,
+		"ReplacingContent":              s.replaceContent,
 	} {
 		t.Run(name, fn)
 	}
@@ -74,13 +75,15 @@ func Run(t *testing.T, open Opener) {
 
 type suite struct{ open Opener }
 
-// Decode reads test content: a list of 32-byte block ids; "bad" fails.
+// Decode reads test content: a list of 32-byte block ids, then perhaps a
+// few bytes more standing for the file's key, which name no block; "bad"
+// fails.
 func Decode(content []byte) ([]blockstore.BlockID, error) {
-	if string(content) == "bad" || len(content)%32 != 0 {
+	if string(content) == "bad" {
 		return nil, errors.New("undecodable")
 	}
 	var ids []blockstore.BlockID
-	for i := 0; i < len(content); i += 32 {
+	for i := 0; i+32 <= len(content); i += 32 {
 		var id blockstore.BlockID
 		copy(id[:], content[i:])
 		ids = append(ids, id)

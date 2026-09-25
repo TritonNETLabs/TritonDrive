@@ -30,7 +30,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R15. Providers:
   `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
-  and mock KEKs; cloud KMS drivers are not written.
+  and mock KEKs, kept in key slots and rotated from Settings (ADR-0044); no
+  cloud KMS drivers.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
   L3-R1–R19: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`.
@@ -202,8 +203,22 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   default. A refused blocking lock gets CB_NOTIFY_LOCK when one of the
   file's locks goes (`vfs.Volume.LockGone`). macOS's NFSv4.1 client is
   still untested.
+- **Key slots and master key rotation** (ADR-0044): `keys.Keeper` keeps
+  the master keys sealed in `keyslots.json` -- node, recovery and
+  passphrase slots, X25519, a MAC under the current master -- and the pool
+  a copy (`td/<pool>/keys`; the `keys_saved` setting). `cmd/tritond`
+  opens it with `TD_KEK` or `kek.key`; `server.Config.Keeper` wins over
+  `Keys`. An import unlocks the pool's copy (`keys.Unlock`, `Keeper.Held`,
+  `Hold`, `Adopt`). `server.RotateKeys` runs `AddMaster`, `saveKeys`,
+  `vfs.FS.SwitchKey`, `RewrapKeys` (`meta.Store.Contents`,
+  `ReplaceContent`), `resealSecrets`, three snapshots and `Retire`,
+  recorded in `key_rotation` and resumed at `Open`. A commit re-wraps its
+  file key under the key gate just before it publishes.
 - Not done yet, in rough priority order:
-  - **Cloud KMS** KEK drivers; KEK rotation from the UI (`Engine.Rewrap`).
+  - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
+    the node's slot, a start that waits for a passphrase, disk encryption
+    for the data directory. Cloud KMS drivers can still register a URI
+    scheme; a self-hosted node does not need one.
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
     leader (ADR-0016), and nodes telling each other of changes, since each

@@ -110,7 +110,7 @@ func TestSSOSignIn(t *testing.T) {
 		t.Fatalf("share user on an admin route = %+v", prob)
 	}
 	b.call("GET", "/api/users", nil, http.StatusForbidden, nil)
-	b.call("POST", "/api/recovery-key", map[string]string{}, http.StatusForbidden, nil)
+	b.call("POST", "/api/keys/recovery", map[string]string{}, http.StatusForbidden, nil)
 	var mine []server.Share
 	b.call("GET", "/api/me/shares", nil, http.StatusOK, &mine)
 	if mine == nil || len(mine) != 0 {
@@ -164,13 +164,15 @@ func TestSSOCallbackChecks(t *testing.T) {
 	}
 }
 
-func TestSSORecoveryKey(t *testing.T) {
+// TestSSOKeySlots: with an identity provider, a key slot change asks for a
+// sign-in there in the last few minutes, not a password.
+func TestSSOKeySlots(t *testing.T) {
 	e, p, c := newSSOEnv(t)
 	stale := ssoAlice
 	stale.AuthTime = c.now().Add(-2 * time.Hour)
 	e.sso(p, "/api/auth/oidc/start", stale)
 	var prob problem
-	e.call("POST", "/api/recovery-key", map[string]string{}, http.StatusForbidden, &prob)
+	e.call("POST", "/api/keys/recovery", map[string]string{}, http.StatusForbidden, &prob)
 	if prob.Code != "reauth" {
 		t.Fatalf("stale session = %+v", prob)
 	}
@@ -179,13 +181,16 @@ func TestSSORecoveryKey(t *testing.T) {
 	if loc := e.sso(p, "/api/auth/oidc/start?reauth=1&return=settings", fresh); loc != "/#/settings?confirmed=1" {
 		t.Fatalf("after confirming: %q", loc)
 	}
-	var key map[string]string
-	e.call("POST", "/api/recovery-key", map[string]string{}, http.StatusOK, &key)
-	if key["key"] != "THE-KEY" {
-		t.Fatalf("key = %v", key)
+	var key server.NewRecoveryKey
+	e.call("POST", "/api/keys/recovery", map[string]string{}, http.StatusCreated, &key)
+	if !strings.HasPrefix(key.Key, "TDRK1-") {
+		t.Fatalf("key = %+v", key)
 	}
 	c.advance(10 * time.Minute)
-	e.call("POST", "/api/recovery-key", map[string]string{}, http.StatusForbidden, &prob)
+	e.call("POST", "/api/keys/recovery", map[string]string{}, http.StatusForbidden, &prob)
+	if prob.Code != "reauth" {
+		t.Fatalf("ten minutes later = %+v", prob)
+	}
 }
 
 func TestLoginLinkRoute(t *testing.T) {

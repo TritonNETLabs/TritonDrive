@@ -170,46 +170,57 @@ func TestLoginLinkCommand(t *testing.T) {
 	}
 }
 
+// TestKeys: the daemon opens its key slots (ADR-0044) with kek.key in the
+// data directory, made on first start, or with the key TD_KEK names; a key
+// that opens none of them, or none at all, stops the start.
 func TestKeys(t *testing.T) {
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	// start runs the daemon until it listens, and stops it.
+	start := func(dir string, tweak ...func(*options)) error {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		return serve(ctx, testOptions(dir, tweak...), io.Discard, func(listening) { cancel() })
+	}
 	dir := t.TempDir()
-	ring, recovery, err := loadKeys(context.Background(), options{dataDir: dir}, log)
+	if err := start(dir); err != nil {
+		t.Fatal(err)
+	}
+	node, err := os.ReadFile(filepath.Join(dir, keys.NodeKeyFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := recovery()
-	if err != nil || len(strings.TrimSpace(string(key))) != 64 {
-		t.Fatalf("recovery key = %q, %v", key, err)
-	}
-	again, _, err := loadKeys(context.Background(), options{dataDir: dir}, log)
-	if err != nil || again.Current() != ring.Current() {
-		t.Fatal("key not reused on restart")
-	}
-	// A raw 32-byte key file is offered as hex.
-	raw := filepath.Join(dir, "raw.key")
-	os.WriteFile(raw, keys.GenerateKey(), 0o600)
-	_, recovery, err = loadKeys(context.Background(), options{dataDir: dir, kek: "local://" + raw}, log)
-	if err != nil {
+	if _, err := os.Stat(filepath.Join(dir, keys.TableFile)); err != nil {
 		t.Fatal(err)
 	}
-	if k, _ := recovery(); len(strings.TrimSpace(string(k))) != 64 {
-		t.Fatalf("raw key offered as %q", k)
+	if err := start(dir); err != nil {
+		t.Fatalf("restart: %v", err)
 	}
-	os.Remove(raw)
-	if _, err := recovery(); err == nil {
-		t.Fatal("recovery of a deleted key file")
+	if again, _ := os.ReadFile(filepath.Join(dir, keys.NodeKeyFile)); !bytes.Equal(again, node) {
+		t.Fatal("the node's key changed on restart")
 	}
-	// A key from the environment has no file to offer.
+	os.Rename(filepath.Join(dir, keys.NodeKeyFile), filepath.Join(dir, "elsewhere"))
+	if err := start(dir); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("started without its key: %v", err)
+	}
+
+	// A key from the environment opens the slots it made, and no file is
+	// written for it.
+	envDir := t.TempDir()
 	t.Setenv("TD_TEST_KEK", hex.EncodeToString(keys.GenerateKey()))
-	_, recovery, err = loadKeys(context.Background(), options{dataDir: dir, kek: "env://TD_TEST_KEK"}, log)
-	if err != nil || recovery != nil {
-		t.Fatalf("env key: %v, recovery %v", err, recovery != nil)
+	withEnv := func(o *options) { o.kek = "env://TD_TEST_KEK" }
+	for range 2 {
+		if err := start(envDir, withEnv); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, _, err := loadKeys(context.Background(), options{dataDir: dir, kek: "vault://x"}, log); err == nil {
+	if _, err := os.Stat(filepath.Join(envDir, keys.NodeKeyFile)); err == nil {
+		t.Fatal("wrote a key file for a key from the environment")
+	}
+	t.Setenv("TD_TEST_KEK", hex.EncodeToString(keys.GenerateKey()))
+	if err := start(envDir, withEnv); err == nil || !strings.Contains(err.Error(), "opens no slot") {
+		t.Fatalf("another key: %v", err)
+	}
+	if err := start(t.TempDir(), func(o *options) { o.kek = "vault://x" }); err == nil {
 		t.Fatal("unknown key scheme accepted")
-	}
-	if _, _, err := loadKeys(context.Background(), options{dataDir: filepath.Join(dir, "missing")}, log); err == nil {
-		t.Fatal("created a key in a missing directory")
 	}
 }
 
@@ -223,8 +234,9 @@ type daemon struct {
 	done                     chan error
 }
 
-func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
-	t.Helper()
+// testOptions are a daemon's options for tests: loopback ports, cheap
+// crypto and password hashing.
+func testOptions(dir string, tweak ...func(*options)) options {
 	o := options{
 		dataDir: dir, listen: "127.0.0.1:0", sftpListen: "127.0.0.1:0", publicURL: "http://nas.test",
 		crypto: crypto.Options{FrameSize: 1024, BlockFrames: 4}, passwordCost: bcrypt.MinCost, logLevel: slog.LevelWarn,
@@ -233,6 +245,12 @@ func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	for _, fn := range tweak {
 		fn(&o)
 	}
+	return o
+}
+
+func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
+	t.Helper()
+	o := testOptions(dir, tweak...)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &daemon{t: t, o: o, cancel: cancel, done: make(chan error, 1)}
 	addrs := make(chan listening, 1)
@@ -395,10 +413,16 @@ func TestNASEndToEnd(t *testing.T) {
 	if vols[0]["used"].(float64) != float64(len(photo)+len("written over SFTP")) {
 		t.Fatalf("volume usage = %v", vols[0])
 	}
-	var key map[string]string
-	c.do("POST", "/api/recovery-key", map[string]string{"password": "correct horse"}, 200, &key)
-	if len(strings.TrimSpace(key["key"])) != 64 {
-		t.Fatalf("recovery key = %q", key["key"])
+	// A recovery key (ADR-0044), kept with the pool's key slots in the
+	// clouds.
+	var recovery struct {
+		Key   string `json:"key"`
+		Saved bool   `json:"saved"`
+	}
+	c.do("POST", "/api/keys/recovery", map[string]string{"password": "wrong"}, 403, nil)
+	c.do("POST", "/api/keys/recovery", map[string]string{"password": "correct horse", "label": "in the safe"}, 201, &recovery)
+	if !strings.HasPrefix(recovery.Key, "TDRK1-") || !recovery.Saved {
+		t.Fatalf("recovery key = %+v", recovery)
 	}
 	// A WebDAV client locks a file -- and its lock outlives the restart
 	// (ADR-0030).
@@ -438,6 +462,35 @@ func TestNASEndToEnd(t *testing.T) {
 	}
 	c.do("POST", "/api/locks/release", map[string]any{"file": held[0]["file"], "protocol": "webdav", "owner": held[0]["owner"]}, 204, nil)
 	c.do("PUT", "/dav/photos/beach.jpg", []byte("over it"), 201, nil, "alice", "alice-password")
+
+	// The machine is lost: a new one, with the same clouds, imports the
+	// pool with the recovery key -- and nothing else of the old one.
+	d.stop()
+	d = startDaemon(t, t.TempDir())
+	c = newClient(t, d.http)
+	c.do("POST", "/api/setup", map[string]string{"username": "admin", "password": "another horse"}, 201, nil)
+	for i := 1; i <= 3; i++ {
+		c.do("POST", "/api/accounts", map[string]any{"name": fmt.Sprintf("disk%d", i), "provider": "folder",
+			"settings": map[string]string{"path": filepath.Join(dir, fmt.Sprintf("cloud%d", i))}}, 201, nil)
+	}
+	accounts := []string{"disk1", "disk2", "disk3"}
+	var found []map[string]any
+	c.do("POST", "/api/pool/scan", map[string]any{"accounts": accounts}, 200, &found)
+	if len(found) != 1 || found[0]["keys"] != "slots" || fmt.Sprint(found[0]["unlock"]) != "[recovery]" {
+		t.Fatalf("found = %v", found)
+	}
+	imp := map[string]any{"pool_id": found[0]["id"], "accounts": accounts}
+	c.do("POST", "/api/pool/import", imp, 403, nil)
+	imp["secret"] = strings.ToLower(recovery.Key)
+	c.do("POST", "/api/pool/import", imp, 200, nil)
+	if got := c.do("GET", "/dav/photos/2026/notes.txt", nil, 200, nil, "alice", "alice-password"); string(got) != "written over SFTP" {
+		t.Fatalf("after import: %q", got)
+	}
+	var ks map[string]any
+	c.do("GET", "/api/keys", nil, 200, &ks)
+	if slots := ks["slots"].([]any); len(slots) != 2 || ks["saved"] != true {
+		t.Fatalf("keys after import = %v", ks)
+	}
 }
 
 // TestNFSLocksServed: with NFS on, the port mapper tells clients where the

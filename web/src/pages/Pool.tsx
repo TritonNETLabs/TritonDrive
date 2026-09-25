@@ -433,10 +433,19 @@ function Profiles({ profiles }: { profiles: Profile[] }) {
   );
 }
 
+/** unlockLabel names what opens a found pool's key slots. */
+function unlockLabel(f: FoundPool): string {
+  if (f.keys === "legacy") return "Recovery key";
+  const kinds = f.unlock ?? [];
+  if (kinds.length === 1) return kinds[0] === "recovery" ? "Recovery key" : "Passphrase";
+  return "Recovery key or passphrase";
+}
+
 function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () => void }) {
   const [name, setName] = useState("home");
   const [chosen, setChosen] = useState<string[]>(() => accounts.filter((a) => !a.needs_size).map((a) => a.name));
   const [found, setFound] = useState<FoundPool[] | null>(null);
+  const [secrets, setSecrets] = useState<Record<string, string>>({});
   const [report, setReport] = useState<ImportReport | null>(null);
   const act = useAction();
   const toast = useToast();
@@ -512,8 +521,8 @@ function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () =>
         <Card title="Import an existing pool" subtitle="Moving to a new machine? Bring a pool back from its accounts.">
           <div className="card-body stack" style={{ gap: 12 }}>
             <p className="muted small">
-              Register the pool's accounts here under the same names, select them, and look for pools. Volumes, files, shares and share users come back from the pool's latest snapshot. This
-              machine needs the pool's recovery key.
+              Register the pool's accounts here under the same names, select them, and look for pools. Volumes, files, shares and share users come back from the pool's latest snapshot. You'll need
+              one of the pool's recovery keys or passphrases.
             </p>
             <div>
               <Button icon={Search} onClick={() => act.run(async () => setFound(await api.scanPools(chosen)))} disabled={act.busy || chosen.length === 0}>
@@ -522,20 +531,46 @@ function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () =>
             </div>
             {found && found.length === 0 && <p className="muted small">No TritonDrive pool was found in those accounts.</p>}
             {found?.map((f) => (
-              <div key={f.id} className="card row" style={{ padding: 12, boxShadow: "none" }}>
-                <div className="tile-icon neutral">
-                  <Layers size={18} aria-hidden />
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 600 }}>{f.name}</div>
-                  <div className="faint small truncate">
-                    Snapshot {formatAgo(f.last_snapshot)} · {(f.accounts ?? []).join(", ")}
+              <form
+                key={f.id}
+                className="card stack"
+                style={{ padding: 12, boxShadow: "none", gap: 10 }}
+                aria-label={`Pool ${f.name}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  act.run(async () => setReport(await api.importPool(f.id, chosen, secrets[f.id]?.trim())));
+                }}
+              >
+                <div className="row">
+                  <div className="tile-icon neutral">
+                    <Layers size={18} aria-hidden />
                   </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontWeight: 600 }}>{f.name}</div>
+                    <div className="faint small truncate">
+                      Snapshot {formatAgo(f.last_snapshot)} · {(f.accounts ?? []).join(", ")}
+                    </div>
+                  </div>
+                  <Button type="submit" variant="primary" size="sm" loading={act.busy}>
+                    Import
+                  </Button>
                 </div>
-                <Button variant="primary" size="sm" loading={act.busy} onClick={() => act.run(async () => setReport(await api.importPool(f.id, chosen)))}>
-                  Import
-                </Button>
-              </div>
+                {f.keys === "held" ? (
+                  <p className="faint small" style={{ margin: 0 }}>
+                    This machine already holds the pool's keys.
+                  </p>
+                ) : (
+                  <TextField
+                    label={unlockLabel(f)}
+                    type={f.keys === "slots" && f.unlock?.length === 1 && f.unlock[0] === "recovery" ? "text" : "password"}
+                    mono
+                    value={secrets[f.id] ?? ""}
+                    onChange={(v) => setSecrets((s) => ({ ...s, [f.id]: v }))}
+                    autoComplete="off"
+                    help={f.keys === "legacy" ? "This pool is from before key slots: give the recovery key downloaded from it then." : undefined}
+                  />
+                )}
+              </form>
             ))}
           </div>
         </Card>

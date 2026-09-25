@@ -14,4 +14,12 @@
 // A Ring holds the current KEK, used for wrapping, and older ones still able
 // to unwrap. Rotating the KEK re-wraps DEKs -- a small metadata update -- and
 // never re-encrypts stored data.
+//
+// A Keeper keeps a node's KEKs -- its master keys -- only sealed, in key slots
+// (ADR-0044): a Table in the data directory with a slot for this node's key
+// file, which opens it at start, and one for each recovery key or passphrase,
+// which open it anywhere else. The table, without the node's slot, goes with
+// the pool, so a new machine imports the pool with either (Unlock, Adopt). A
+// rotation seals a new master into every slot (AddMaster), makes it current
+// (SetCurrent) and, once nothing is wrapped by the old, retires it (Retire).
 package keys

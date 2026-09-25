@@ -206,9 +206,9 @@ Each group runs over every protocol it applies to.
 - An account full, and an account whose credentials were revoked.
 - TritonDrive killed mid-upload and started again: acknowledged files are
   there, and clients reconnect (SMB) or reclaim their locks (NFSv4).
-- Disaster recovery: TritonDrive's volume destroyed; a new container with
-  the recovery key imports the pool from the clouds, and every file checks
-  out.
+- Disaster recovery: the master key rotated, then TritonDrive's volume
+  destroyed; a new container imports the pool from the clouds with a
+  recovery key made before the rotation, and every file checks out.
 
 **Across protocols**
 - A file written over each protocol is read back over every other.

@@ -203,7 +203,7 @@ func newFixture(t *testing.T, tweak ...func(*Options)) *fixture {
 	x.fs = f
 	t.Cleanup(func() {
 		x.checkInvariants()
-		f.Close()
+		x.fs.Close() // the filesystem open at the end, if a test reopened it
 	})
 	return x
 }

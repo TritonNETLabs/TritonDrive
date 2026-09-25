@@ -14,11 +14,13 @@ import (
 // the clouds, as the operations guide has it.
 
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot
-// taken, then a few more files written. The recovery key is downloaded;
-// TritonDrive's data volume -- its databases, cache and key -- is
-// destroyed, and it starts again with nothing but the key. An
-// administrator registers the accounts under their old names, looks for
-// pools and imports this one. Every file the snapshot saw reads back right;
+// taken. A recovery key is added (ADR-0044), then the master key rotated:
+// every file key re-wrapped, fresh snapshots, the old key retired. A few
+// more files are written. TritonDrive's data volume -- its databases,
+// cache, key slots and key file -- is destroyed, and it starts again with
+// nothing. An administrator registers the accounts under their old names,
+// looks for pools and imports this one with the recovery key made before
+// the rotation. Every file the snapshots saw reads back right;
 // those written after it are gone, as the guide says, and their blocks are
 // cleaned up in the clouds. The shares and their user came across; with a
 // new SMB password and S3 key the clients work.
@@ -37,23 +39,33 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	if err := r.B.API(ctx, "POST", "/api/pool/snapshot", nil, nil); err != nil {
 		r.Fatalf("a metadata snapshot: %v", err)
 	}
+	key, err := r.B.AddRecoveryKey(ctx)
+	if err != nil {
+		r.Fatalf("a recovery key: %v", err)
+	}
+	var rot runner.Rotation
+	r.Measure("rotate the master key", 0, 0, func() (runner.Ops, error) {
+		var err error
+		rot, err = r.B.RotateKeys(ctx)
+		return nil, err
+	})
+	r.Record(runner.Measure{What: fmt.Sprintf("rotated: %d file versions re-wrapped, %d secrets sealed again, %d master key retired", rot.Rewrapped, rot.Resealed, rot.Retired)})
+	if rot.Rewrapped < len(set.Files) || rot.Retired != 1 {
+		r.Errorf("the rotation re-wrapped %d file versions and retired %d master keys; want every one of the %d files', and one", rot.Rewrapped, rot.Retired, len(set.Files))
+	}
 	later, err := writeSet(r, "recovery/later", numbered("later", 5, 2<<20))
 	if err != nil {
 		r.Fatalf("the files after the snapshot: %v", err)
 	}
 	h := health(r)
-	key, err := r.B.RecoveryKey(ctx)
-	if err != nil {
-		r.Fatalf("the recovery key: %v", err)
-	}
 
-	r.Measure("a new machine with the recovery key", 0, 0, func() (runner.Ops, error) {
-		return nil, r.B.NewMachine(ctx, key)
+	r.Measure("a new machine, with nothing of the old one", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.NewMachine(ctx)
 	})
 	var rep runner.ImportReport
-	r.Measure("set up, look for pools and import", 0, 0, func() (runner.Ops, error) {
+	r.Measure("set up, look for pools and import with the recovery key from before the rotation", 0, 0, func() (runner.Ops, error) {
 		var err error
-		rep, err = r.B.BootstrapImport(ctx, h.ID)
+		rep, err = r.B.BootstrapImport(ctx, h.ID, key)
 		return nil, err
 	})
 	r.Record(runner.Measure{What: "imported: " + describe(rep)})

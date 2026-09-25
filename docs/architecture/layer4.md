@@ -13,9 +13,9 @@ its REST API, and the React web application served from it.
 | L4-R4 | **Volumes.** Create, set the size limit of, and delete volumes; choose each volume's redundancy; show usage and free space. |
 | L4-R5 | **Users and shares.** Create users; create shares (volume + folder) with per-user read-write or read-only access over WebDAV and SFTP; show the addresses and how to connect. |
 | L4-R6 | **File browser.** List, upload, download, create folders, rename and delete files in a volume from the browser. Symbolic links show with their targets (ADR-0024): one to a folder opens it, one to a file downloads it, one that leads nowhere in the volume is shown but not followed; renaming and deleting act on the link. A file with hard links shows how many names it has, and deleting one of them says the file stays under the others (ADR-0025). |
-| L4-R7 | **Recovery.** Download the recovery key (local KEK) after re-entering the password; the pool's metadata snapshots include the control-plane database, sealed. |
+| L4-R7 | **Recovery.** Recovery keys and passphrases, each a key slot opening the master keys (ADR-0044), added and removed after re-entering the password, a new recovery key shown once; a pool imported on a new machine with either; the master key rotated from Settings; the pool's metadata snapshots include the control-plane database, sealed. |
 | L4-R8 | **One container.** The daemon serves the API, the web application, WebDAV, SFTP and NFS; state lives in one data directory volume. SMB runs Samba beside it in the same container, in the `runtime-smb` image (ADR-0020). |
-| L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; the recovery key needs a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
+| L4-R9 | **Sign-in through an OpenID Connect provider** (optional; ADR-0015). Members of one provider group are administrators, with no setup page; everyone else the provider admits sees the shares they can use and makes their own share password; password sign-in to the web application is off; key slot changes and a rotation need a fresh sign-in at the provider; a one-time login link printed by `tritond login-link` is the way in when the provider is down. |
 | L4-R10 | **Speed and monitoring** (ADR-0017). Show each account's download and upload speed, response time, failures and throttling from recent traffic, with a speed test on demand; show the pool's read and write speed and cache hit rate; export these and the pool's state to Prometheus behind a token; serve Go's profiler on a separate, opt-in address. |
 | L4-R11 | **SMB and NFS** (ADR-0020). Shares list NFS client networks (read-only or read-write; never every address); SMB passwords are made at random and shown once, by the person or by an administrator for a user who does not sign in here, and can be removed; `/api/state` says which protocols are on, and shares show their SMB and NFS addresses and how to connect. |
 | L4-R12 | **Volume snapshots** (ADR-0021). Each volume shows its snapshot schedule and the space only snapshots hold; administrators change what the schedule keeps and the lock, take, browse and delete snapshots (locked ones cannot be), and restore a file, a folder or the whole volume, in place or beside; the file browser switches between the current files and any snapshot, read-only. Deletions, restores and schedule changes are logged. |
@@ -54,10 +54,11 @@ its REST API, and the React web application served from it.
   a user, a role and a session. Sessions record their kind (`password`,
   `sso`, `link`) and when the person last authenticated. Routes are open,
   for any signed-in user (`/api/me…`), or for administrators (the rest);
-  a user who is not an administrator gets `403 admin_only`. A recovery key
-  request without a fresh enough sign-in gets `403 reauth`.
-- **`cmd/tritond`** reads `TD_*` environment variables, creates the KEK file
-  on first start, and serves HTTP (or HTTPS with `TD_TLS_CERT`/`TD_TLS_KEY`)
+  a user who is not an administrator gets `403 admin_only`. A key slot change
+  or rotation without a fresh enough sign-in gets `403 reauth`.
+- **`cmd/tritond`** reads `TD_*` environment variables, opens the key slots
+  with this node's key (`TD_KEK`, or `kek.key`, made with the slots on first
+  start; ADR-0044), and serves HTTP (or HTTPS with `TD_TLS_CERT`/`TD_TLS_KEY`)
   and SFTP; `tritond healthcheck` serves the image's health check and
   `tritond login-link <administrator>` prints a one-time sign-in link.
 - **`internal/observability`** (ADR-0017) measures the node: a wrapper
@@ -95,14 +96,14 @@ its REST API, and the React web application served from it.
 | Provider sign-in | `GET /api/auth/oidc/start?reauth=1&return=<page>`, `GET /api/auth/oidc/callback`, `GET /api/auth/link?token=` (all redirect back to the web application, with `error=` or `confirmed=1` in the page's query) |
 | Own shares | `GET /api/me/shares`, `POST /api/me/share-password`, `POST/DELETE /api/me/smb-password` (any signed-in user) |
 | Accounts | `GET /api/providers`, `GET/POST /api/accounts`, `POST /api/accounts/test`, `POST /api/accounts/{name}/refresh`, `PATCH/DELETE /api/accounts/{name}`, `POST /api/accounts/google`, `POST /api/accounts/{name}/google` (sign in again), `PUT /api/accounts/{name}/credentials`, `GET /api/oauth/google/callback`, `GET/PUT /api/settings/google` |
-| Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `GET /api/pool/lost`, `POST /api/pool/scan`, `POST /api/pool/import`, `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
+| Pool | `GET/POST /api/pool`, `POST /api/pool/accounts`, `POST /api/pool/accounts/{name}/drain`, `DELETE /api/pool/accounts/{name}`, `GET /api/pool/lost`, `POST /api/pool/scan` (what each pool's import needs: `keys`, `unlock`), `POST /api/pool/import` (`secret`: a recovery key or passphrase), `POST /api/pool/scrub`, `POST /api/pool/snapshot`, `GET /api/profiles` |
 | Volumes | `GET/POST /api/volumes`, `PATCH/DELETE /api/volumes/{name}` (`quota`, `snapshots` schedule; either alone) |
 | Snapshots | `GET /api/volumes/{name}/snapshots?held=true` (newest first; `held` reads every file record, so only when asked), `POST /api/volumes/{name}/snapshots`, `DELETE /api/volumes/{name}/snapshots/{id}` (409 `locked`), `POST /api/files/{volume}/restore`; `?snapshot=<id>` on the file listing and download reads that snapshot |
 | Users, shares | `GET/POST /api/users`, `PATCH/DELETE /api/users/{name}`, `POST/DELETE /api/users/{name}/smb-password`, `GET/POST /api/users/{name}/s3-keys`, `DELETE /api/users/{name}/s3-keys/{key}`, `GET/POST /api/shares`, `PUT/DELETE /api/shares/{name}` (with `nfs_clients`, `smb_no_caching`) |
 | S3 keys | `GET/POST /api/me/s3-keys`, `DELETE /api/me/s3-keys/{key}`: a person's own; a new key's secret is in the reply to its POST alone |
 | Files | `GET/DELETE /api/files/{volume}?path=`, `GET/PUT /api/files/{volume}/content?path=`, `POST /api/files/{volume}/mkdir`, `POST /api/files/{volume}/move` |
 | Speed | `GET /api/performance` (every account's recent speed, history and latest speed test; the pool's traffic; the cache), `POST /api/accounts/{name}/speedtest` |
-| Recovery | `POST /api/recovery-key` |
+| Keys | `GET /api/keys` (slots, master keys, whether the pool's copy is saved, the last rotation), `POST /api/keys/recovery` (the key in the reply alone), `POST /api/keys/passphrase`, `DELETE /api/keys/slots/{id}`, `POST /api/keys/rotate` (202, followed through `GET /api/keys`): each with `password`, or after a fresh sign-in at the provider (ADR-0044) |
 | Shares | `/dav/<share>/` (WebDAV); SFTP, NFS (`TD_NFS_LISTEN`), S3 (`TD_S3_LISTEN`) and SMB (Samba, port 445 in the `runtime-smb` image) on their own ports |
 | Monitoring | `GET /metrics` (Prometheus, `Authorization: Bearer <TD_METRICS_TOKEN>`); `/debug/pprof/` and `/metrics` on `TD_DEBUG_LISTEN` |
 
@@ -129,8 +130,8 @@ its REST API, and the React web application served from it.
 | Pool: create, profiles available by account count, volumes, grow with an open file surviving the swap, drain, refuse draining below need, remove, scrub | `server.TestPoolLifecycle` |
 | Restart reopens the pool; a missing placement database is an error | `server.TestRestartReopensPool` |
 | Shares: validation, folder created, addresses, grants, updates, deleted users and volumes | `server.TestShares` |
-| Import on a new machine restores volumes, files, shares and users; the wrong key is refused cleanly | `server.TestImportPool` |
-| Recovery key needs the password again | `server.TestRecoveryKey`, `httpapi.TestNASWorkflow` |
+| Import on a new machine restores volumes, files, shares and users; the wrong key is refused cleanly; with a recovery key or a passphrase, keys this machine holds, a pool from before key slots, a tampered slot table refused (ADR-0044) | `server.TestImportPool`, `TestImportWithKeySlots`, `TestImportHeldKeys`, `TestImportLegacyPool`, `TestImportTamperedSlots` |
+| Key slots (ADR-0044): recovery keys and passphrases added and removed with the password again, the last way in kept, the pool's copy saved; a rotation of every file key and stored secret, going on after a restart, without a pool | `server.TestKeySlots`, `TestRotateKeys`, `TestRotationGoesOnAfterARestart`, `TestRotateWithoutAPool`, `httpapi.TestNASWorkflow`, `tritond.TestKeys` |
 | Scheduled snapshots and purges run | `server.TestMaintenanceSnapshotsAndPurges` |
 | API: CSRF header, routing, every endpoint, error statuses | `httpapi.TestCSRFAndRouting`, `TestNASWorkflow`, `TestStatusMapping` |
 | Embedded UI, placeholder, security headers | `webui.TestBuiltApplication`, `TestPlaceholderWithoutBuild` |
@@ -138,7 +139,7 @@ its REST API, and the React web application served from it.
 | Provider sign-in refuses another sign-in's nonce, another client or issuer, expired or forged tokens, wrong codes, reused or stale states, and sign-ins finished in another browser | `server.TestSSORejectsBadAnswers`, `httpapi.TestSSOCallbackChecks` |
 | Groups from UserInfo; no groups claim means no administrators | `server.TestSSOGroupsFromUserInfo` |
 | With a provider: passwords and role changes off, local share-only users allowed | `server.TestSSOPasswordsAndRolesAreOff` |
-| Recovery key needs a fresh sign-in at the provider (`prompt=login`, `auth_time`) | `server.TestSSORecoveryKeyNeedsAFreshSignIn`, `httpapi.TestSSORecoveryKey` |
+| Key slot changes need a fresh sign-in at the provider (`prompt=login`, `auth_time`) | `server.TestSSOKeySlotsNeedAFreshSignIn`, `httpapi.TestSSOKeySlots` |
 | Share passwords: made by the person, shown once, replace the old one; own shares only | `server.TestSharePasswords` |
 | NFS networks: canonical form, IPv4-mapped and IPv6, every-address and duplicates refused, the most specific network decides, revocation; addresses; share users see none of it | `server.TestNFSShares` |
 | SMB passwords: NT hash known answers, sealed at rest, user ids given once and never again, a new or removed password, a change signal, refused with SMB off; any share by name for Samba's root | `server.TestNTHash`, `TestSMBPasswords`, `TestNFSShares` |

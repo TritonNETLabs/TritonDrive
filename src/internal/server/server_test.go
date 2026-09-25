@@ -722,7 +722,7 @@ func TestImportPool(t *testing.T) {
 	if err != nil || len(found) != 1 || found[0].Name != "family" || found[0].LastSnapshot == nil || len(found[0].Accounts) != 3 {
 		t.Fatalf("ScanPools = %+v, %v", found, err)
 	}
-	if _, err := stranger.ImportPool(ctx, found[0].ID, []string{"d1", "d2", "d3"}); !errors.Is(err, ErrDenied) {
+	if _, err := stranger.ImportPool(ctx, found[0].ID, []string{"d1", "d2", "d3"}, ""); !errors.Is(err, ErrDenied) {
 		t.Fatalf("import with the wrong key: %v", err)
 	}
 	if _, err := stranger.FS(); !errors.Is(err, ErrNoPool) {
@@ -740,7 +740,7 @@ func TestImportPool(t *testing.T) {
 	if _, err := b.ScanPools(ctx, nil); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("scan nothing: %v", err)
 	}
-	rep, err := b.ImportPool(ctx, "", []string{"d1", "d2", "d3"})
+	rep, err := b.ImportPool(ctx, "", []string{"d1", "d2", "d3"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,30 +760,11 @@ func TestImportPool(t *testing.T) {
 	if g, _ := b.Grants(ctx, "alice"); len(g) != 1 || !g[0].Writable {
 		t.Fatalf("imported grants = %+v", g)
 	}
-	if _, err := b.ImportPool(ctx, "", []string{"d1"}); !errors.Is(err, ErrConflict) {
+	if _, err := b.ImportPool(ctx, "", []string{"d1"}, ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("import over an existing pool: %v", err)
 	}
 	if ps, _ := b.PoolStatus(ctx); ps.Name != "family" || len(ps.Accounts) != 3 {
 		t.Fatalf("imported pool status = %+v", ps)
-	}
-}
-
-func TestRecoveryKey(t *testing.T) {
-	x := newFixture(t)
-	tok := x.admin()
-	if _, err := x.s.RecoveryKey(ctx, tok, "correct horse"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("no key source: %v", err)
-	}
-	y := newFixture(t, func(c *Config) { c.RecoveryKey = func() ([]byte, error) { return []byte("KEY"), nil } })
-	tok = y.admin()
-	if _, err := y.s.RecoveryKey(ctx, tok, "wrong one!"); !errors.Is(err, ErrDenied) {
-		t.Fatalf("wrong password: %v", err)
-	}
-	if _, err := y.s.RecoveryKey(ctx, "made-up", "correct horse"); !errors.Is(err, ErrDenied) {
-		t.Fatalf("no session: %v", err)
-	}
-	if k, err := y.s.RecoveryKey(ctx, tok, "correct horse"); err != nil || string(k) != "KEY" {
-		t.Fatalf("RecoveryKey = %q, %v", k, err)
 	}
 }
 

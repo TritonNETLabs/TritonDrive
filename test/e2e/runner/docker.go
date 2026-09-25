@@ -156,16 +156,10 @@ func (d *docker) waitStopped(ctx context.Context, id string, within time.Duratio
 // runWith runs cmd in a throwaway container of image, with the volumes of
 // container from, and waits for it to succeed.
 func (d *docker) runWith(ctx context.Context, image, from string, cmd []string) error {
-	return d.runWithEnv(ctx, image, from, cmd, nil)
-}
-
-// runWithEnv is runWith with environment variables, such as a secret the
-// command needs, which stays off its command line.
-func (d *docker) runWithEnv(ctx context.Context, image, from string, cmd, env []string) error {
 	var made struct {
 		ID string `json:"Id"`
 	}
-	spec := map[string]any{"Image": image, "Entrypoint": cmd, "User": "0", "Env": env,
+	spec := map[string]any{"Image": image, "Entrypoint": cmd, "User": "0",
 		"Labels":     map[string]string{"com.docker.compose.project": d.project, "tritondrive.e2e": "helper"},
 		"HostConfig": map[string]any{"VolumesFrom": []string{from}}}
 	if err := d.do(ctx, "POST", "/containers/create", spec, &made); err != nil {

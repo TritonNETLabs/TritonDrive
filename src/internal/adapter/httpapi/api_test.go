@@ -20,12 +20,18 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
 )
 
 var ctx = context.Background()
+
+func init() {
+	// Argon2id at a cost tests can afford.
+	keys.PassphraseKDF = keys.KDF{Time: 1, Memory: 1024, Threads: 1}
+}
 
 type env struct {
 	t   *testing.T
@@ -39,11 +45,17 @@ func newEnv(t *testing.T, tweak ...func(*server.Config)) *env {
 	cfg := server.Config{
 		DataDir: t.TempDir(), Keys: vfstest.Keys(t), Crypto: crypto.Options{FrameSize: 64, BlockFrames: 4},
 		PasswordCost: bcrypt.MinCost, SnapshotEvery: time.Hour, PublicURL: "https://nas.example.com",
-		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
-		RecoveryKey: func() ([]byte, error) { return []byte("THE-KEY"), nil },
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	for _, fn := range tweak {
 		fn(&cfg)
+	}
+	if cfg.Keeper == nil {
+		k, err := keys.OpenKeeper(keys.KeeperOptions{Dir: cfg.DataDir, Logger: cfg.Logger})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Keeper = k
 	}
 	s, err := server.Open(ctx, cfg)
 	if err != nil {
@@ -340,12 +352,49 @@ func TestNASWorkflow(t *testing.T) {
 	e.call("DELETE", "/api/pool/accounts/disk3", nil, http.StatusConflict, nil)
 	e.call("DELETE", "/api/accounts/disk3", nil, http.StatusConflict, nil)
 
-	// Recovery key, after the password again.
-	var key map[string]string
-	e.call("POST", "/api/recovery-key", map[string]string{"password": "nope"}, http.StatusForbidden, nil)
-	e.call("POST", "/api/recovery-key", map[string]string{"password": "correct horse"}, http.StatusOK, &key)
-	if key["key"] != "THE-KEY" {
-		t.Fatalf("key = %v", key)
+	// Key slots (ADR-0044): changes need the password again.
+	var ks server.KeyStatus
+	e.call("GET", "/api/keys", nil, http.StatusOK, &ks)
+	if len(ks.Slots) != 1 || ks.Slots[0].Kind != keys.SlotNode || ks.Current == "" || !ks.Saved {
+		t.Fatalf("keys = %+v", ks)
+	}
+	var rk server.NewRecoveryKey
+	e.call("POST", "/api/keys/recovery", map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	e.call("POST", "/api/keys/recovery", map[string]string{"password": "correct horse", "label": "in the safe"}, http.StatusCreated, &rk)
+	if !strings.HasPrefix(rk.Key, "TDRK1-") || rk.Slot.Label != "in the safe" || !rk.Saved {
+		t.Fatalf("recovery key = %+v", rk)
+	}
+	var ps keys.SlotInfo
+	e.call("POST", "/api/keys/passphrase", map[string]string{"password": "correct horse", "passphrase": "short"}, http.StatusBadRequest, nil)
+	e.call("POST", "/api/keys/passphrase", map[string]string{"password": "correct horse", "passphrase": "a long enough passphrase"}, http.StatusCreated, &ps)
+	e.call("DELETE", "/api/keys/slots/"+ks.Slots[0].ID, map[string]string{"password": "correct horse"}, http.StatusConflict, nil)
+	e.call("DELETE", "/api/keys/slots/00000000", map[string]string{"password": "correct horse"}, http.StatusNotFound, nil)
+	e.call("DELETE", "/api/keys/slots/"+rk.Slot.ID, map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	e.call("DELETE", "/api/keys/slots/"+rk.Slot.ID, map[string]string{"password": "correct horse"}, http.StatusNoContent, nil)
+	e.call("GET", "/api/keys", nil, http.StatusOK, &ks)
+	if len(ks.Slots) != 2 || ks.Slots[1].ID != ps.ID {
+		t.Fatalf("keys after a removal = %+v", ks)
+	}
+	// Rotating the master key runs in the background; Settings follows it.
+	old := ks.Current
+	e.call("POST", "/api/keys/rotate", map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	var rot server.KeyRotation
+	e.call("POST", "/api/keys/rotate", map[string]string{"password": "correct horse"}, http.StatusAccepted, &rot)
+	if !rot.Running {
+		t.Fatalf("rotation = %+v", rot)
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		e.call("GET", "/api/keys", nil, http.StatusOK, &ks)
+		if ks.Rotation != nil && !ks.Rotation.Running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the rotation did not finish: %+v", ks.Rotation)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ks.Rotation.Stage != server.RotateDone || ks.Rotation.Error != "" || ks.Current == old || len(ks.Older) != 0 {
+		t.Fatalf("keys after rotating = %+v, %+v", ks, ks.Rotation)
 	}
 	e.call("GET", "/api/pool", nil, http.StatusOK, &pool)
 	if pool.LastSnapshot == nil || len(pool.Accounts) != 3 {

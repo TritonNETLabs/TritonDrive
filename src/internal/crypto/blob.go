@@ -199,6 +199,21 @@ func (e *Engine) OpenBlob(ctx context.Context, dst io.Writer, src io.Reader) (in
 	return size, nil
 }
 
+// SealedKEK returns the id of the KEK that wrapped the data key of a sealed
+// blob, from its header alone, so a rotation knows what to seal again
+// (ADR-0044). Nothing is decrypted or verified.
+func SealedKEK(sealed []byte) (string, error) {
+	fixed := len(blobMagic) + 1 + 4 + 8 + KeyIDSize
+	if len(sealed) <= fixed || !bytes.Equal(sealed[:len(blobMagic)], blobMagic) {
+		return "", fmt.Errorf("%w: not a sealed blob", ErrBlob)
+	}
+	kl := int(sealed[fixed])
+	if len(sealed) < fixed+1+kl {
+		return "", fmt.Errorf("%w: header truncated", ErrBlob)
+	}
+	return string(sealed[fixed+1 : fixed+1+kl]), nil
+}
+
 // SealBytes seals a small secret, such as stored credentials, as a blob.
 func (e *Engine) SealBytes(ctx context.Context, plaintext []byte) ([]byte, error) {
 	var out bytes.Buffer

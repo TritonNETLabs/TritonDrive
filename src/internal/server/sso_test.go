@@ -231,8 +231,10 @@ func TestSSOGroupsFromUserInfo(t *testing.T) {
 	}
 }
 
-func TestSSORecoveryKeyNeedsAFreshSignIn(t *testing.T) {
-	x, p := newSSOFixture(t, func(c *Config) { c.RecoveryKey = func() ([]byte, error) { return []byte("KEY"), nil } })
+// TestSSOKeySlotsNeedAFreshSignIn: with an identity provider, a key slot
+// change asks for a sign-in there in the last few minutes.
+func TestSSOKeySlotsNeedAFreshSignIn(t *testing.T) {
+	x, p := newSSOFixture(t, withKeeper(t))
 	// Signed in through an old session at the provider: not fresh.
 	stale := alice
 	stale.AuthTime = x.clock.now().Add(-3 * time.Hour)
@@ -240,7 +242,7 @@ func TestSSORecoveryKeyNeedsAFreshSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.s.RecoveryKey(ctx, res.Token, ""); !errors.Is(err, ErrReauth) {
+	if _, err := x.s.AddRecoveryKey(ctx, res.Token, "", ""); !errors.Is(err, ErrReauth) {
 		t.Fatalf("stale sign-in: %v", err)
 	}
 	// Asked to sign in again, the provider must report a new auth_time.
@@ -256,18 +258,21 @@ func TestSSORecoveryKeyNeedsAFreshSignIn(t *testing.T) {
 	if err != nil || !res.Reauth {
 		t.Fatalf("reauth = %+v, %v", res, err)
 	}
-	if k, err := x.s.RecoveryKey(ctx, res.Token, ""); err != nil || string(k) != "KEY" {
-		t.Fatalf("RecoveryKey = %q, %v", k, err)
+	if k, err := x.s.AddRecoveryKey(ctx, res.Token, "", ""); err != nil || k.Key == "" {
+		t.Fatalf("AddRecoveryKey = %+v, %v", k, err)
+	}
+	if _, err := x.s.AddPassphrase(ctx, res.Token, "", "", "a long enough passphrase"); err != nil {
+		t.Fatal(err)
 	}
 	x.clock.advance(6 * time.Minute)
-	if _, err := x.s.RecoveryKey(ctx, res.Token, ""); !errors.Is(err, ErrReauth) {
+	if _, err := x.s.AddRecoveryKey(ctx, res.Token, "", ""); !errors.Is(err, ErrReauth) {
 		t.Fatalf("six minutes later: %v", err)
 	}
 	// Share users never get it.
 	b := bob
 	b.AuthTime = x.clock.now()
 	res, _ = x.sso(p, false, b)
-	if _, err := x.s.RecoveryKey(ctx, res.Token, ""); !errors.Is(err, ErrDenied) {
+	if _, err := x.s.AddRecoveryKey(ctx, res.Token, "", ""); !errors.Is(err, ErrDenied) {
 		t.Fatalf("share user: %v", err)
 	}
 }
@@ -361,7 +366,7 @@ func TestLoginLinks(t *testing.T) {
 }
 
 func TestSSOLoginLinkWhenTheProviderIsDown(t *testing.T) {
-	x, p := newSSOFixture(t, func(c *Config) { c.RecoveryKey = func() ([]byte, error) { return []byte("KEY"), nil } })
+	x, p := newSSOFixture(t, withKeeper(t))
 	x.sso(p, false, alice)
 	p.Close() // the provider goes away
 	if _, _, err := x.s.StartSSO(ctx, false, ""); err != nil && !errors.Is(err, ErrUnavailable) {
@@ -375,8 +380,8 @@ func TestSSOLoginLinkWhenTheProviderIsDown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The link is proof enough for the recovery key, briefly.
-	if _, err := x.s.RecoveryKey(ctx, tok, ""); err != nil {
+	// The link is proof enough to add a recovery key, briefly.
+	if _, err := x.s.AddRecoveryKey(ctx, tok, "", ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -458,7 +463,7 @@ func TestSSOImportKeepsLinks(t *testing.T) {
 	}
 	defer b.s.Close()
 	b.s.AddAccount(ctx, AccountRequest{Name: "d1", Provider: "folder", Settings: map[string]string{"path": dir}})
-	if rep, err := b.s.ImportPool(ctx, "", []string{"d1"}); err != nil || rep.Users != 1 {
+	if rep, err := b.s.ImportPool(ctx, "", []string{"d1"}, ""); err != nil || rep.Users != 1 {
 		t.Fatalf("import = %+v, %v", rep, err)
 	}
 	res, err := b.sso(p, false, alice)

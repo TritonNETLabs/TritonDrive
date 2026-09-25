@@ -340,6 +340,59 @@ export interface FoundPool {
   updated: string;
   last_snapshot?: string;
   accounts: string[] | null;
+  /** What importing it needs (ADR-0044): "held", nothing, this machine holds
+   * its keys; "slots", one of its recovery keys or passphrases, of the kinds
+   * unlock lists; "legacy", a pool from before key slots, the recovery key
+   * downloaded then; "" when its key slots could not be read. */
+  keys: "held" | "slots" | "legacy" | "";
+  unlock?: ("recovery" | "passphrase")[];
+}
+
+/** KeySlot is one way into the master keys (ADR-0044): this machine's key
+ * file, a recovery key, or a passphrase. */
+export interface KeySlot {
+  id: string;
+  kind: "node" | "recovery" | "passphrase";
+  label?: string;
+  created: string;
+}
+
+export interface KeyStatus {
+  /** current is the master key wrapping new data; older ones still unwrap. */
+  current: string;
+  older: string[];
+  /** legacy: a master key is a key file from before key slots, so a
+   * recovery key downloaded then still opens everything. */
+  legacy: boolean;
+  slots: KeySlot[];
+  /** saved: the pool's copy in the clouds has the latest change. */
+  saved: boolean;
+  /** rotation: the last master key rotation since TritonDrive started. */
+  rotation?: KeyRotation;
+}
+
+/** KeyRotation is a master key rotation (ADR-0044): a new master key goes
+ * into every slot, every file key and stored secret is wrapped again under
+ * it, and the old one is retired. It runs in the background; one stopped
+ * part way goes on when asked again, or when TritonDrive starts. */
+export interface KeyRotation {
+  running: boolean;
+  stage: "saving" | "switching" | "rewrapping" | "resealing" | "snapshots" | "retiring" | "done";
+  started: string;
+  finished?: string;
+  /** done of of: how far the stage has got, when it counts. */
+  done: number;
+  of: number;
+  rewrapped: number;
+  resealed: number;
+  retired: number;
+  error?: string;
+}
+
+export interface NewRecoveryKey {
+  key: string;
+  slot: KeySlot;
+  saved: boolean;
 }
 
 export interface ImportReport {
@@ -575,7 +628,9 @@ export const api = {
   removeFromPool: (name: string) => request<void>("DELETE", `/api/pool/accounts/${enc(name)}`),
   lostFiles: () => request<LostFile[]>("GET", "/api/pool/lost"),
   scanPools: (accounts: string[]) => request<FoundPool[]>("POST", "/api/pool/scan", { accounts }),
-  importPool: (pool_id: string, accounts: string[]) => request<ImportReport>("POST", "/api/pool/import", { pool_id, accounts }),
+  /** importPool brings a pool back; secret, one of its recovery keys or passphrases, opens its key slots. */
+  importPool: (pool_id: string, accounts: string[], secret?: string) =>
+    request<ImportReport>("POST", "/api/pool/import", secret ? { pool_id, accounts, secret } : { pool_id, accounts }),
   scrub: (deep: boolean) => request<void>("POST", "/api/pool/scrub", { deep }),
   rebalance: () => request<void>("POST", "/api/pool/rebalance"),
   stopRebalance: () => request<void>("DELETE", "/api/pool/rebalance"),
@@ -650,7 +705,13 @@ export const api = {
       xhr.send(file);
     }),
 
-  recoveryKey: (password?: string) => request<{ key: string }>("POST", "/api/recovery-key", password === undefined ? {} : { password }),
+  keys: () => request<KeyStatus>("GET", "/api/keys"),
+  /** Key slot changes need the password again, or with an identity provider a fresh sign-in there (password undefined). */
+  addRecoveryKey: (label: string, password?: string) => request<NewRecoveryKey>("POST", "/api/keys/recovery", { label, ...proof(password) }),
+  addPassphrase: (label: string, passphrase: string, password?: string) =>
+    request<KeySlot>("POST", "/api/keys/passphrase", { label, passphrase, ...proof(password) }),
+  removeKeySlot: (id: string, password?: string) => request<void>("DELETE", `/api/keys/slots/${enc(id)}`, proof(password)),
+  rotateKeys: (password?: string) => request<KeyRotation>("POST", "/api/keys/rotate", proof(password)),
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
@@ -660,6 +721,10 @@ export const api = {
   createS3Key: (name: string) => request<NewS3Key>("POST", "/api/me/s3-keys", { name }),
   deleteS3Key: (key: string) => request<void>("DELETE", `/api/me/s3-keys/${enc(key)}`),
 };
+
+function proof(password?: string): { password?: string } {
+  return password === undefined ? {} : { password };
+}
 
 /** browser leaves the app for another address; tests replace go. */
 export const browser = {

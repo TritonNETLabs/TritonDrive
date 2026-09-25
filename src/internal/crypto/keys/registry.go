@@ -81,21 +81,36 @@ func redact(u *url.URL) string {
 }
 
 func init() {
-	Register("local", func(_ context.Context, u *url.URL) (Wrapper, error) {
-		if u.Path == "" {
-			return nil, fmt.Errorf("no key file path")
-		}
-		raw, err := os.ReadFile(u.Path)
-		if err != nil {
-			return nil, err
-		}
-		key, err := decodeKey(raw)
-		if err != nil {
-			return nil, err
-		}
-		return NewLocal(u.Query().Get("id"), key)
-	})
-	Register("env", func(_ context.Context, u *url.URL) (Wrapper, error) {
+	for _, scheme := range []string{"local", "env"} {
+		Register(scheme, func(_ context.Context, u *url.URL) (Wrapper, error) {
+			key, err := readKey(u)
+			if err != nil {
+				return nil, err
+			}
+			return NewLocal(u.Query().Get("id"), key)
+		})
+	}
+}
+
+// ReadKey returns the key a local:// or env:// URI names, and the id its
+// ?id= gives, if any. A node's key file is read this way (ADR-0044).
+func ReadKey(uri string) (key []byte, id string, err error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return nil, "", fmt.Errorf("keys: key uri: %w", err)
+	}
+	if u.Scheme != "local" && u.Scheme != "env" {
+		return nil, "", fmt.Errorf("keys: key uri %q: want local:///path or env://VARIABLE", redact(u))
+	}
+	key, err = readKey(u)
+	if err != nil {
+		return nil, "", fmt.Errorf("keys: key uri %q: %w", redact(u), err)
+	}
+	return key, u.Query().Get("id"), nil
+}
+
+func readKey(u *url.URL) ([]byte, error) {
+	if u.Scheme == "env" {
 		name := u.Host
 		if name == "" {
 			return nil, fmt.Errorf("no variable name")
@@ -108,8 +123,16 @@ func init() {
 		if err != nil {
 			return nil, fmt.Errorf("variable %s: %w", name, err)
 		}
-		return NewLocal(u.Query().Get("id"), key)
-	})
+		return key, nil
+	}
+	if u.Path == "" {
+		return nil, fmt.Errorf("no key file path")
+	}
+	raw, err := os.ReadFile(u.Path)
+	if err != nil {
+		return nil, err
+	}
+	return decodeKey(raw)
 }
 
 // decodeKey accepts KeySize raw bytes, or 2*KeySize hex digits with optional

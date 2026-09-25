@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type Account, type Profile, type Provider, type SignIn, type User, browser } from "../api";
+import { type Account, type KeyRotation, type KeySlot, type Profile, type Provider, type SignIn, type User, browser } from "../api";
 import { fakeServer, apiError } from "../test/fakeServer";
 import { Accounts } from "./Accounts";
 import { Pool } from "./Pool";
@@ -16,6 +16,7 @@ const GB = 1024 ** 3;
 const localAdmin: User = { name: "admin", admin: true, created: "", sso: false, share_password: true };
 const ssoAdmin: User = { name: "alice", admin: true, created: "", sso: true, share_password: false };
 const authentik: SignIn = { password: false, sso: "authentik", admin_group: "tritondrive-admins" };
+const nodeSlot: KeySlot = { id: "n1", kind: "node", created: "2026-12-01T00:00:00Z" };
 const folder: Provider = {
   id: "folder",
   label: "Local or mounted folder",
@@ -391,7 +392,7 @@ describe("Pool", () => {
         exists = true;
         return {};
       },
-      "POST /api/pool/scan": [{ id: "old", name: "family", created: "", updated: "", accounts: ["a", "b"] }],
+      "POST /api/pool/scan": [{ id: "old", name: "family", created: "", updated: "", accounts: ["a", "b"], keys: "slots", unlock: ["recovery"] }],
       "POST /api/pool/import": { name: "family", id: "old", volumes: 2, shares: 1, users: 3, orphans_deleted: 0 },
     });
     const onChange = vi.fn();
@@ -403,9 +404,10 @@ describe("Pool", () => {
     expect(screen.getByText(/With 2 accounts volumes can use mirroring/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /Look for pools/ }));
     expect(await screen.findByText("family")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Recovery key"), " TDRK1-ABCD ");
     await user.click(screen.getByRole("button", { name: "Import" }));
     expect(await screen.findByText(/2 volumes, 1 shares and 3 users restored/)).toBeInTheDocument();
-    expect(calls.find((c) => c.path === "/api/pool/import")?.body).toEqual({ pool_id: "old", accounts: ["a", "b"] });
+    expect(calls.find((c) => c.path === "/api/pool/import")?.body).toEqual({ pool_id: "old", accounts: ["a", "b"], secret: "TDRK1-ABCD" });
     await user.click(screen.getByRole("button", { name: "Create pool" }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());
     expect(calls.find((c) => c.path === "/api/pool" && c.method === "POST")?.body).toEqual({ name: "home", accounts: ["a", "b"] });
@@ -1009,11 +1011,18 @@ describe("My shares", () => {
 });
 
 describe("Settings and Dashboard", () => {
-  it("switches theme, saves the Google client and downloads the recovery key", async () => {
+  it("switches theme, saves the Google client and adds a recovery key", async () => {
+    let slots: KeySlot[] = [nodeSlot];
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "old-id", configured: true, redirect_url: "https://nas/api/oauth/google/callback" },
       "PUT /api/settings/google": undefined,
-      "POST /api/recovery-key": (b: unknown) => ((b as { password: string }).password === "pw" ? { key: "KEY" } : apiError(403, "access denied", "denied")),
+      "GET /api/keys": () => ({ current: "local-1", older: [], legacy: true, slots, saved: true }),
+      "POST /api/keys/recovery": (b: unknown) => {
+        if ((b as { password: string }).password !== "pw") return apiError(403, "access denied", "denied");
+        const slot: KeySlot = { id: "r1", kind: "recovery", label: "in the safe", created: new Date().toISOString() };
+        slots = [...slots, slot];
+        return { key: "TDRK1-ABCD-EFGH", slot, saved: true };
+      },
     });
     URL.createObjectURL = vi.fn(() => "blob:key");
     URL.revokeObjectURL = vi.fn();
@@ -1031,56 +1040,153 @@ describe("Settings and Dashboard", () => {
     await user.click(screen.getByRole("button", { name: "Save Google client" }));
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ client_id: "id", client_secret: "secret" });
+
+    // Encryption keys: warnings, then a recovery key after the password.
+    expect(await screen.findByText(/No recovery key yet/)).toBeInTheDocument();
+    expect(screen.getByText(/The master key is from before key slots/)).toBeInTheDocument();
+    expect(screen.getByText("This machine")).toBeInTheDocument();
     await user.type(screen.getByLabelText(/Password for admin/), "bad");
-    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
+    await user.click(screen.getByRole("button", { name: "Add recovery key" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("access denied");
     await user.clear(screen.getByLabelText(/Password for admin/));
     await user.type(screen.getByLabelText(/Password for admin/), "pw");
-    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
-    await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(URL.createObjectURL).toHaveBeenCalled();
+    await user.type(screen.getByLabelText("Label"), "in the safe");
+    await user.click(screen.getByRole("button", { name: "Add recovery key" }));
+    expect(await screen.findByText("TDRK1-ABCD-EFGH")).toBeInTheDocument();
+    expect(calls.filter((c) => c.path === "/api/keys/recovery").at(-1)?.body).toEqual({ label: "in the safe", password: "pw" });
+    await waitFor(() => expect(screen.queryByText(/No recovery key yet/)).not.toBeInTheDocument());
+    expect(screen.getByRole("table", { name: "Key slots" })).toHaveTextContent("in the safe");
+    await user.click(screen.getByRole("button", { name: "Download" }));
+    expect(click).toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "I've kept it safe" }));
+    expect(screen.queryByText("TDRK1-ABCD-EFGH")).not.toBeInTheDocument();
   });
 
-  it("confirms with the identity provider before downloading the recovery key", async () => {
+  it("adds a passphrase, and keeps the last way in", async () => {
+    let slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: "2026-12-01T00:00:00Z" }];
+    const calls = fakeServer({
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/keys": () => ({ current: "local-1", older: [], legacy: false, slots, saved: false }),
+      "POST /api/keys/passphrase": (b: unknown) => {
+        const slot: KeySlot = { id: "p1", kind: "passphrase", label: (b as { label: string }).label, created: new Date().toISOString() };
+        slots = [...slots, slot];
+        return slot;
+      },
+      "DELETE /api/keys/slots/r1": () => {
+        slots = slots.filter((s) => s.id !== "r1");
+        return undefined;
+      },
+    });
+    render(<Settings user={localAdmin} onSignOut={() => {}} />);
+    const table = await screen.findByRole("table", { name: "Key slots" });
+    expect(screen.getByText(/not up to date yet/)).toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: "Remove in the safe" })).toBeDisabled();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/Password for admin/), "pw");
+    await user.click(screen.getByRole("button", { name: "Add passphrase" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a passphrase" });
+    await user.type(within(dialog).getByLabelText("Label"), "family");
+    await user.type(within(dialog).getByLabelText(/^Passphrase \*?$/), "four unrelated words here");
+    await user.type(within(dialog).getByLabelText(/Passphrase again/), "four unrelated words her");
+    await user.click(within(dialog).getByRole("button", { name: "Add passphrase" }));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The passphrases differ.");
+    await user.type(within(dialog).getByLabelText(/Passphrase again/), "e");
+    await user.click(within(dialog).getByRole("button", { name: "Add passphrase" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.find((c) => c.path === "/api/keys/passphrase")?.body).toEqual({ label: "family", passphrase: "four unrelated words here", password: "pw" });
+    expect(await within(table).findByText("family")).toBeInTheDocument();
+    await user.click(within(table).getByRole("button", { name: "Remove in the safe" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(within(table).queryByText("in the safe")).not.toBeInTheDocument());
+    expect(calls.find((c) => c.method === "DELETE")?.body).toEqual({ password: "pw" });
+    expect(within(table).getByRole("button", { name: "Remove family" })).toBeDisabled();
+  });
+
+  it("rotates the master key, follows it, and goes on with one that stopped", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const then = new Date().toISOString();
+    let rotation: KeyRotation = { running: false, stage: "rewrapping", started: then, finished: then, done: 2, of: 5, rewrapped: 2, resealed: 0, retired: 0, error: "the pool's clouds: timeout" };
+    let gets = 0;
+    const slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: then }];
+    const calls = fakeServer({
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/keys": () => {
+        gets++;
+        return { current: "m2", older: ["m1"], legacy: false, slots, saved: true, rotation };
+      },
+      "POST /api/keys/rotate": () => {
+        rotation = { ...rotation, running: true, finished: undefined, error: undefined, done: 1, of: 3 };
+        return rotation;
+      },
+    });
+    render(<Settings user={localAdmin} onSignOut={() => {}} />);
+    expect(await screen.findByText(/Wrapping file keys again: the pool's clouds: timeout/)).toBeInTheDocument();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.type(screen.getByLabelText(/Password for admin/), "pw");
+    await user.click(screen.getByRole("button", { name: "Rotate again" }));
+    const dialog = screen.getByRole("dialog", { name: "Rotate the master key?" });
+    expect(dialog).toHaveTextContent(/Files aren't encrypted again/);
+    await user.click(within(dialog).getByRole("button", { name: "Rotate" }));
+    expect(await screen.findByRole("progressbar", { name: "Rotating the master key" })).toHaveAttribute("aria-valuenow", "1");
+    expect(screen.getByText(/Rotating the master key: Wrapping file keys again \(1 of 3\)/)).toBeInTheDocument();
+    expect(screen.queryByText("The master key rotation stopped")).not.toBeInTheDocument();
+    expect(calls.find((c) => c.path === "/api/keys/rotate")?.body).toEqual({ password: "pw" });
+
+    // Settings follows it until it is done, then stops asking.
+    rotation = { ...rotation, stage: "snapshots", done: 2, of: 3 };
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText(/Taking fresh metadata snapshots \(2 of 3\)/)).toBeInTheDocument();
+    rotation = { ...rotation, running: false, stage: "done", finished: new Date().toISOString(), rewrapped: 3, resealed: 4, retired: 1, done: 0, of: 0 };
+    await act(() => vi.advanceTimersByTimeAsync(2000));
+    expect(screen.getByText(/the keys of 3 file versions and 4 stored secrets are wrapped by the new master key/)).toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    const after = gets;
+    await act(() => vi.advanceTimersByTimeAsync(6000));
+    expect(gets).toBe(after);
+    expect(screen.getByRole("button", { name: "Rotate master key" })).toBeInTheDocument();
+    vi.useRealTimers();
+  });
+
+  it("confirms with the identity provider before changing key slots", async () => {
     let fresh = false;
     fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/google/callback" },
-      "POST /api/recovery-key": (b: unknown) => {
-        expect(b).toEqual({});
-        return fresh ? { key: "KEY" } : apiError(403, "confirm it's you: sign in with authentik again", "reauth");
+      "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
+      "POST /api/keys/recovery": (b: unknown) => {
+        expect(b).toEqual({ label: "" });
+        return fresh
+          ? { key: "TDRK1-WXYZ", slot: { id: "r1", kind: "recovery", created: new Date().toISOString() }, saved: true }
+          : apiError(403, "confirm it's you: sign in with authentik again", "reauth");
       },
     });
     const go = vi.spyOn(browser, "go").mockImplementation(() => {});
-    URL.createObjectURL = vi.fn(() => "blob:key");
-    URL.revokeObjectURL = vi.fn();
-    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams()} onSignOut={() => {}} />);
     expect(screen.queryByLabelText(/Password for/)).not.toBeInTheDocument();
     expect(screen.getByText(/authentik asks you to sign in again first/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Make a share password" })).toBeInTheDocument();
     expect(screen.getByText(/Signed in as alice through authentik/)).toBeInTheDocument();
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
+    await user.click(screen.getByRole("button", { name: "Add recovery key" }));
     await waitFor(() => expect(go).toHaveBeenCalledWith("/api/auth/oidc/start?reauth=1&return=settings"));
-    expect(click).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     unmount();
 
-    // Back from signing in again: confirmed, and the download works.
+    // Back from signing in again: confirmed, and the change goes through.
     fresh = true;
     render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("confirmed=1")} onSignOut={() => {}} />);
-    expect(screen.getByText(/Confirmed. You can download the key/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Download recovery key" }));
-    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(screen.getByText(/Confirmed. You can change the key slots/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add recovery key" }));
+    expect(await screen.findByText("TDRK1-WXYZ")).toBeInTheDocument();
     go.mockRestore();
   });
 
   it("shows a failed confirmation, and hides administrator settings from share users", async () => {
-    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" } });
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
     expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
     unmount();
     render(<Settings user={{ ...ssoAdmin, admin: false }} signIn={authentik} onSignOut={() => {}} />);
-    expect(screen.queryByText("Recovery key")).not.toBeInTheDocument();
+    expect(screen.queryByText("Encryption keys")).not.toBeInTheDocument();
     expect(screen.queryByText("Google Drive sign-in")).not.toBeInTheDocument();
     expect(screen.getByText("Share password")).toBeInTheDocument();
   });

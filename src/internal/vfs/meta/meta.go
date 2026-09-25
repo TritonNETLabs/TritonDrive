@@ -121,6 +121,17 @@ type View struct{ Volume, Gen int64 }
 // View returns the snapshot's view of its volume.
 func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
+// Version names one stored version of a file's content: an inode's live
+// one, or one kept for snapshots (ADR-0021), for re-wrapping file keys under
+// another master key (ADR-0044).
+type Version struct {
+	Inode int64
+	// Kept is a version kept for snapshots; Born is the generation it was
+	// born in. Both are zero for the live version.
+	Kept bool
+	Born int64
+}
+
 // Name is one name of an inode: an entry of a directory. A directory has
 // one name, a volume's root none, a file or link one or more (hard links,
 // ADR-0025).
@@ -306,6 +317,16 @@ type Store interface {
 	// HistoryFiles returns the files with content that only snapshots of
 	// the volume still hold: earlier versions, and deleted files.
 	HistoryFiles(ctx context.Context, volume int64) ([]Inode, error)
+	// Contents calls fn with every version of every file that has content,
+	// in every volume -- the live ones and those kept for snapshots -- all
+	// from one consistent read. fn must not call the store.
+	Contents(ctx context.Context, fn func(v Version, content []byte) error) error
+	// ReplaceContent puts content in place of old in version v, changing
+	// nothing else -- no new version, no times, no usage -- for a file key
+	// re-wrapped under another master key (ADR-0044). ErrConflict if v's
+	// content is no longer old, or if content names other blocks than old
+	// does; ErrNotExist if v is gone.
+	ReplaceContent(ctx context.Context, v Version, old, content []byte) error
 	// Create adds an empty inode under the directory parent, touching the
 	// parent's times; ErrExist if the name is taken, ErrNotDir or
 	// ErrNotExist if parent is not a directory of the volume. Inode ids are

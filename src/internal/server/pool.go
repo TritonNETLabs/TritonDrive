@@ -18,6 +18,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
 	"github.com/TritonNET/TritonDrive/src/internal/observability"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
@@ -627,8 +628,12 @@ func (s *Server) snapshot(ctx context.Context) error {
 		return err
 	}
 	defer cleanup()
-	_, err = st.Snapshot(ctx, files)
-	return err
+	if _, err = st.Snapshot(ctx, files); err != nil {
+		return err
+	}
+	// Key slot changes the pool's copy missed (ADR-0044).
+	s.saveKeysLater(ctx)
+	return nil
 }
 
 // Snapshot takes a pool metadata snapshot now.
@@ -737,6 +742,7 @@ func (s *Server) CreatePool(ctx context.Context, name string, accounts []string)
 		s.stopPool()
 		return err
 	}
+	s.saveKeysLater(ctx)
 	return nil
 }
 
@@ -1217,6 +1223,13 @@ type FoundPool struct {
 	LastSnapshot *time.Time `json:"last_snapshot,omitempty"`
 	// Accounts lists the account names the pool had when last written.
 	Accounts []string `json:"accounts"`
+	// Keys says what importing it needs (ADR-0044): "held", nothing, this
+	// node holds its keys; "slots", its recovery key or a passphrase, of
+	// the kinds Unlock lists; "legacy", a pool from before key slots, the
+	// recovery key downloaded then, unless this node was started with it;
+	// "" when its key slots could not be read.
+	Keys   string   `json:"keys"`
+	Unlock []string `json:"unlock,omitempty"`
 }
 
 func (s *Server) backendsFor(ctx context.Context, rows []accountRow) (stack.Config, []backend.Backend, error) {
@@ -1259,6 +1272,7 @@ func (s *Server) ScanPools(ctx context.Context, accounts []string) ([]FoundPool,
 		for _, b := range sb.Backends {
 			fp.Accounts = append(fp.Accounts, b.Name)
 		}
+		fp.Keys, fp.Unlock = s.poolKeys(ctx, pool.NewVault(id, backends))
 		out = append(out, fp)
 	}
 	return out, nil
@@ -1278,8 +1292,10 @@ type ImportReport struct {
 // ImportPool adopts an existing pool from the named accounts: its blocks,
 // its volumes and files from the newest metadata snapshot, and the shares
 // and share users recorded with it. Accounts the pool used must be
-// registered here under the same names.
-func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []string) (ImportReport, error) {
+// registered here under the same names. secret opens the pool's key slots:
+// one of its recovery keys or passphrases (ADR-0044); none is needed when
+// this node holds its keys.
+func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []string, secret string) (ImportReport, error) {
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
 	var rep ImportReport
@@ -1300,6 +1316,18 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		return rep, err
 	}
 	cfg.Profiles, cfg.DefaultProfile = nil, "" // adopt the superblock's
+	id := poolID
+	if id == "" {
+		if ids, err := pool.Discover(ctx, backends); err == nil && len(ids) == 1 {
+			id = ids[0]
+		}
+	}
+	var unlocked *keys.Unlocked
+	if redundancy.ValidatePoolID(id) == nil {
+		if unlocked, err = s.unlockPool(ctx, pool.NewVault(id, backends), secret); err != nil {
+			return rep, err
+		}
+	}
 	plDriver, nsDriver, err := s.lifecycles()
 	if err != nil {
 		return rep, err
@@ -1337,7 +1365,7 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 			return "", false, fmt.Errorf("%w: restore %s: %v", ErrUnavailable, part, err)
 		}
 		if err := s.sealer.OpenFile(ctx, sealed, dst); err != nil {
-			return "", false, fmt.Errorf("%w: the pool's metadata is sealed with a different key; install the pool's recovery key first: %v", ErrDenied, err)
+			return "", false, fmt.Errorf("%w: the pool's metadata is sealed with a key this node lacks; give the pool's recovery key or a passphrase: %v", ErrDenied, err)
 		}
 		return dst, true, nil
 	}
@@ -1351,6 +1379,11 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 	sysPath, gotSystem, err := restore("system")
 	if err != nil {
 		return fail(err)
+	}
+	if unlocked != nil {
+		if err := s.cfg.Keeper.Adopt(unlocked); err != nil {
+			return fail(fmt.Errorf("server: adopting the pool's keys: %w", err))
+		}
 	}
 	if err := s.adopt(ctx, st, ir.Name, rows); err != nil {
 		return fail(err)
@@ -1380,5 +1413,6 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		}
 		s.changes.notify()
 	}
+	s.saveKeysLater(ctx)
 	return rep, nil
 }

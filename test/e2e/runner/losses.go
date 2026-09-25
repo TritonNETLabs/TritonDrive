@@ -364,25 +364,80 @@ func (b *Bench) waitPoolOpen(ctx context.Context) error {
 	})
 }
 
-// RecoveryKey downloads the recovery key, as Settings does after the
-// administrator's password again.
-func (b *Bench) RecoveryKey(ctx context.Context) (string, error) {
+// AddRecoveryKey adds a recovery key, as Settings does after the
+// administrator's password again (ADR-0044), and returns it. The pool's
+// copy of the key slots in the clouds has it at once.
+func (b *Bench) AddRecoveryKey(ctx context.Context) (string, error) {
 	var out struct {
-		Key string `json:"key"`
+		Key   string `json:"key"`
+		Saved bool   `json:"saved"`
 	}
-	err := b.API(ctx, "POST", "/api/recovery-key", map[string]string{"password": b.Creds.AdminPassword}, &out)
-	if err == nil && strings.TrimSpace(out.Key) == "" {
-		err = errors.New("an empty key")
+	err := b.API(ctx, "POST", "/api/keys/recovery", map[string]string{"password": b.Creds.AdminPassword, "label": "the bench"}, &out)
+	switch {
+	case err != nil:
+	case !strings.HasPrefix(out.Key, "TDRK1-"):
+		err = fmt.Errorf("a recovery key %d characters long, not TDRK1-", len(out.Key))
+	case !out.Saved:
+		err = errors.New("the recovery key is not yet kept with the pool")
 	}
 	return out.Key, err
 }
 
+// Rotation is a master key rotation, as GET /api/keys reports it.
+type Rotation struct {
+	Running   bool   `json:"running"`
+	Stage     string `json:"stage"`
+	Rewrapped int    `json:"rewrapped"`
+	Resealed  int    `json:"resealed"`
+	Retired   int    `json:"retired"`
+	Error     string `json:"error"`
+}
+
+// RotateKeys rotates the master key (ADR-0044) and waits for it to finish:
+// no master key is left but the new one, and the pool's copy of the key
+// slots has it.
+func (b *Bench) RotateKeys(ctx context.Context) (Rotation, error) {
+	type status struct {
+		Current  string    `json:"current"`
+		Older    []string  `json:"older"`
+		Saved    bool      `json:"saved"`
+		Rotation *Rotation `json:"rotation"`
+	}
+	var before status
+	if err := b.API(ctx, "GET", "/api/keys", nil, &before); err != nil {
+		return Rotation{}, err
+	}
+	if err := b.API(ctx, "POST", "/api/keys/rotate", map[string]string{"password": b.Creds.AdminPassword}, nil); err != nil {
+		return Rotation{}, err
+	}
+	for {
+		var st status
+		if err := b.API(ctx, "GET", "/api/keys", nil, &st); err != nil {
+			return Rotation{}, err
+		}
+		if r := st.Rotation; r != nil && !r.Running {
+			switch {
+			case r.Error != "":
+				return *r, fmt.Errorf("the rotation stopped at %s: %s", r.Stage, r.Error)
+			case st.Current == before.Current || len(st.Older) != 0 || !st.Saved:
+				return *r, fmt.Errorf("after the rotation: master key %s (was %s), %d older, saved %v", st.Current, before.Current, len(st.Older), st.Saved)
+			}
+			return *r, nil
+		}
+		select {
+		case <-ctx.Done():
+			return Rotation{}, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
 // NewMachine is a lost machine replaced: TritonDrive is killed -- a lost
 // machine takes no last snapshot as a shutdown does -- its data volume --
-// databases, cache, key -- is emptied, and it starts again with only the
-// recovery key, where a node keeps its key when TD_KEK is not set. The
-// clouds are as they were. TritonDrive then needs setting up.
-func (b *Bench) NewMachine(ctx context.Context, key string) error {
+// databases, cache, key slots and key file -- is emptied, and it starts
+// again with nothing, making keys of its own. The clouds are as they were.
+// TritonDrive then needs setting up.
+func (b *Bench) NewMachine(ctx context.Context) error {
 	d, err := b.engine()
 	if err != nil {
 		return err
@@ -401,8 +456,8 @@ func (b *Bench) NewMachine(ctx context.Context, key string) error {
 	if err := d.waitStopped(ctx, id, time.Minute); err != nil {
 		return err
 	}
-	script := `set -e; cd /var/lib/tritondrive; find . -mindepth 1 -delete; printf '%s\n' "$KEY" > kek.key; chmod 600 kek.key`
-	if err := d.runWithEnv(ctx, st.Image, id, []string{"sh", "-c", script}, []string{"KEY=" + strings.TrimSpace(key)}); err != nil {
+	script := `set -e; cd /var/lib/tritondrive; find . -mindepth 1 -delete`
+	if err := d.runWith(ctx, st.Image, id, []string{"sh", "-c", script}); err != nil {
 		return fmt.Errorf("emptying the data volume: %w", err)
 	}
 	if err := d.start(ctx, id, 3*time.Minute); err != nil {
@@ -429,9 +484,9 @@ type ImportReport struct {
 // BootstrapImport sets a new machine up as the operations guide has it
 // after a lost one: an administrator, every account registered under the
 // name it had -- Drive accounts signed in again -- then the pool found in
-// them and imported. Imports don't carry SMB passwords or S3 keys, so the
-// share user gets new ones.
-func (b *Bench) BootstrapImport(ctx context.Context, poolID string) (ImportReport, error) {
+// them, needing a recovery key, and imported with recoveryKey. Imports
+// don't carry SMB passwords or S3 keys, so the share user gets new ones.
+func (b *Bench) BootstrapImport(ctx context.Context, poolID, recoveryKey string) (ImportReport, error) {
 	var rep ImportReport
 	c := b.Creds
 	c.AdminPassword = secret()
@@ -443,6 +498,7 @@ func (b *Bench) BootstrapImport(ctx context.Context, poolID string) (ImportRepor
 		ID       string   `json:"id"`
 		Name     string   `json:"name"`
 		Accounts []string `json:"accounts"`
+		Keys     string   `json:"keys"`
 	}
 	steps := append([]setupStep{
 		{what: "make the administrator", method: "POST", path: "/api/setup", body: map[string]string{"username": c.Admin, "password": c.AdminPassword}},
@@ -453,12 +509,15 @@ func (b *Bench) BootstrapImport(ctx context.Context, poolID string) (ImportRepor
 	}
 	seen := false
 	for _, p := range found {
+		if p.ID == poolID && p.Keys != "slots" {
+			return rep, fmt.Errorf("the pool found needs %q to import, not a recovery key", p.Keys)
+		}
 		seen = seen || p.ID == poolID
 	}
 	if !seen {
 		return rep, fmt.Errorf("looking for pools found %+v, not %s", found, poolID)
 	}
-	if err := b.API(ctx, "POST", "/api/pool/import", map[string]any{"pool_id": poolID, "accounts": names}, &rep); err != nil {
+	if err := b.API(ctx, "POST", "/api/pool/import", map[string]any{"pool_id": poolID, "accounts": names, "secret": recoveryKey}, &rep); err != nil {
 		return rep, fmt.Errorf("import: %w", err)
 	}
 	return rep, b.shareKeys(ctx, c)

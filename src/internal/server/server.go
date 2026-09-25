@@ -68,12 +68,14 @@ type Config struct {
 	// stores share it, each with its own tables.
 	DatabaseURL string
 
-	// Keys holds the KEKs that seal everything. Required.
+	// Keys holds the master keys that seal everything: Keeper's ring when
+	// Keeper is set. One of them is required.
 	Keys *keys.Ring
 
-	// RecoveryKey, if set, returns the KEK material an operator must keep
-	// to recover the pool elsewhere.
-	RecoveryKey func() ([]byte, error)
+	// Keeper, if set, keeps the master keys in key slots (ADR-0044):
+	// recovery keys and passphrases are added in Settings, kept with the
+	// pool, and open it on a new machine.
+	Keeper *keys.Keeper
 
 	// PublicURL is how people reach the web application, such as
 	// "https://nas.example.com". It forms the Google and OIDC sign-in
@@ -175,7 +177,11 @@ type Server struct {
 
 	authMu    sync.Mutex
 	authCache map[string]authEntry
-	s3        s3Keys // S3 keys' secrets, for the S3 adapter (ADR-0032)
+	keysMu    sync.Mutex // one saving of the key slots at a time
+	rotMu     sync.Mutex
+	rotation  *KeyRotation // the last master key rotation since the start
+	rotStop   func()       // stops the one under way
+	s3        s3Keys       // S3 keys' secrets, for the S3 adapter (ADR-0032)
 
 	busyMu sync.Mutex
 	jobs   map[string]*Job // background pool jobs by name
@@ -190,6 +196,9 @@ type Server struct {
 // Open opens a node's control plane, creating its database on first use,
 // and reopens the pool if one exists.
 func Open(ctx context.Context, cfg Config) (*Server, error) {
+	if cfg.Keeper != nil {
+		cfg.Keys = cfg.Keeper.Ring()
+	}
 	if cfg.DataDir == "" || cfg.Keys == nil {
 		return nil, errors.New("server: DataDir and Keys are required")
 	}
@@ -248,12 +257,14 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		s.Close()
 		return nil, err
 	}
+	s.resumeRotation(ctx)
 	return s, nil
 }
 
 // Close stops maintenance and closes the pool and the databases. It takes a
 // final metadata snapshot first if a pool is open.
 func (s *Server) Close() error {
+	s.stopRotation()
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
 	var errs []error

@@ -44,7 +44,7 @@ const (
 	// ssoStateTTL is how long a sign-in at the provider may take.
 	ssoStateTTL = 10 * time.Minute
 	// freshAuth is how recently someone must have signed in at the
-	// provider to download the recovery key.
+	// provider to change the node's key slots.
 	freshAuth = 5 * time.Minute
 	// authSkew tolerates the provider's clock running behind ours.
 	authSkew = time.Minute
@@ -314,31 +314,6 @@ func sharePassword() string {
 		sb.WriteByte(alphabet[int(c)%len(alphabet)])
 	}
 	return sb.String()
-}
-
-// RecoveryKey returns the key material needed to recover the pool on
-// another machine. It asks for proof again: the administrator's password,
-// or with an identity provider a sign-in there in the last few minutes
-// (ErrReauth otherwise).
-func (s *Server) RecoveryKey(ctx context.Context, token, password string) ([]byte, error) {
-	u, _, authed, err := s.session(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	if !u.Admin {
-		return nil, fmt.Errorf("%w: only administrators may download the recovery key", ErrDenied)
-	}
-	if s.oidc != nil {
-		if authed.IsZero() || s.now().Sub(authed) > freshAuth {
-			return nil, fmt.Errorf("%w: sign in with %s again to download the recovery key", ErrReauth, s.cfg.OIDC.Name)
-		}
-	} else if err := s.VerifyPassword(ctx, u.Name, password); err != nil {
-		return nil, err
-	}
-	if s.cfg.RecoveryKey == nil {
-		return nil, fmt.Errorf("%w: this node's key is managed outside TritonDrive", ErrNotFound)
-	}
-	return s.cfg.RecoveryKey()
 }
 
 // LinkTarget says where a node's system store is, for CreateLoginLink.

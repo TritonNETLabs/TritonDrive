@@ -40,6 +40,7 @@ import (
 	"io/fs"
 	"regexp"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
@@ -150,6 +151,9 @@ type FS struct {
 	engine *crypto.Engine
 	locks  keylock.Map[int64] // per-inode commit locks
 	acls   aclCache
+	// keyGate is held shared by a commit from wrapping its file key to
+	// publishing it, and whole by SwitchKey (ADR-0044).
+	keyGate sync.RWMutex
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes

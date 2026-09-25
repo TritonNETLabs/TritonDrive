@@ -772,6 +772,11 @@ func (t *txn) TouchS3Key(accessKey string, used time.Time) error {
 	return mustAffect(res, err, "S3 key %s", accessKey)
 }
 
+func (t *txn) SetS3KeySecret(accessKey string, sealed []byte) error {
+	res, err := t.exec(`UPDATE s3_keys SET secret = ? WHERE access_key = ?`, sealed, accessKey)
+	return mustAffect(res, err, "S3 key %s", accessKey)
+}
+
 func (t *txn) DeleteS3Key(accessKey string) error {
 	res, err := t.exec(`DELETE FROM s3_keys WHERE access_key = ?`, accessKey)
 	return mustAffect(res, err, "S3 key %s", accessKey)

@@ -25,7 +25,7 @@ first sketch.
 | L2-R6 | **Read** any byte range, fetching only the frames that cover it; on an authentication failure, re-read the whole block — which Layer 1 verifies and heals — before giving up (ADR-0007). A reader that moves forward fetches ahead (`ReadAhead`, ADR-0018): a window of frames doubling up to the rest of the block, so a file read sequentially in small pieces costs about one request per block. Once the window is a whole block, the next `PrefetchBlocks` (4) blocks are asked of a store that is a `blockstore.Prefetcher`, to be fetched in the background, then one more per block; closing the reader cancels them (ADR-0023). |
 | L2-R7 | **Copy-on-write updates**: overwrite a range, extend, or truncate a file by rewriting only the blocks affected, reporting the blocks added and no longer referenced so Layer 3 can manage their lifetime. |
 | L2-R8 | **Sparse files**: all-zero blocks are not stored; they read as zeros. |
-| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEK rotation by re-wrapping DEKs without touching data; a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
+| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEKs kept only sealed, in key slots -- this node's key file, recovery keys, passphrases -- with a copy in the pool, and rotated by re-wrapping DEKs and sealing secrets and metadata snapshots again, without touching data (ADR-0044); a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
 | L2-R10 | **Sealed blobs**: self-contained encrypted files for Layer 3's metadata snapshots, detecting any tampering, truncation or extension without external metadata. |
 | L2-R11 | **Versioned, validated file metadata** that Layer 3 stores per file version. |
 
@@ -86,8 +86,15 @@ the key, or every copy is wrong.
   `keys.Mock` adds fault injection for tests. Cloud KMS drivers register under
   their URI scheme the same way provider drivers do (ADR-0006).
 - `keys.Ring` wraps with the current KEK and unwraps with whichever KEK a
-  `FileKey` names. Rotation: add the new KEK as current, `Rewrap` every
-  `FileKey` (metadata only), then remove the old KEK.
+  `FileKey` names.
+- `keys.Keeper` keeps the KEKs -- the master keys -- only sealed, in key
+  slots (ADR-0044): this node's key file opens them at start, a recovery key
+  or a passphrase anywhere else. The slots, without the node's, go with the
+  pool, so a new machine imports it with either.
+- Rotation (ADR-0044): a new master key goes into every slot and becomes
+  current; every `FileKey` is re-wrapped (`Engine.Rewrap`, metadata only),
+  every sealed secret sealed again and fresh metadata snapshots taken; then
+  the old master key leaves the slots. Data keys and blocks stay.
 - Unwrapped DEKs are cached in memory, bounded in count and time, so a file
   open costs one KMS call, not one per read.
 
@@ -159,6 +166,9 @@ mock providers.
 | DEK cache: hits, expiry, size bound, outage tolerance | `TestDEKCache` |
 | KEK rotation re-wraps without changing data | `TestRewrap` |
 | KEK URIs (file, hex, variable) and the registry | `TestOpenURIs`, `TestRegistry` |
+| Key slots (ADR-0044): each unlocker opens its own slot and no other; a stored table changed anywhere fails; a reseal; the MAC over recovery keys and passphrases; a recovery key's text and checksum | `TestSlotsOpen`, `TestSlotsTampered`, `TestSlotsReseal`, `TestSlotsMAC`, `TestRecoveryKeyText` |
+| The keeper (ADR-0044): a first start with and without a key file and with `TD_KEK`, a start stopped part way, the slot rules, a pool's slots adopted (from before key slots; tampered, refused), a new master key made current and the old retired | `TestKeeperFresh`, `TestKeeperMigrates`, `TestKeeperInterrupted`, `TestKeeperSlots`, `TestKeeperAdopt`, `TestKeeperAdoptLegacy`, `TestKeeperAdoptTampered`, `TestKeeperRotation`, `TestKeeperRetiresLegacy` |
+| A sealed value names the KEK that sealed it | `TestSealBytesAndStorelessEngine` |
 | Blob round trip at every size boundary | `TestBlobRoundTrip` |
 | Blob tampering: header, frames, order, truncation, extension | `TestBlobTamperDetected`, `FuzzOpenBlob` |
 | Blob file helpers leave nothing on failure | `TestSealFileHelpers` |

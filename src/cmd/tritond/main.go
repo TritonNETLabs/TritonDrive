@@ -29,7 +29,9 @@
 //	TD_SMB_PORT      Samba's port                    445
 //	TD_SMB_RUN_DIR   mount and Samba state (tmpfs)   /run/tritondrive
 //	TD_PUBLIC_URL    how people reach the web app    (none)
-//	TD_KEK           key URI (local:///..., env://)  local key file in TD_DATA_DIR, created on first start
+//	TD_KEK           this node's key, which opens    kek.key in TD_DATA_DIR,
+//	                 its key slots (ADR-0044):       created on first start
+//	                 local:///path or env://VAR
 //	TD_CACHE_SIZE    local block cache, e.g. 4GiB    2GiB; 0 disables
 //	TD_PACK          pack small blocks (ADR-0022):   on (needs the cache)
 //	                 they are acknowledged once on
@@ -68,7 +70,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -330,47 +331,6 @@ func parseSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
-// loadKeys opens the KEK. Without TD_KEK, a local key file in the data
-// directory is used, created on first start; the web application offers it
-// for download as the recovery key.
-func loadKeys(ctx context.Context, o options, log *slog.Logger) (*keys.Ring, func() ([]byte, error), error) {
-	uri, path := o.kek, ""
-	if uri == "" {
-		path = filepath.Join(o.dataDir, "kek.key")
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			if err := os.WriteFile(path, []byte(hex.EncodeToString(keys.GenerateKey())+"\n"), 0o600); err != nil {
-				return nil, nil, fmt.Errorf("create key file: %w", err)
-			}
-			log.Warn("created a new encryption key; download the recovery key from Settings and keep it safe", "path", path)
-		}
-		uri = "local://" + filepath.ToSlash(path)
-	} else if u, err := url.Parse(uri); err == nil && u.Scheme == "local" {
-		path = u.Path
-	}
-	w, err := keys.Open(ctx, uri)
-	if err != nil {
-		return nil, nil, err
-	}
-	ring, err := keys.NewRing(w)
-	if err != nil {
-		return nil, nil, err
-	}
-	var recovery func() ([]byte, error)
-	if path != "" {
-		recovery = func() ([]byte, error) {
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				return nil, err
-			}
-			if len(raw) == keys.KeySize {
-				raw = []byte(hex.EncodeToString(raw) + "\n")
-			}
-			return raw, nil
-		}
-	}
-	return ring, recovery, nil
-}
-
 // startDebug serves Go's profiler and the metrics, without sign-in, on
 // TD_DEBUG_LISTEN, when set. Lock contention and blocking are sampled
 // while it is on.
@@ -540,7 +500,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	if err := os.MkdirAll(o.dataDir, 0o700); err != nil {
 		return err
 	}
-	ring, recovery, err := loadKeys(ctx, o, log)
+	keeper, err := keys.OpenKeeper(keys.KeeperOptions{Dir: o.dataDir, KeyURI: o.kek, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -560,7 +520,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	}
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
-		DataDir: o.dataDir, Keys: ring, RecoveryKey: recovery, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
+		DataDir: o.dataDir, Keeper: keeper, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
 		CacheBytes: o.cacheBytes, Pack: o.pack, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
 	})
