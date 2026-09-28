@@ -165,6 +165,7 @@ func (s *Server) AddRecoveryKey(ctx context.Context, token, password, label stri
 		return NewRecoveryKey{}, err
 	}
 	s.log.Info("recovery key added", "slot", slot.ID)
+	s.privateChanged(ctx) // it opens private volumes too (ADR-0045)
 	return NewRecoveryKey{Key: text, Slot: slot, Saved: s.saveKeysLater(ctx)}, nil
 }
 
@@ -188,6 +189,7 @@ func (s *Server) AddPassphrase(ctx context.Context, token, password, label, pass
 		return keys.SlotInfo{}, err
 	}
 	s.log.Info("passphrase added", "slot", slot.ID)
+	s.privateChanged(ctx) // it opens private volumes too (ADR-0045)
 	s.saveKeysLater(ctx)
 	return slot, nil
 }
@@ -211,6 +213,7 @@ func (s *Server) RemoveKeySlot(ctx context.Context, token, password, id string) 
 		return err
 	}
 	s.log.Info("key slot removed", "slot", id)
+	s.privateChanged(ctx)
 	s.saveKeysLater(ctx)
 	return nil
 }

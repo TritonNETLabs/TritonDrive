@@ -123,6 +123,9 @@ func Sweep(ctx context.Context, volumes func(context.Context) ([]*vfs.Volume, er
 			continue
 		}
 		es, err := area.List(sctx, "/")
+		if errors.Is(err, vfs.ErrVolumeLocked) {
+			continue // a locked private volume waits for a sweep while it is open (ADR-0045)
+		}
 		if err != nil {
 			errs = append(errs, err)
 			continue

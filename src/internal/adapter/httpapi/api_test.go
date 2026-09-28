@@ -402,6 +402,52 @@ func TestNASWorkflow(t *testing.T) {
 	}
 }
 
+// TestPrivateVolumeRoutes: a private volume is created open; locked, its
+// files are refused as volume_locked until the password opens it again.
+func TestPrivateVolumeRoutes(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1"}}, http.StatusOK, nil)
+	var v volumeJSON
+	e.call("POST", "/api/volumes", map[string]any{"name": "plain", "profile": "single"}, http.StatusCreated, &v)
+	if v.Private || v.Locked {
+		t.Fatalf("plain volume = %+v", v)
+	}
+	e.call("POST", "/api/volumes", map[string]any{"name": "secret", "profile": "single", "private": true}, http.StatusCreated, &v)
+	if !v.Private || v.Locked {
+		t.Fatalf("private volume = %+v", v)
+	}
+	e.call("PUT", "/api/files/secret/content?path=/a.txt", "hello", http.StatusCreated, nil)
+	e.call("POST", "/api/volumes/plain/lock", nil, http.StatusBadRequest, nil) // not private
+	e.call("POST", "/api/volumes/ghost/lock", nil, http.StatusNotFound, nil)
+	e.call("POST", "/api/volumes/secret/lock", nil, http.StatusOK, &v)
+	if !v.Private || !v.Locked {
+		t.Fatalf("after locking = %+v", v)
+	}
+	var vols []volumeJSON
+	e.call("GET", "/api/volumes", nil, http.StatusOK, &vols)
+	if len(vols) != 2 || vols[1].Name != "secret" || !vols[1].Locked {
+		t.Fatalf("volumes = %+v", vols)
+	}
+	var p problem
+	e.call("GET", "/api/files/secret?path=/", nil, http.StatusForbidden, &p)
+	if p.Code != "volume_locked" {
+		t.Fatalf("listing a locked volume = %+v", p)
+	}
+	e.call("GET", "/api/files/secret/content?path=/a.txt", nil, http.StatusForbidden, nil)
+	e.call("POST", "/api/volumes/secret/open", map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	e.call("POST", "/api/volumes/secret/open", map[string]string{"password": "correct horse"}, http.StatusOK, &v)
+	if v.Locked {
+		t.Fatalf("after opening = %+v", v)
+	}
+	var got []byte
+	e.call("GET", "/api/files/secret/content?path=/a.txt", nil, http.StatusOK, &got)
+	if string(got) != "hello" {
+		t.Fatalf("content = %q", got)
+	}
+}
+
 func TestGoogleSignInRedirects(t *testing.T) {
 	g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -484,6 +530,7 @@ func TestStatusMapping(t *testing.T) {
 		server.ErrNotFound:     http.StatusNotFound,
 		fs.ErrNotExist:         http.StatusNotFound,
 		server.ErrConflict:     http.StatusConflict,
+		vfs.ErrVolumeLocked:    http.StatusForbidden,
 		vfs.ErrNotEmpty:        http.StatusConflict,
 		server.ErrUnavailable:  http.StatusBadGateway,
 		errors.New("anything"): http.StatusInternalServerError,
@@ -491,6 +538,9 @@ func TestStatusMapping(t *testing.T) {
 		if got, _ := status(fmt.Errorf("wrapped: %w", err)); got != want {
 			t.Errorf("status(%v) = %d, want %d", err, got, want)
 		}
+	}
+	if _, code := status(vfs.ErrVolumeLocked); code != "volume_locked" {
+		t.Errorf("a locked volume's code = %s", code)
 	}
 	// An unexpected failure is logged and reported as a 500.
 	var logged bytes.Buffer

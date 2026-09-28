@@ -186,6 +186,19 @@ var migrations = []string{
 
 	// 9: signing an account in again (ADR-0042).
 	`ALTER TABLE oauth_states ADD COLUMN again INTEGER NOT NULL DEFAULT 0;`,
+
+	// 10: private volumes (ADR-0045): users' key pairs, and each private
+	// volume's key sealed for each of its holders.
+	`ALTER TABLE users ADD COLUMN key BLOB;
+	CREATE TABLE volume_keys (
+		volume  TEXT    NOT NULL,
+		key     TEXT    NOT NULL,
+		holder  TEXT    NOT NULL,
+		public  BLOB    NOT NULL,
+		sealed  BLOB    NOT NULL,
+		created INTEGER NOT NULL,
+		PRIMARY KEY (volume, key, holder)
+	) WITHOUT ROWID;`,
 }
 
 // Store is the SQLite system store.
@@ -267,6 +280,9 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			}
 			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid) SELECT name, hash, admin, created, issuer, subject, uid FROM imported.users`
 		}
+		if version >= 10 {
+			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid, key) SELECT name, hash, admin, created, issuer, subject, uid, key FROM imported.users`
+		}
 		res, err := tx.ExecContext(ctx, copyUsers)
 		if err != nil {
 			return err
@@ -322,6 +338,17 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO share_nfs (share_id, network, writable)
 				SELECT s.id, n.network, n.writable FROM imported.share_nfs n
 				JOIN imported.shares os ON os.id = n.share_id JOIN shares s ON s.name = os.name`); err != nil {
+				return err
+			}
+		}
+		if version >= 10 {
+			// Users' key pairs and the private volumes' keys sealed for
+			// them, and for the pool's recovery keys and passphrases,
+			// whose slots the import adopts (ADR-0045). A user kept from
+			// here keeps their own key pair: copies sealed for the
+			// imported one do not open with it.
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO volume_keys (volume, key, holder, public, sealed, created)
+				SELECT volume, key, holder, public, sealed, created FROM imported.volume_keys`); err != nil {
 				return err
 			}
 		}
@@ -469,14 +496,14 @@ func (t *txn) PutLock(protocol, key string, data []byte) error {
 
 // ---- Users ------------------------------------------------------------------------
 
-const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0)`
+const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
 	var u systemstore.User
 	var created int64
-	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID}, extra...)...)
+	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key}, extra...)...)
 	u.Created = fromNS(created)
 	return u, err
 }
@@ -538,8 +565,12 @@ func (t *txn) CreateUser(u systemstore.User) (int64, error) {
 	if u.UID != 0 {
 		uid = u.UID
 	}
-	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject, uid) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		u.Name, hash, u.Admin, ns(u.Created), issuer, subject, uid)
+	var key any
+	if len(u.Key) > 0 {
+		key = u.Key
+	}
+	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject, uid, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Name, hash, u.Admin, ns(u.Created), issuer, subject, uid, key)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: user %s", systemstore.ErrExists, u.Name)
 	}
@@ -554,6 +585,15 @@ func (t *txn) SetUserHash(id int64, hash []byte) error {
 		hash = []byte{}
 	}
 	res, err := t.exec(`UPDATE users SET hash = ? WHERE id = ?`, hash, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) SetUserKey(id int64, key []byte) error {
+	var k any
+	if len(key) > 0 {
+		k = key
+	}
+	res, err := t.exec(`UPDATE users SET key = ? WHERE id = ?`, k, id)
 	return mustAffect(res, err, "user %d", id)
 }
 
@@ -780,6 +820,48 @@ func (t *txn) SetS3KeySecret(accessKey string, sealed []byte) error {
 func (t *txn) DeleteS3Key(accessKey string) error {
 	res, err := t.exec(`DELETE FROM s3_keys WHERE access_key = ?`, accessKey)
 	return mustAffect(res, err, "S3 key %s", accessKey)
+}
+
+// ---- Private volumes' keys (ADR-0045) --------------------------------------------
+
+func (t *txn) VolumeKeys(volume string) ([]systemstore.VolumeKey, error) {
+	q := `SELECT volume, key, holder, public, sealed, created FROM volume_keys`
+	args := []any{}
+	if volume != "" {
+		q += ` WHERE volume = ?`
+		args = append(args, volume)
+	}
+	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY volume, key, holder`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.VolumeKey
+	for rows.Next() {
+		var k systemstore.VolumeKey
+		var created int64
+		if err := rows.Scan(&k.Volume, &k.Key, &k.Holder, &k.Public, &k.Sealed, &created); err != nil {
+			return nil, err
+		}
+		k.Created = fromNS(created)
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) PutVolumeKey(k systemstore.VolumeKey) error {
+	if k.Volume == "" || k.Key == "" || k.Holder == "" || len(k.Public) == 0 || len(k.Sealed) == 0 {
+		return fmt.Errorf("sqlitesystem: incomplete volume key %s/%s/%s", k.Volume, k.Key, k.Holder)
+	}
+	_, err := t.exec(`INSERT OR REPLACE INTO volume_keys (volume, key, holder, public, sealed, created) VALUES (?, ?, ?, ?, ?, ?)`,
+		k.Volume, k.Key, k.Holder, k.Public, k.Sealed, ns(k.Created))
+	return err
+}
+
+func (t *txn) DeleteVolumeKeys(volume, key, holder string) error {
+	_, err := t.exec(`DELETE FROM volume_keys WHERE volume = ? AND (? = '' OR key = ?) AND (? = '' OR holder = ?)`,
+		volume, key, key, holder, holder)
+	return err
 }
 
 // ---- Sessions ---------------------------------------------------------------------

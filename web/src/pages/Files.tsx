@@ -18,6 +18,7 @@ import {
   FolderOpen,
   FolderPlus,
   FolderSymlink,
+  KeyRound,
   Link2Off,
   Lock,
   type LucideIcon,
@@ -26,11 +27,12 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { api, type Entry } from "../api";
+import { api, ApiError, type Entry } from "../api";
 import { Alert, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
 import { PermissionsDialog } from "./Permissions";
 import { filesHref as href, RestoreDialog, snapshotLabel } from "./Snapshots";
+import { OpenVolume } from "./Volumes";
 
 const kinds: [RegExp, LucideIcon][] = [
   [/\.(jpe?g|png|gif|webp|heic|bmp|svg|tiff?|raw|cr2|nef)$/i, FileImage],
@@ -60,7 +62,19 @@ type SortKey = "name" | "size" | "modified";
  * download, new folder, rename and delete. Given a snapshot, it browses
  * that snapshot read-only, and restores from it. */
 export function Files({ volume, path, snapshot }: { volume: string; path: string; snapshot?: number }) {
-  const list = useLoad(() => api.list(volume, path, snapshot), [volume, path, snapshot]);
+  // A private volume that is locked refuses its files (ADR-0045).
+  const [locked, setLocked] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const list = useLoad(async () => {
+    try {
+      const out = await api.list(volume, path, snapshot);
+      setLocked(false);
+      return out;
+    } catch (e) {
+      setLocked(e instanceof ApiError && e.code === "volume_locked");
+      throw e;
+    }
+  }, [volume, path, snapshot]);
   const snaps = useLoad(() => api.snapshots(volume), [volume]);
   const act = useAction();
   const toast = useToast();
@@ -179,10 +193,10 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
               </Button>
             ) : (
               <>
-                <Button icon={FolderPlus} onClick={() => setMkdir(true)}>
+                <Button icon={FolderPlus} onClick={() => setMkdir(true)} disabled={locked}>
                   New folder
                 </Button>
-                <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()}>
+                <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()} disabled={locked}>
                   Upload files
                 </Button>
                 <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
@@ -204,7 +218,20 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
           Read-only: you can download files, or restore them to the volume.
         </Alert>
       )}
-      <ErrorBanner error={act.error ?? list.error} />
+      {locked && (
+        <Alert
+          tone="warn"
+          title="This volume is locked"
+          action={
+            <Button size="sm" icon={KeyRound} onClick={() => setOpening(true)}>
+              Open
+            </Button>
+          }
+        >
+          It is private: its files are refused until one of its members or an administrator opens it.
+        </Alert>
+      )}
+      <ErrorBanner error={act.error ?? (locked ? null : list.error)} />
       <div
         className={`dropzone${over ? " over" : ""}`}
         data-drop={`Drop to upload to ${here}`}
@@ -407,6 +434,16 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
         />
       )}
       {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}
+      {opening && (
+        <OpenVolume
+          volume={volume}
+          onClose={() => setOpening(false)}
+          onOpened={() => {
+            list.reload();
+            snaps.reload();
+          }}
+        />
+      )}
     </>
   );
 }

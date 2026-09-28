@@ -209,11 +209,11 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (int64, error) {
 	var uid int64
 	var name string
-	created := false
+	created, roleChanged := false, false
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByIdentity(id.Issuer, id.Subject)
 		if err == nil {
-			uid, name = u.ID, u.Name
+			uid, name, roleChanged = u.ID, u.Name, u.Admin != admin
 			return tx.SetUserAdmin(u.ID, admin)
 		}
 		if !errors.Is(err, systemstore.ErrNotFound) {
@@ -251,6 +251,9 @@ func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (i
 		s.log.Info("added a user from the identity provider", "user", name, "admin", admin)
 	}
 	s.forget(name)
+	if roleChanged {
+		s.privateChanged(ctx) // administrators hold every private volume's key
+	}
 	return uid, nil
 }
 
@@ -283,6 +286,7 @@ func (s *Server) SetSharePassword(ctx context.Context, user string) (string, err
 	if err != nil {
 		return "", err
 	}
+	key := newUserKey(pw)
 	err = s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByName(user)
 		if err != nil {
@@ -291,12 +295,18 @@ func (s *Server) SetSharePassword(ctx context.Context, user string) (string, err
 		if u.Issuer == "" {
 			return fmt.Errorf("%w: %s signs in with a password; an administrator sets it under Users", ErrConflict, user)
 		}
-		return tx.SetUserHash(u.ID, h)
+		if err := tx.SetUserHash(u.ID, h); err != nil {
+			return err
+		}
+		// Their share password makes their key pair for private volumes
+		// (ADR-0045).
+		return tx.SetUserKey(u.ID, key)
 	})
 	if err != nil {
 		return "", err
 	}
 	s.forget(user)
+	s.privateChanged(ctx)
 	return pw, nil
 }
 

@@ -13,6 +13,101 @@ import (
 // phase 4): a machine lost, and a new one set up from the recovery key and
 // the clouds, as the operations guide has it.
 
+// TestRecoveryPrivateVolumeAfterARestart: a private volume (ADR-0045) with a
+// share the bench user may write, from NFS clients too. Files are written
+// to it through the web app, then TritonDrive is killed and started again.
+// The volume is locked: the web app, SMB and NFS are refused its files. The
+// share user signs in over WebDAV, which opens it, and reads every file;
+// then SMB and NFS read every file too. Locked again from the web app, NFS
+// is refused; the administrator's password opens it, and NFS reads every
+// file. It runs before TestRecoveryFromTheClouds, which loses the machine.
+func TestRecoveryPrivateVolumeAfterARestart(t *testing.T) {
+	r := bench.Start(t, "recovery", "private volume", "a restart")
+	ctx := r.Ctx
+	p, err := r.B.PrivateVolume(ctx, "private", profile)
+	if err != nil {
+		r.Fatalf("the private volume: %v", err)
+	}
+	set, err := runner.MakeSet(r.Dir("private"), numbered("private", 10, bench.Size(1<<20)))
+	if err != nil {
+		r.Fatalf("the data set: %v", err)
+	}
+	r.Measure("write the private volume through the web app", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return p.WebApp().Put(ctx, runner.Job{Local: set.Dir, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	if _, err := r.B.Settle(ctx, 10*time.Minute); err != nil {
+		r.Fatalf("settling: %v", err)
+	}
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	locked := func(want bool, when string) {
+		r.T.Helper()
+		got, err := r.B.VolumeLocked(ctx, "private")
+		if err != nil || got != want {
+			r.Errorf("%s the volume is locked: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	// refused: a client is refused every file of the locked volume, when it
+	// mounts the share or as it reads.
+	refused := func(c runner.Client) {
+		r.T.Helper()
+		o, err := p.ReadEachWith(ctx, c, set, "data")
+		why := ""
+		switch {
+		case err != nil:
+			why = err.Error()
+		case len(o.Failed) > 0:
+			why = o.Failed[set.Files[0].Name]
+		}
+		r.Record(runner.Measure{What: fmt.Sprintf("%s, locked: %s; %s", c.Label(), o, r.B.Redact(why))})
+		if len(o.Right) > 0 || len(o.Wrong) > 0 || why == "" {
+			r.Errorf("%s with the volume locked: %s, %v; want every file refused", c.Label(), o, err)
+		}
+	}
+	// reads: a client reads every file right.
+	reads := func(c runner.Client, what string) {
+		r.T.Helper()
+		var o runner.Outcome
+		r.Measure(what, len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+			var err error
+			o, err = p.ReadEachWith(ctx, c, set, "data")
+			return nil, err
+		})
+		if len(o.Right) != len(set.Files) {
+			r.Errorf("%s: %s", what, o)
+		}
+	}
+
+	locked(true, "after the restart")
+	_, err = p.Download(ctx, "/files/data/"+set.Files[0].Name)
+	r.Record(runner.Measure{What: fmt.Sprintf("web app, locked: %v", err)})
+	if err == nil || !strings.HasPrefix(err.Error(), "403") || !strings.Contains(err.Error(), "volume_locked") {
+		r.Errorf("the web app with the volume locked: %v; want 403, volume_locked", err)
+	}
+	for _, c := range []runner.Client{p.SMBKernel(t), p.NFSKernel(t, "4.2"), p.NFSKernel(t, "3")} {
+		refused(c)
+	}
+	locked(true, "after the clients were refused")
+
+	reads(p.WebDAVCurl(t), "the share user signs in over WebDAV and reads every file")
+	locked(false, "after the share user's sign-in")
+	for _, c := range []runner.Client{p.SMBKernel(t), p.NFSKernel(t, "4.2"), p.NFSKernel(t, "3")} {
+		reads(c, c.Label()+" reads every file, the volume open")
+	}
+
+	if err := r.B.LockVolume(ctx, "private"); err != nil {
+		r.Fatalf("locking the volume: %v", err)
+	}
+	locked(true, "after locking it")
+	refused(p.NFSKernel(t, "4.2"))
+	if err := r.B.OpenVolume(ctx, "private"); err != nil {
+		r.Fatalf("opening the volume with the administrator's password: %v", err)
+	}
+	locked(false, "after the administrator opened it")
+	reads(p.NFSKernel(t, "4.2"), "NFS 4.2 reads every file, opened by the administrator")
+}
+
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot
 // taken. A recovery key is added (ADR-0044), then the master key rotated:
 // every file key re-wrapped, fresh snapshots, the old key retired. A few

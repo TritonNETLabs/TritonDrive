@@ -25,7 +25,7 @@ first sketch.
 | L2-R6 | **Read** any byte range, fetching only the frames that cover it; on an authentication failure, re-read the whole block — which Layer 1 verifies and heals — before giving up (ADR-0007). A reader that moves forward fetches ahead (`ReadAhead`, ADR-0018): a window of frames doubling up to the rest of the block, so a file read sequentially in small pieces costs about one request per block. Once the window is a whole block, the next `PrefetchBlocks` (4) blocks are asked of a store that is a `blockstore.Prefetcher`, to be fetched in the background, then one more per block; closing the reader cancels them (ADR-0023). |
 | L2-R7 | **Copy-on-write updates**: overwrite a range, extend, or truncate a file by rewriting only the blocks affected, reporting the blocks added and no longer referenced so Layer 3 can manage their lifetime. |
 | L2-R8 | **Sparse files**: all-zero blocks are not stored; they read as zeros. |
-| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEKs kept only sealed, in key slots -- this node's key file, recovery keys, passphrases -- with a copy in the pool, and rotated by re-wrapping DEKs and sealing secrets and metadata snapshots again, without touching data (ADR-0044); a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
+| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEKs kept only sealed, in key slots -- this node's key file, recovery keys, passphrases -- with a copy in the pool, and rotated by re-wrapping DEKs and sealing secrets and metadata snapshots again, without touching data (ADR-0044); a private volume's own KEK, which the node does not keep, sealed for each of its holders and wrapping its files' DEKs (ADR-0045); a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
 | L2-R10 | **Sealed blobs**: self-contained encrypted files for Layer 3's metadata snapshots, detecting any tampering, truncation or extension without external metadata. |
 | L2-R11 | **Versioned, validated file metadata** that Layer 3 stores per file version. |
 
@@ -95,6 +95,12 @@ the key, or every copy is wrong.
   current; every `FileKey` is re-wrapped (`Engine.Rewrap`, metadata only),
   every sealed secret sealed again and fresh metadata snapshots taken; then
   the old master key leaves the slots. Data keys and blocks stay.
+- Private volumes (ADR-0045): a volume's own key wraps its files' DEKs
+  (`crypto.WithKEK`), and is held in the ring only while the volume is
+  open. It is sealed for each holder's X25519 public key (`keys.SealFor`):
+  a person's key pair comes from their password (`keys.PasswordKey`,
+  Argon2id), a recovery key's or passphrase's is its slot's
+  (`Keeper.Holders`, `SlotKey`).
 - Unwrapped DEKs are cached in memory, bounded in count and time, so a file
   open costs one KMS call, not one per read.
 
@@ -169,6 +175,7 @@ mock providers.
 | Key slots (ADR-0044): each unlocker opens its own slot and no other; a stored table changed anywhere fails; a reseal; the MAC over recovery keys and passphrases; a recovery key's text and checksum | `TestSlotsOpen`, `TestSlotsTampered`, `TestSlotsReseal`, `TestSlotsMAC`, `TestRecoveryKeyText` |
 | The keeper (ADR-0044): a first start with and without a key file and with `TD_KEK`, a start stopped part way, the slot rules, a pool's slots adopted (from before key slots; tampered, refused), a new master key made current and the old retired | `TestKeeperFresh`, `TestKeeperMigrates`, `TestKeeperInterrupted`, `TestKeeperSlots`, `TestKeeperAdopt`, `TestKeeperAdoptLegacy`, `TestKeeperAdoptTampered`, `TestKeeperRotation`, `TestKeeperRetiresLegacy` |
 | A sealed value names the KEK that sealed it | `TestSealBytesAndStorelessEngine` |
+| Private volumes (ADR-0045): a key sealed for one public key and bound to its AAD, opened by no other; a password's key pair; a key added to a ring and removed, the current one kept; the keeper's holders and the slot a secret opens; a file key wrapped by the KEK the context names | `TestSealFor`, `TestPasswordKey`, `TestRingWrapWithAndRemove`, `TestKeeperHolders`, `TestWithKEK` |
 | Blob round trip at every size boundary | `TestBlobRoundTrip` |
 | Blob tampering: header, frames, order, truncation, extension | `TestBlobTamperDetected`, `FuzzOpenBlob` |
 | Blob file helpers leave nothing on failure | `TestSealFileHelpers` |

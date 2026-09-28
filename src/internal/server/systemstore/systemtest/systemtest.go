@@ -42,6 +42,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
 	t.Run("Locks", func(t *testing.T) { locks(t, store(t)) })
 	t.Run("S3Keys", func(t *testing.T) { s3Keys(t, store(t)) })
+	t.Run("VolumeKeys", func(t *testing.T) { volumeKeys(t, store(t)) })
 	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
 	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
 	t.Run("ExportAndMerge", func(t *testing.T) { exportAndMerge(t, store(t), store(t)) })
@@ -1007,10 +1008,21 @@ func concurrent(t *testing.T, s systemstore.Store) {
 func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	mustUser(t, from, systemstore.User{Name: "alice", Hash: []byte("pw"), Admin: true, Created: t0, Issuer: "https://idp", Subject: "s1"})
 	bob := mustUser(t, from, systemstore.User{Name: "bob", Hash: []byte("pw"), Created: t0})
-	mustUser(t, from, systemstore.User{Name: "carol", Hash: []byte("pw"), Created: t0})
+	carol := mustUser(t, from, systemstore.User{Name: "carol", Hash: []byte("pw"), Created: t0})
 	update(t, from, func(tx systemstore.Tx) error {
 		if err := tx.SetSetting("google.client", []byte("sealed")); err != nil {
 			return err
+		}
+		if err := tx.SetUserKey(carol, []byte("carol's key")); err != nil {
+			return err
+		}
+		if err := tx.SetUserKey(bob, []byte("bob's key")); err != nil {
+			return err
+		}
+		for _, h := range []string{"user:carol", "user:bob", "slot:0a1b2c3d"} {
+			if err := tx.PutVolumeKey(systemstore.VolumeKey{Volume: "media", Key: "local-1", Holder: h, Public: []byte("pub"), Sealed: []byte("sealed " + h), Created: t0}); err != nil {
+				return err
+			}
 		}
 		if err := tx.SetUserSMB(bob, []byte("sealed-nt")); err != nil {
 			return err
@@ -1071,6 +1083,15 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if b, _ := tx.UserByName("bob"); len(b.SMB) != 0 || b.UID != 100002 {
 			t.Errorf("merged bob = %+v; want the imported id and no SMB password", b)
 		}
+		if b, _ := tx.UserByName("bob"); len(b.Key) != 0 {
+			t.Errorf("bob, kept from here, took the imported key pair %q", b.Key)
+		}
+		if c, _ := tx.UserByName("carol"); string(c.Key) != "carol's key" {
+			t.Errorf("merged carol's key pair = %q", c.Key)
+		}
+		if k, _ := tx.VolumeKeys(""); len(k) != 3 || k[2].Holder != "user:carol" || string(k[2].Sealed) != "sealed user:carol" {
+			t.Errorf("merged volume keys = %+v", k)
+		}
 		if k, _ := tx.S3Keys(0); len(k) != 0 {
 			t.Errorf("merged S3 keys = %+v; they stay behind", k)
 		}
@@ -1100,4 +1121,86 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	if users, shares, err := into.Merge(ctx, snap); err != nil || users != 0 || shares != 0 {
 		t.Fatalf("merging twice = %d, %d, %v; want nothing new", users, shares, err)
 	}
+}
+
+// volumeKeys: private volumes' keys sealed for their holders (ADR-0045),
+// and users' key pairs.
+func volumeKeys(t *testing.T, s systemstore.Store) {
+	alice := mustUser(t, s, systemstore.User{Name: "alice", Hash: []byte("pw"), Created: t0, Key: []byte("alice's key")})
+	update(t, s, func(tx systemstore.Tx) error {
+		u, err := tx.UserByID(alice)
+		if err != nil || string(u.Key) != "alice's key" {
+			t.Errorf("created with a key pair: %+v, %v", u, err)
+		}
+		if err := tx.SetUserKey(alice, []byte("another")); err != nil {
+			return err
+		}
+		if u, _ := tx.UserByName("alice"); string(u.Key) != "another" {
+			t.Errorf("key pair after SetUserKey = %q", u.Key)
+		}
+		if err := tx.SetUserKey(alice, nil); err != nil {
+			return err
+		}
+		if u, _ := tx.UserByName("alice"); len(u.Key) != 0 {
+			t.Errorf("key pair after clearing = %q", u.Key)
+		}
+		if err := tx.SetUserKey(999, []byte("x")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("SetUserKey of no user: %v", err)
+		}
+
+		put := func(volume, key, holder, sealed string) {
+			t.Helper()
+			if err := tx.PutVolumeKey(systemstore.VolumeKey{Volume: volume, Key: key, Holder: holder, Public: []byte("pub " + holder), Sealed: []byte(sealed), Created: t0}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		put("media", "k1", "user:bob", "1")
+		put("media", "k1", "user:alice", "2")
+		put("media", "k2", "user:alice", "3")
+		put("docs", "k3", "slot:01", "4")
+		put("media", "k1", "user:bob", "5") // replaces
+		list := func(volume string) string {
+			ks, err := tx.VolumeKeys(volume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out []string
+			for _, k := range ks {
+				if !k.Created.Equal(t0) || string(k.Public) != "pub "+k.Holder {
+					t.Errorf("read back %+v", k)
+				}
+				out = append(out, k.Volume+"/"+k.Key+"/"+k.Holder+"="+string(k.Sealed))
+			}
+			return fmt.Sprint(out)
+		}
+		if got := list("media"); got != "[media/k1/user:alice=2 media/k1/user:bob=5 media/k2/user:alice=3]" {
+			t.Errorf("media's = %s", got)
+		}
+		if got := list(""); got != "[docs/k3/slot:01=4 media/k1/user:alice=2 media/k1/user:bob=5 media/k2/user:alice=3]" {
+			t.Errorf("every volume's = %s", got)
+		}
+		if err := tx.PutVolumeKey(systemstore.VolumeKey{Volume: "media", Key: "k1", Holder: "user:carol"}); err == nil {
+			t.Error("put a copy with nothing sealed")
+		}
+		if err := tx.DeleteVolumeKeys("media", "", "user:alice"); err != nil {
+			return err
+		}
+		if got := list("media"); got != "[media/k1/user:bob=5]" {
+			t.Errorf("after deleting alice's = %s", got)
+		}
+		put("media", "k2", "user:bob", "6")
+		if err := tx.DeleteVolumeKeys("media", "k1", ""); err != nil {
+			return err
+		}
+		if got := list("media"); got != "[media/k2/user:bob=6]" {
+			t.Errorf("after deleting k1 = %s", got)
+		}
+		if err := tx.DeleteVolumeKeys("media", "", ""); err != nil {
+			return err
+		}
+		if got := list(""); got != "[docs/k3/slot:01=4]" {
+			t.Errorf("after deleting media's = %s", got)
+		}
+		return nil
+	})
 }

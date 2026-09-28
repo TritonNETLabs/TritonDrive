@@ -600,6 +600,47 @@ describe("Volumes", () => {
     expect(await screen.findByRole("link", { name: "Create the pool" })).toHaveAttribute("href", "#/pool");
     expect(screen.getByRole("button", { name: "Create volume" })).toBeDisabled();
   });
+
+  it("creates a private volume, locks and opens it", async () => {
+    let vol = { name: "secret", profile: "single", quota: 0, used: 0, free: -1, created: "", private: true, locked: false };
+    const calls = fakeServer({
+      "GET /api/volumes": () => [vol],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "GET /api/pool": { exists: true },
+      "POST /api/volumes": (b: unknown) => ({ ...(b as object), used: 0, free: -1, created: "", locked: false }),
+      "POST /api/volumes/secret/lock": () => (vol = { ...vol, locked: true }),
+      "POST /api/volumes/secret/open": (b: unknown) => {
+        if ((b as { password: string }).password !== "correct horse") return apiError(403, "wrong password", "denied");
+        return (vol = { ...vol, locked: false });
+      },
+    });
+    render(<Volumes />);
+    const card = await screen.findByRole("article", { name: "secret" });
+    expect(within(card).getByText("Private")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Create volume" }));
+    const dialog = screen.getByRole("dialog", { name: "Create a volume" });
+    await user.type(within(dialog).getByLabelText(/^Name/), "vault");
+    await user.click(within(dialog).getByRole("checkbox", { name: /Private/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Create volume" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "vault", profile: "single", quota: 0, private: true }));
+
+    await pick(user, "Actions for secret", "Lock");
+    await user.click(screen.getByRole("button", { name: "Lock volume" }));
+    await waitFor(() => expect(within(screen.getByRole("article", { name: "secret" })).getByText("Locked")).toBeInTheDocument());
+    expect(within(screen.getByRole("article", { name: "secret" })).queryByRole("link", { name: "Browse" })).not.toBeInTheDocument();
+
+    await user.click(within(screen.getByRole("article", { name: "secret" })).getByRole("button", { name: "Open" }));
+    const open = screen.getByRole("dialog", { name: "Open secret" });
+    await user.type(within(open).getByLabelText(/Your password/), "nope");
+    await user.click(within(open).getByRole("button", { name: "Open volume" }));
+    expect(await within(open).findByRole("alert")).toHaveTextContent("wrong password");
+    await user.clear(within(open).getByLabelText(/Your password/));
+    await user.type(within(open).getByLabelText(/Your password/), "correct horse");
+    await user.click(within(open).getByRole("button", { name: "Open volume" }));
+    await waitFor(() => expect(within(screen.getByRole("article", { name: "secret" })).getByRole("link", { name: "Browse" })).toBeInTheDocument());
+    expect(calls.filter((c) => c.path === "/api/volumes/secret/open").map((c) => c.body)).toEqual([{ password: "nope" }, { password: "correct horse" }]);
+  });
 });
 
 describe("Files", () => {
@@ -608,6 +649,30 @@ describe("Files", () => {
     { name: "b.txt", size: 10, dir: false, mode: "-rw-r--r--", modified: "2026-11-25T10:00:00Z" },
     { name: "a.txt", size: 2048, dir: false, mode: "-rw-r--r--", modified: "2026-11-26T10:00:00Z" },
   ];
+
+  it("offers to open a locked volume", async () => {
+    let locked = true;
+    fakeServer({
+      "GET /api/files/media": () => (locked ? apiError(403, "volume is locked: permission denied", "volume_locked") : listing),
+      "GET /api/volumes/media/snapshots": { snapshots: [] },
+      "POST /api/volumes/media/open": () => {
+        locked = false;
+        return { name: "media", private: true, locked: false };
+      },
+    });
+    render(<Files volume="media" path="/" />);
+    expect(await screen.findByText("This volume is locked")).toBeInTheDocument();
+    expect(screen.queryByText(/permission denied/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload files" })).toBeDisabled();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    const open = screen.getByRole("dialog", { name: "Open media" });
+    await user.type(within(open).getByLabelText(/Your password/), "correct horse");
+    await user.click(within(open).getByRole("button", { name: "Open volume" }));
+    expect(await screen.findByRole("link", { name: "a.txt" })).toBeInTheDocument();
+    expect(screen.queryByText("This volume is locked")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Upload files" })).toBeEnabled();
+  });
 
   it("lists, sorts, creates folders, renames and deletes", async () => {
     const calls = fakeServer({

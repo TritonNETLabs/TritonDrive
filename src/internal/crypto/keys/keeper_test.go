@@ -438,3 +438,42 @@ func TestKeeperRetiresLegacy(t *testing.T) {
 		t.Fatalf("after Retire: %+v", st)
 	}
 }
+
+// TestKeeperHolders: the recovery key and passphrase slots' public keys,
+// for sealing private volumes' keys, and the private key a recovery key or
+// passphrase makes for its slot (ADR-0045).
+func TestKeeperHolders(t *testing.T) {
+	k := openKeeper(t, t.TempDir(), "")
+	if h := k.Holders(); len(h) != 0 {
+		t.Fatalf("holders with only the node slot: %+v", h)
+	}
+	text, rec, err := k.AddRecovery("safe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass, err := k.AddPassphrase("family", "correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := k.Holders()
+	if len(h) != 2 || h[0].Slot.ID != rec.ID || h[1].Slot.ID != pass.ID {
+		t.Fatalf("holders = %+v", h)
+	}
+	for _, secret := range []string{text, strings.ToLower(text), "correct horse battery staple"} {
+		slot, priv, err := k.SlotKey(secret)
+		if err != nil {
+			t.Fatalf("SlotKey: %v", err)
+		}
+		i := slices.IndexFunc(h, func(x Holder) bool { return x.Slot.ID == slot.ID })
+		sealed, _ := SealFor(h[i].Public, []byte("volume key"), nil)
+		if got, err := OpenSealed(priv, sealed, nil); err != nil || string(got) != "volume key" {
+			t.Fatalf("slot %s's key opens what was sealed for it: %v", slot.ID, err)
+		}
+	}
+	_, otherText := NewRecoveryKey()
+	for _, secret := range []string{otherText, "Correct horse battery staple", ""} {
+		if _, _, err := k.SlotKey(secret); !errors.Is(err, ErrNoSlot) {
+			t.Fatalf("SlotKey(%q): %v", secret, err)
+		}
+	}
+}

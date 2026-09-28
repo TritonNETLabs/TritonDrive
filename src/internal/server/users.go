@@ -121,7 +121,7 @@ func (s *Server) Setup(ctx context.Context, name, password string) (string, User
 		} else if n > 0 {
 			return fmt.Errorf("%w: setup is already complete", ErrConflict)
 		}
-		_, _, err := newUser(tx, systemstore.User{Name: name, Hash: h, Admin: true, Created: s.now()})
+		_, _, err := newUser(tx, systemstore.User{Name: name, Hash: h, Admin: true, Created: s.now(), Key: newUserKey(password)})
 		return err
 	})
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 	if err != nil {
 		return User{}, err
 	}
-	u := systemstore.User{Name: name, Hash: h, Admin: admin, Created: time.Unix(0, s.now().UnixNano()).UTC()}
+	u := systemstore.User{Name: name, Hash: h, Admin: admin, Created: time.Unix(0, s.now().UnixNano()).UTC(), Key: newUserKey(password)}
 	err = s.update(ctx, func(tx systemstore.Tx) (err error) {
 		_, u, err = newUser(tx, u)
 		return err
@@ -153,6 +153,9 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 	}
 	if err != nil {
 		return User{}, err
+	}
+	if admin {
+		s.privateChanged(ctx) // administrators hold every private volume's key
 	}
 	return toUser(u), nil
 }
@@ -180,12 +183,15 @@ type UserUpdate struct {
 // cannot lose the role. With an identity provider, roles come from its
 // group and cannot be changed here.
 func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) error {
-	var h []byte
+	var h, key []byte
 	if u.Password != nil {
 		var err error
 		if h, err = s.hash(*u.Password); err != nil {
 			return err
 		}
+		// A new key pair goes with the new password: private volumes'
+		// keys are sealed for it again (ADR-0045).
+		key = newUserKey(*u.Password)
 	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		cur, err := tx.UserByName(name)
@@ -194,6 +200,9 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 		}
 		if h != nil {
 			if err := tx.SetUserHash(cur.ID, h); err != nil {
+				return err
+			}
+			if err := tx.SetUserKey(cur.ID, key); err != nil {
 				return err
 			}
 			// A new password signs out the sessions it opened. Sessions
@@ -225,6 +234,7 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 		return err
 	}
 	s.forget(name)
+	s.privateChanged(ctx)
 	return nil
 }
 
@@ -251,6 +261,7 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 	s.forget(name)
 	s.s3.forget()
 	s.changes.notify()
+	s.privateChanged(ctx)
 	return nil
 }
 
@@ -313,6 +324,7 @@ func (s *Server) Login(ctx context.Context, name, password string) (string, User
 	if err != nil {
 		return "", User{}, err
 	}
+	s.signedIn(ctx, u.Name, password)
 	return tok, u, nil
 }
 
@@ -395,6 +407,9 @@ func (s *Server) Authenticate(ctx context.Context, name, password string) error 
 	e, ok := s.authCache[name]
 	s.authMu.Unlock()
 	if ok && now.Before(e.expires) && subtle.ConstantTimeCompare(e.sum[:], sum[:]) == 1 {
+		if s.priv.anyLocked.Load() {
+			s.signedIn(ctx, name, password)
+		}
 		return nil
 	}
 	if _, _, err := s.check(ctx, name, password); err != nil {
@@ -406,6 +421,7 @@ func (s *Server) Authenticate(ctx context.Context, name, password string) error 
 	s.authMu.Lock()
 	s.authCache[name] = authEntry{sum: sum, expires: now.Add(authTTL)}
 	s.authMu.Unlock()
+	s.signedIn(ctx, name, password)
 	return nil
 }
 

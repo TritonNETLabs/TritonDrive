@@ -192,6 +192,7 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 		return Share{}, err
 	}
 	s.changes.notify()
+	s.privateChanged(ctx)
 	return s.Share(ctx, req.Name)
 }
 
@@ -223,6 +224,7 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		return Share{}, err
 	}
 	s.changes.notify()
+	s.privateChanged(ctx)
 	return s.Share(ctx, name)
 }
 
@@ -232,6 +234,7 @@ func (s *Server) DeleteShare(ctx context.Context, name string) error {
 		return err
 	}
 	s.changes.notify()
+	s.privateChanged(ctx)
 	return nil
 }
 

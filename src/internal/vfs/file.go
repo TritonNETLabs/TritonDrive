@@ -149,6 +149,8 @@ func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, err
 	switch {
 	case f.closed:
 		return 0, f.err("read", fs.ErrClosed)
+	case f.v.fs.unlocked(f.v.rec.ID) != nil:
+		return 0, f.err("read", ErrVolumeLocked)
 	case !f.read:
 		return 0, f.err("read", fs.ErrPermission)
 	case off < 0:
@@ -294,6 +296,8 @@ func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, er
 	switch {
 	case f.closed:
 		return 0, f.err("write", fs.ErrClosed)
+	case f.v.fs.unlocked(f.v.rec.ID) != nil:
+		return 0, f.err("write", ErrVolumeLocked)
 	case !f.write:
 		return 0, f.err("write", fs.ErrPermission)
 	case off < 0:
@@ -403,6 +407,8 @@ func (f *File) Truncate(size int64) error {
 	switch {
 	case f.closed:
 		return f.err("truncate", fs.ErrClosed)
+	case f.v.fs.unlocked(f.v.rec.ID) != nil:
+		return f.err("truncate", ErrVolumeLocked)
 	case !f.write:
 		return f.err("truncate", fs.ErrPermission)
 	case size < 0:
@@ -627,11 +633,16 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	if err != nil {
 		return err
 	}
+	// A private volume locked meanwhile keeps the writes buffered, and
+	// refuses them (ADR-0045).
+	if err := fsys.unlocked(f.v.rec.ID); err != nil {
+		return err
+	}
 	var cur crypto.FileMeta
 	if n.Content != nil {
 		err = cur.UnmarshalBinary(n.Content)
 	} else {
-		cur, _, err = fsys.engine.Write(ctx, nil) // a new file key
+		cur, _, err = fsys.engine.Write(fsys.keyCtx(ctx, f.v.rec.ID), nil) // a new file key
 	}
 	if err != nil {
 		return err
@@ -751,10 +762,13 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 			release = append(release, id)
 		}
 	}
-	// The file key goes out wrapped by the current master key, whichever
-	// it was read with: a rotation's switch waits for this (ADR-0044).
+	// The file key goes out wrapped by the current master key, or the
+	// private volume's key, whichever it was read with: a rotation's
+	// switch waits for this (ADR-0044, ADR-0045), and so does locking.
 	fsys.keyGate.RLock()
-	cur.Key, err = fsys.engine.Rewrap(ctx, cur.Key)
+	if err = fsys.unlocked(f.v.rec.ID); err == nil {
+		cur.Key, err = fsys.engine.Rewrap(fsys.keyCtx(ctx, f.v.rec.ID), cur.Key)
+	}
 	if err != nil {
 		fsys.keyGate.RUnlock()
 		return fail(err)

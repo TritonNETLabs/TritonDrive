@@ -24,17 +24,8 @@ func (s *Server) CreateVolume(ctx context.Context, name, profile string, quota i
 	if err != nil {
 		return vfs.VolumeInfo{}, err
 	}
-	if profile == "" {
-		profile = defaultProfile
-	}
-	members, err := s.accountRows(ctx, systemstore.AccountFilter{InPool: true, NotDraining: true})
-	if err != nil {
+	if profile, err = s.checkProfile(ctx, profile); err != nil {
 		return vfs.VolumeInfo{}, err
-	}
-	if needs := profileNeeds(profile); needs == 0 {
-		return vfs.VolumeInfo{}, invalid("unknown durability profile %q", profile)
-	} else if needs > len(members) {
-		return vfs.VolumeInfo{}, invalid("profile %s needs %d accounts in the pool; it has %d", profile, needs, len(members))
 	}
 	defer s.access.changed()
 	return f.CreateVolume(ctx, name, profile, quota)
@@ -69,7 +60,11 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 		return fmt.Errorf("%w: %d shares expose volume %s; delete them first", ErrConflict, n, name)
 	}
 	defer s.access.changed()
-	return f.DeleteVolume(ctx, name)
+	if err := f.DeleteVolume(ctx, name); err != nil {
+		return err
+	}
+	defer s.refreshLocked(ctx)
+	return s.forgetVolumeKeys(ctx, name)
 }
 
 // Volume opens a volume for the file browser.

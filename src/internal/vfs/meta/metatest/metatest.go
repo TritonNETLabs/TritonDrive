@@ -130,7 +130,7 @@ func (s *suite) store(t *testing.T) (meta.Store, *clock) {
 
 func mustVolume(t *testing.T, s meta.Store, name string, quota int64) meta.Volume {
 	t.Helper()
-	v, err := s.CreateVolume(ctx, name, "standard", quota)
+	v, err := s.CreateVolume(ctx, name, "standard", quota, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +185,11 @@ func used(t *testing.T, s meta.Store, v meta.Volume) int64 {
 
 func (x *suite) volumes(t *testing.T) {
 	s, c := x.store(t)
-	v, err := s.CreateVolume(ctx, "media", "standard", 1000)
+	v, err := s.CreateVolume(ctx, "media", "standard", 1000, "")
 	if err != nil || v.Root == 0 || v.Quota != 1000 || !v.Created.Equal(c.now()) {
 		t.Fatalf("CreateVolume = %+v, %v", v, err)
 	}
-	if _, err := s.CreateVolume(ctx, "media", "mirror", 0); !errors.Is(err, fs.ErrExist) {
+	if _, err := s.CreateVolume(ctx, "media", "mirror", 0, ""); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("duplicate volume: %v", err)
 	}
 	mustVolume(t, s, "backup", 0)
@@ -232,6 +232,33 @@ func (x *suite) volumes(t *testing.T) {
 	}
 	if err := s.SetQuota(ctx, 99, 5); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("SetQuota on missing volume: %v", err)
+	}
+
+	// A private volume's own key (ADR-0045).
+	if v.Key != "" {
+		t.Fatalf("a volume made without a key has %q", v.Key)
+	}
+	priv, err := s.CreateVolume(ctx, "private", "standard", 0, "local-0123")
+	if err != nil || priv.Key != "local-0123" {
+		t.Fatalf("CreateVolume with a key = %+v, %v", priv, err)
+	}
+	if got, _ := s.Volume(ctx, "private"); got.Key != "local-0123" {
+		t.Fatalf("key read back = %q", got.Key)
+	}
+	if err := s.SetVolumeKey(ctx, priv.ID, "local-4567"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, priv.ID); got.Key != "local-4567" {
+		t.Fatalf("key after SetVolumeKey = %q", got.Key)
+	}
+	if err := s.SetVolumeKey(ctx, priv.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, priv.ID); got.Key != "" {
+		t.Fatalf("key after clearing = %q", got.Key)
+	}
+	if err := s.SetVolumeKey(ctx, 99, "x"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SetVolumeKey on missing volume: %v", err)
 	}
 }
 
@@ -610,8 +637,9 @@ func (x *suite) closed(t *testing.T) {
 	v := mustVolume(t, s, "v", 0)
 	s.Close()
 	checks := map[string]error{}
-	_, checks["CreateVolume"] = s.CreateVolume(ctx, "x", "p", 0)
+	_, checks["CreateVolume"] = s.CreateVolume(ctx, "x", "p", 0, "")
 	_, checks["Volumes"] = s.Volumes(ctx)
+	checks["SetVolumeKey"] = s.SetVolumeKey(ctx, v.ID, "k")
 	_, checks["Children"] = s.Children(ctx, v.Root)
 	_, checks["Create"] = s.Create(ctx, v.ID, v.Root, "x", meta.File, 0)
 	checks["Apply"] = s.Apply(ctx, meta.Change{Volume: v.ID})

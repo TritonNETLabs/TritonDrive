@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -600,4 +601,59 @@ func syncDir(dir string) {
 		d.Sync()
 		d.Close()
 	}
+}
+
+// Holder is a recovery key or passphrase slot's public key: a private
+// volume's key is sealed for it too, so the recovery key or passphrase
+// opens the volume (ADR-0045).
+type Holder struct {
+	Slot   SlotInfo
+	Public []byte
+}
+
+// Holders lists the recovery key and passphrase slots with their public
+// keys.
+func (k *Keeper) Holders() []Holder {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var out []Holder
+	for _, s := range k.table.Slots {
+		if s.Kind != SlotNode {
+			out = append(out, Holder{Slot: info(s), Public: slices.Clone(s.Public)})
+		}
+	}
+	return out
+}
+
+// SlotKey returns the slot a recovery key's text or a passphrase opens,
+// with the private key it makes: what a private volume's key is sealed for
+// that slot opens with (ADR-0045). ErrNoSlot if it opens none. Each
+// passphrase slot tried costs its Argon2id.
+func (k *Keeper) SlotKey(secret string) (SlotInfo, []byte, error) {
+	k.mu.Lock()
+	slots := slices.Clone(k.table.Slots)
+	k.mu.Unlock()
+	if key, err := ParseRecoveryKey(secret); err == nil {
+		pub, err := PublicKey(key)
+		if err != nil {
+			return SlotInfo{}, nil, err
+		}
+		for _, s := range slots {
+			if s.Kind == SlotRecovery && bytes.Equal(s.Public, pub) {
+				return info(s), key, nil
+			}
+		}
+		return SlotInfo{}, nil, ErrNoSlot
+	}
+	for _, s := range slots {
+		if s.Kind != SlotPassphrase {
+			continue
+		}
+		priv := PassphraseKey(secret, *s.KDF)
+		if pub, err := PublicKey(priv); err == nil && bytes.Equal(pub, s.Public) {
+			return info(s), priv, nil
+		}
+		clear(priv)
+	}
+	return SlotInfo{}, nil, ErrNoSlot
 }

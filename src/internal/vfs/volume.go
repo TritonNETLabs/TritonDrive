@@ -143,7 +143,13 @@ func (v *Volume) SnapshotInfo() (Snapshot, bool) { return v.snap, v.at != nil }
 
 // get, child and children read the live namespace or the snapshot's view.
 // child and children never show the upload area (uploads.go).
+//
+// A private volume that is locked refuses them all (ADR-0045), so every
+// read and change of its files does.
 func (v *Volume) get(ctx context.Context, id int64) (meta.Inode, error) {
+	if err := v.fs.unlocked(v.rec.ID); err != nil {
+		return meta.Inode{}, err
+	}
 	if v.at != nil {
 		return v.fs.meta.GetAt(ctx, *v.at, id)
 	}
@@ -151,6 +157,9 @@ func (v *Volume) get(ctx context.Context, id int64) (meta.Inode, error) {
 }
 
 func (v *Volume) child(ctx context.Context, parent int64, name string) (meta.Inode, error) {
+	if err := v.fs.unlocked(v.rec.ID); err != nil {
+		return meta.Inode{}, err
+	}
 	if v.hides(parent, name) {
 		return meta.Inode{}, fs.ErrNotExist
 	}
@@ -161,6 +170,9 @@ func (v *Volume) child(ctx context.Context, parent int64, name string) (meta.Ino
 }
 
 func (v *Volume) children(ctx context.Context, parent int64) ([]meta.Inode, error) {
+	if err := v.fs.unlocked(v.rec.ID); err != nil {
+		return nil, err
+	}
 	var kids []meta.Inode
 	var err error
 	if v.at != nil {

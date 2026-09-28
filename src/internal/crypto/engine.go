@@ -116,7 +116,36 @@ func (e *Engine) random(b []byte) error {
 	return nil
 }
 
-// newFileKey makes a fresh data key and wraps it with the current KEK.
+// kekKey carries WithKEK's choice in a context.
+type kekKey struct{}
+
+// WithKEK makes the file keys made or re-wrapped under ctx wrapped by the
+// KEK named id rather than the ring's current one: a private volume's own
+// key (ADR-0045). The ring must hold it.
+func WithKEK(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, kekKey{}, id)
+}
+
+// target is the KEK file keys made or re-wrapped under ctx are wrapped by.
+func (e *Engine) target(ctx context.Context) string {
+	if id, _ := ctx.Value(kekKey{}).(string); id != "" {
+		return id
+	}
+	return e.ring.Current()
+}
+
+// wrap wraps dek for file key id by the KEK ctx names (WithKEK), or the
+// current one.
+func (e *Engine) wrap(ctx context.Context, dek []byte, id [KeyIDSize]byte) (string, []byte, error) {
+	if kek, _ := ctx.Value(kekKey{}).(string); kek != "" {
+		wrapped, err := e.ring.WrapWith(ctx, kek, dek, dekAAD(id))
+		return kek, wrapped, err
+	}
+	return e.ring.Wrap(ctx, dek, dekAAD(id))
+}
+
+// newFileKey makes a fresh data key and wraps it with the current KEK, or
+// the one ctx names (WithKEK).
 func (e *Engine) newFileKey(ctx context.Context) (FileKey, []byte, error) {
 	var fk FileKey
 	dek := make([]byte, DEKSize)
@@ -126,7 +155,7 @@ func (e *Engine) newFileKey(ctx context.Context) (FileKey, []byte, error) {
 	if err := e.random(dek); err != nil {
 		return FileKey{}, nil, err
 	}
-	kek, wrapped, err := e.ring.Wrap(ctx, dek, dekAAD(fk.ID))
+	kek, wrapped, err := e.wrap(ctx, dek, fk.ID)
 	if err != nil {
 		return FileKey{}, nil, fmt.Errorf("crypto: new file key: %w", err)
 	}
@@ -165,15 +194,15 @@ func (e *Engine) dek(ctx context.Context, fk FileKey) ([]byte, error) {
 // CurrentKEK is the id of the KEK new file keys are wrapped by.
 func (e *Engine) CurrentKEK() string { return e.ring.Current() }
 
-// Rewrap re-wraps a file key with the ring's current KEK, for KEK rotation.
-// The data key, and therefore every stored block, is unchanged: rotation is
-// a metadata update. A key already wrapped by the current KEK is returned as
-// is.
+// Rewrap re-wraps a file key with the ring's current KEK, or the one ctx
+// names (WithKEK), for KEK rotation. The data key, and therefore every
+// stored block, is unchanged: rotation is a metadata update. A key already
+// wrapped by that KEK is returned as is.
 func (e *Engine) Rewrap(ctx context.Context, fk FileKey) (FileKey, error) {
 	if err := fk.validate(); err != nil {
 		return FileKey{}, err
 	}
-	if fk.KEK == e.ring.Current() {
+	if fk.KEK == e.target(ctx) {
 		return fk, nil
 	}
 	e.stats.keyUnwraps.Add(1)
@@ -181,7 +210,8 @@ func (e *Engine) Rewrap(ctx context.Context, fk FileKey) (FileKey, error) {
 	if err != nil {
 		return FileKey{}, fmt.Errorf("crypto: rewrap: %w", err)
 	}
-	kek, wrapped, err := e.ring.Wrap(ctx, d, dekAAD(fk.ID))
+	defer clear(d)
+	kek, wrapped, err := e.wrap(ctx, d, fk.ID)
 	if err != nil {
 		return FileKey{}, fmt.Errorf("crypto: rewrap: %w", err)
 	}

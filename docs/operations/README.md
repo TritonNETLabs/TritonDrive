@@ -594,6 +594,42 @@ does after a rotation: always start with the same one. To replace it, start
 a node with a new `TD_KEK` and an empty data directory, and import the pool
 with a recovery key.
 
+## Private volumes
+
+A volume made with *Private* ticked (ADR-0045) has a key of its own, which
+this machine does not keep. After TritonDrive starts, it is **locked**: its
+files are refused over every protocol, and its card says *Locked*. It opens,
+for everyone and every protocol, when someone who holds its key signs in
+with a password, or opens it from its card:
+
+- **Who holds it**: its members -- the users its shares give access to, and
+  those its shares' NFS clients act as -- every administrator, and this
+  machine's recovery keys and passphrases.
+- **What opens it**: a member's or an administrator's sign-in with their
+  password, to the web app or to a share over WebDAV or SFTP; *Open* on its
+  card, with your password or, as an administrator, a recovery key or
+  passphrase. With an identity provider, use your share password. SMB, NFS
+  and S3 never open it -- they do not see a password -- but use it once it
+  is open.
+- **Lock** on its card locks it again; so does a restart. Programs with its
+  files open get errors.
+
+While locked, NFS clients are refused the mount, and SMB clients are told
+the share does not exist (`mount error(2)` on Linux, "the network name
+cannot be found" on Windows): Samba cannot enter its folder.
+
+Someone who stops being a member, or a recovery key or passphrase that is
+removed, loses their copy of the key, and the volume gets a new key the next
+time it is open. A changed password gets a new copy at once.
+
+What it keeps safe is the files' contents, from someone who has this
+machine, its key file or its disk, and the clouds, but none of the holders'
+secrets. File names, sizes and folders are not: they are in the metadata,
+under the master key. Administrators can always open every private volume.
+
+Unattended clients -- a Kubernetes volume, a backup job over NFS -- find a
+private volume locked after every restart until someone opens it.
+
 ## Move to a new machine, or recover from a lost one
 
 1. Start a fresh node. For a pool from before key slots, start it with the

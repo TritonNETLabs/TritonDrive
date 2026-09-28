@@ -37,6 +37,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	keyring "github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
@@ -587,9 +588,21 @@ func TestMultipart(t *testing.T) {
 	_, err = e.bob().CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String("docs"), Key: aws.String("bob.bin")})
 	want(t, "bob starts a multipart upload", err, "AccessDenied")
 
-	// Uploads left unfinished are cleared; recent ones stay.
+	// Uploads left unfinished are cleared; recent ones stay. A locked
+	// private volume is passed over (ADR-0045).
 	cm4, _ := a.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String("docs"), Key: aws.String("later.bin")})
-	vols := func(context.Context) ([]*vfs.Volume, error) { return []*vfs.Volume{e.vol}, nil }
+	vkey, _ := keyring.NewLocal("", bytes.Repeat([]byte{7}, 32))
+	if _, err := e.fsys.CreatePrivateVolume(ctx, "secret", "standard", 0, vkey); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := e.fsys.Volume(ctx, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.fsys.LockVolume(ctx, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	vols := func(context.Context) ([]*vfs.Volume, error) { return []*vfs.Volume{e.vol, locked}, nil }
 	if err := Sweep(ctx, vols, 7*24*time.Hour, time.Now()); err != nil {
 		t.Fatal(err)
 	}

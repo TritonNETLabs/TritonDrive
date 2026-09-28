@@ -138,7 +138,7 @@ func TestDeletedSnapshotsLeaveNoNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	v, _ := s.CreateVolume(ctx, "v", "p", 0)
+	v, _ := s.CreateVolume(ctx, "v", "p", 0, "")
 	f, _ := s.Create(ctx, v.ID, v.Root, "f", meta.File, 0o644)
 	s.Link(ctx, v.ID, f.ID, v.Root, "g")
 	sn, err := s.TakeSnapshot(ctx, v.ID, "", false, time.Time{})
@@ -190,7 +190,7 @@ func TestIDsGoOnAfterUpgradingAnEmptyNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	v, err := s.CreateVolume(ctx, "v", "p", 0)
+	v, err := s.CreateVolume(ctx, "v", "p", 0, "")
 	if err != nil || v.Root != 6 {
 		t.Fatalf("the new root = %d, %v; want 6", v.Root, err)
 	}

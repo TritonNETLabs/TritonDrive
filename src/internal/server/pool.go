@@ -328,6 +328,9 @@ func (s *Server) openFS(ctx context.Context) error {
 	s.fsMu.Unlock()
 	done()
 	s.access.changed()
+	// Private volumes start locked (ADR-0045).
+	s.forgetPrivate()
+	s.refreshLocked(ctx)
 	return nil
 }
 

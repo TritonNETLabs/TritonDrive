@@ -152,8 +152,10 @@ type FS struct {
 	locks  keylock.Map[int64] // per-inode commit locks
 	acls   aclCache
 	// keyGate is held shared by a commit from wrapping its file key to
-	// publishing it, and whole by SwitchKey (ADR-0044).
+	// publishing it, and whole by SwitchKey (ADR-0044), SwitchVolumeKey
+	// and LockVolume (ADR-0045).
 	keyGate sync.RWMutex
+	private privateKeys
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes
@@ -209,11 +211,26 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 		m = opts.WrapMeta(m)
 	}
 	f.engine, f.meta = engine, m
+	if err := f.loadPrivate(ctx); err != nil {
+		m.Close()
+		return nil, fmt.Errorf("vfs: %w", err)
+	}
 	return f, nil
 }
 
-// Close closes the database. Open handles must be closed first.
-func (f *FS) Close() error { return f.meta.Close() }
+// Close closes the database. Open handles must be closed first. Private
+// volumes' keys leave the ring (ADR-0045).
+func (f *FS) Close() error {
+	f.private.mu.Lock()
+	for _, ids := range f.private.held {
+		for _, id := range ids {
+			f.opts.Keys.Remove(id)
+		}
+	}
+	clear(f.private.held)
+	f.private.mu.Unlock()
+	return f.meta.Close()
+}
 
 func (f *FS) pin(ctx context.Context, id blockstore.BlockID) error {
 	return f.meta.Pin(ctx, id, f.opts.Now().Add(f.opts.PinTTL))
@@ -270,6 +287,10 @@ type VolumeInfo struct {
 	Created time.Time
 	// Policy is the snapshot schedule.
 	Policy Policy
+	// Private: the volume's files' keys are wrapped by its own key
+	// (ADR-0045). Locked: that key is not held, so its files can be neither
+	// read nor changed.
+	Private, Locked bool
 }
 
 func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
@@ -282,25 +303,35 @@ func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
 			free = pool
 		}
 	}
-	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created, Policy: v.Policy}
+	locked := f.unlocked(v.ID) != nil
+	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created, Policy: v.Policy,
+		Private: f.keyOf(v.ID) != "", Locked: locked}
 }
 
 // CreateVolume creates a volume. A quota of 0 means none.
 func (f *FS) CreateVolume(ctx context.Context, name, profile string, quota int64) (VolumeInfo, error) {
-	if !ValidVolumeName(name) {
-		return VolumeInfo{}, fmt.Errorf("vfs: invalid volume name %q: %w", name, fs.ErrInvalid)
+	if err := f.checkNewVolume(name, profile, quota); err != nil {
+		return VolumeInfo{}, err
 	}
-	if quota < 0 {
-		return VolumeInfo{}, fmt.Errorf("vfs: negative quota: %w", fs.ErrInvalid)
-	}
-	if profile == "" || (f.opts.Profiles != nil && !slices.Contains(f.opts.Profiles, profile)) {
-		return VolumeInfo{}, fmt.Errorf("vfs: unknown durability profile %q: %w", profile, fs.ErrInvalid)
-	}
-	v, err := f.meta.CreateVolume(ctx, name, profile, quota)
+	v, err := f.meta.CreateVolume(ctx, name, profile, quota, "")
 	if err != nil {
 		return VolumeInfo{}, fmt.Errorf("vfs: create volume %s: %w", name, mapErr(err))
 	}
 	return f.info(ctx, v), nil
+}
+
+// checkNewVolume checks a new volume's name, profile and quota.
+func (f *FS) checkNewVolume(name, profile string, quota int64) error {
+	if !ValidVolumeName(name) {
+		return fmt.Errorf("vfs: invalid volume name %q: %w", name, fs.ErrInvalid)
+	}
+	if quota < 0 {
+		return fmt.Errorf("vfs: negative quota: %w", fs.ErrInvalid)
+	}
+	if profile == "" || (f.opts.Profiles != nil && !slices.Contains(f.opts.Profiles, profile)) {
+		return fmt.Errorf("vfs: unknown durability profile %q: %w", profile, fs.ErrInvalid)
+	}
+	return nil
 }
 
 // Volumes lists every volume by name.
@@ -354,6 +385,7 @@ func (f *FS) DeleteVolume(ctx context.Context, name string) error {
 	if err := f.meta.Apply(ctx, meta.Change{Volume: v.ID, DropVolume: true}); err != nil {
 		return fmt.Errorf("vfs: delete volume %s: %w", name, mapErr(err))
 	}
+	f.forgetVolume(v)
 	return nil
 }
 

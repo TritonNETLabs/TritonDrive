@@ -38,7 +38,7 @@ func TestOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateVolume(ctx, "a", "p", 0); err != nil {
+	if _, err := s.CreateVolume(ctx, "a", "p", 0, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
@@ -201,7 +201,7 @@ func TestDriver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.CreateVolume(ctx, "v", "p", 0)
+	s.CreateVolume(ctx, "v", "p", 0, "")
 	snap := filepath.Join(dir, "snap.db")
 	if err := s.SnapshotTo(ctx, snap); err != nil {
 		t.Fatal(err)

@@ -413,6 +413,11 @@ export interface Volume {
   free: number;
   created: string;
   snapshots: SnapshotPolicy;
+  /** private: the volume has its own key (ADR-0045). */
+  private?: boolean;
+  /** locked: a private volume nobody has opened since the node started,
+   * or that was locked; its files are refused. */
+  locked?: boolean;
 }
 
 /** SnapshotPolicy is a volume's snapshot schedule: how many automatic
@@ -638,7 +643,10 @@ export const api = {
   profiles: () => request<Profile[]>("GET", "/api/profiles"),
 
   volumes: () => request<Volume[]>("GET", "/api/volumes"),
-  createVolume: (name: string, profile: string, quota: number) => request<Volume>("POST", "/api/volumes", { name, profile, quota }),
+  createVolume: (name: string, profile: string, quota: number, priv = false) =>
+    request<Volume>("POST", "/api/volumes", { name, profile, quota, ...(priv ? { private: true } : {}) }),
+  openVolume: (name: string, password: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/open`, { password }),
+  lockVolume: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/lock`),
   setVolumeQuota: (name: string, quota: number) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { quota }),
   setSnapshotPolicy: (name: string, snapshots: SnapshotPolicy) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { snapshots }),
   deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),

@@ -35,7 +35,8 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   deleted, corrupted and lost beyond what the profile tolerates, an account
   wiped, down, throttling, full or revoked, and TritonDrive killed while
   clients write. About half an hour.
-- **recovery** rotates the master key and loses the machine: TritonDrive's
+- **recovery** locks a private volume with a restart, and a sign-in opens
+  it; then rotates the master key and loses the machine: TritonDrive's
   data volume is wiped, and a new one imports the pool from the clouds with
   a recovery key made before the rotation. About five minutes.
 - **conformance** runs TritonDrive's own S3 and Google Drive drivers against
@@ -308,6 +309,7 @@ one).
 
 | Scenario | What |
 | --- | --- |
+| `TestRecoveryPrivateVolumeAfterARestart` | A private volume (ADR-0045) with a share the bench user may write, from NFS clients too; ten files written through the web app, then TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked`, NFS 4.2 and 3 are refused their mounts, and SMB's finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB, NFS 4.2 and NFS 3 then read every file. Locked from the web app, NFS 4.2 is refused again; the administrator's password opens it, and NFS 4.2 reads every file |
 | `TestRecoveryFromTheClouds` | The losses data set written and a metadata snapshot taken. A recovery key added (ADR-0044), then the master key rotated: every file version re-wrapped, the old master key retired, the pool's copy of the slots saved. Five more files written. TritonDrive killed and its data directory emptied: set up again, its accounts added under the same names, the pool found and imported with the recovery key from before the rotation. The volume, both shares and the share user come back, every file the snapshots saw reads right, the five written after them are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
 
 ## Baselines

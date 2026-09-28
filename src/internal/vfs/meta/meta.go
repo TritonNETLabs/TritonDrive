@@ -81,6 +81,9 @@ type Volume struct {
 	// Policy is the volume's snapshot schedule; new volumes get
 	// DefaultPolicy.
 	Policy Policy
+	// Key names a private volume's own key, which wraps its files' keys
+	// in place of the master key (ADR-0045); empty for other volumes.
+	Key string
 }
 
 // Policy is a volume's snapshot schedule: how many automatic snapshots to
@@ -123,9 +126,10 @@ func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
 // Version names one stored version of a file's content: an inode's live
 // one, or one kept for snapshots (ADR-0021), for re-wrapping file keys under
-// another master key (ADR-0044).
+// another master key (ADR-0044), or a private volume's new key (ADR-0045).
 type Version struct {
-	Inode int64
+	Inode  int64
+	Volume int64
 	// Kept is a version kept for snapshots; Born is the generation it was
 	// born in. Both are zero for the live version.
 	Kept bool
@@ -269,8 +273,9 @@ type Counts struct {
 // atomic transaction. Every method fails after Close.
 type Store interface {
 	// CreateVolume creates a volume and its root directory; ErrExist if
-	// the name is taken.
-	CreateVolume(ctx context.Context, name, profile string, quota int64) (Volume, error)
+	// the name is taken. key names a private volume's own key (ADR-0045);
+	// empty for others.
+	CreateVolume(ctx context.Context, name, profile string, quota int64, key string) (Volume, error)
 	// Volume and VolumeByID find a volume; ErrNotExist if there is none.
 	Volume(ctx context.Context, name string) (Volume, error)
 	VolumeByID(ctx context.Context, id int64) (Volume, error)
@@ -282,6 +287,9 @@ type Store interface {
 	// SetPolicy changes a volume's snapshot schedule. Snapshots already
 	// taken keep their locks.
 	SetPolicy(ctx context.Context, id int64, p Policy) error
+	// SetVolumeKey names the key a volume's new file keys are wrapped by:
+	// a private volume's new key, or empty for the master key (ADR-0045).
+	SetVolumeKey(ctx context.Context, id int64, key string) error
 
 	// Get returns an inode by id.
 	Get(ctx context.Context, id int64) (Inode, error)

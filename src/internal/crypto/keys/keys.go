@@ -117,6 +117,35 @@ func (r *Ring) IDs() []string {
 	return ids
 }
 
+// Remove drops the KEK named id, a private volume's key when the volume is
+// locked (ADR-0045). The current KEK cannot be removed; one not held is
+// fine.
+func (r *Ring) Remove(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.current.ID() == id {
+		return fmt.Errorf("keys: %q is the current KEK", id)
+	}
+	delete(r.byID, id)
+	return nil
+}
+
+// WrapWith seals plaintext with the KEK named id, which the ring must hold
+// but need not be current: a private volume's key (ADR-0045).
+func (r *Ring) WrapWith(ctx context.Context, id string, plaintext, aad []byte) ([]byte, error) {
+	r.mu.RLock()
+	w, ok := r.byID[id]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownKEK, id)
+	}
+	wrapped, err := w.Wrap(ctx, plaintext, aad)
+	if err != nil {
+		return nil, fmt.Errorf("keys: wrap with %s: %w", id, err)
+	}
+	return wrapped, nil
+}
+
 // Wrap seals plaintext with the current KEK and returns that KEK's id with
 // the result.
 func (r *Ring) Wrap(ctx context.Context, plaintext, aad []byte) (kekID string, wrapped []byte, err error) {

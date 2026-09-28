@@ -45,6 +45,25 @@ type User struct {
 	// ACL entries, and the Unix user Samba acts as for them (ADR-0026).
 	// Never given to anyone else; 0 until one is given.
 	UID int64
+	// Key is the user's key pair for private volumes, as the server
+	// encodes it: its public half, and how their password makes the private
+	// half (ADR-0045). Empty until they have a password.
+	Key []byte
+}
+
+// VolumeKey is a private volume's key sealed for one holder (ADR-0045).
+type VolumeKey struct {
+	Volume string
+	// Key names the volume's key; a volume changing keys has copies of
+	// both.
+	Key string
+	// Holder is who may open it: "user:" and a user's name, or "slot:" and
+	// one of this node's recovery key or passphrase slots.
+	Holder string
+	// Public is the holder's public key it is sealed for.
+	Public  []byte
+	Sealed  []byte
+	Created time.Time
 }
 
 // Group is a set of users that ACL entries can name (ADR-0026).
@@ -230,6 +249,8 @@ type Tx interface {
 	SetUserAdmin(id int64, admin bool) error
 	// SetUserSMB sets a user's sealed SMB hash; nil removes it.
 	SetUserSMB(id int64, sealed []byte) error
+	// SetUserKey sets a user's key pair for private volumes (ADR-0045).
+	SetUserKey(id int64, key []byte) error
 	// SetUserUID gives a user a user id; ErrExists if another user has it.
 	SetUserUID(id, uid int64) error
 	// UserByUID returns the user with a user id.
@@ -238,6 +259,17 @@ type Tx interface {
 	// memberships, login links and S3 keys; NFS access acting as them acts
 	// as nobody.
 	DeleteUser(id int64) error
+
+	// Private volumes' keys, sealed for their holders (ADR-0045).
+	// VolumeKeys lists a volume's, by key and holder; "" lists every
+	// volume's, by volume first.
+	VolumeKeys(volume string) ([]VolumeKey, error)
+	// PutVolumeKey adds a copy, or replaces the one for the same volume,
+	// key and holder.
+	PutVolumeKey(k VolumeKey) error
+	// DeleteVolumeKeys removes a volume's copies of key for holder; ""
+	// for key or holder matches every one.
+	DeleteVolumeKeys(volume, key, holder string) error
 
 	// S3 access keys (ADR-0032).
 	// S3Keys lists a user's keys, oldest first; userID 0 lists everyone's.
@@ -348,8 +380,9 @@ type Store interface {
 	// not exist, in the portable snapshot format: a SQLite database with
 	// sqlitesystem's schema.
 	Export(ctx context.Context, path string) error
-	// Merge copies users (with their identity links and user ids), groups,
-	// shares, share access and settings from an exported snapshot --
+	// Merge copies users (with their identity links, user ids and key
+	// pairs), groups, shares, share access, private volumes' keys and
+	// settings from an exported snapshot --
 	// possibly from an older schema -- keeping records that already exist
 	// here. The imported user and group ids win: a user or group here with
 	// the same name takes the imported id, and one holding an imported id

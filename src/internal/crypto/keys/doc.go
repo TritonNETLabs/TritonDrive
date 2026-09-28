@@ -22,4 +22,10 @@
 // the pool, so a new machine imports the pool with either (Unlock, Adopt). A
 // rotation seals a new master into every slot (AddMaster), makes it current
 // (SetCurrent) and, once nothing is wrapped by the old, retires it (Retire).
+//
+// A private volume's own key (ADR-0045) is sealed for each of its holders'
+// X25519 public keys (SealFor, OpenSealed): a person's key pair comes from
+// their password (PasswordKey), a recovery key's or passphrase's from its
+// slot (Keeper.Holders, SlotKey). The ring holds it only while the volume
+// is open (Ring.Add, Remove).
 package keys

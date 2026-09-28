@@ -257,6 +257,10 @@ var migrations = []string{
 	// with SQLite's own NOCASE, so the portable snapshot stays readable by
 	// any SQLite.
 	`CREATE INDEX names_by_folded ON names (parent, name COLLATE NOCASE);`,
+
+	// 8: a private volume's own key, which wraps its files' keys
+	// (ADR-0045).
+	`ALTER TABLE volumes ADD COLUMN key TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store is the SQLite namespace store.
@@ -329,12 +333,12 @@ type querier interface {
 // ---- Volumes -------------------------------------------------------------------
 
 // CreateVolume implements meta.Store.
-func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota int64) (meta.Volume, error) {
+func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota int64, key string) (meta.Volume, error) {
 	now := s.now()
 	var v meta.Volume
 	err := s.db.Write(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `INSERT INTO volumes (name, profile, quota, created) VALUES (?, ?, ?, ?)`,
-			name, profile, quota, ts(now))
+		res, err := tx.ExecContext(ctx, `INSERT INTO volumes (name, profile, quota, created, key) VALUES (?, ?, ?, ?, ?)`,
+			name, profile, quota, ts(now), key)
 		if isUnique(err) {
 			return fmt.Errorf("%w: volume %q", meta.ErrExist, name)
 		}
@@ -357,13 +361,13 @@ func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota in
 	return v, err
 }
 
-const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days`
+const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days, key`
 
 func scanVolume(row interface{ Scan(...any) error }) (meta.Volume, error) {
 	var v meta.Volume
 	var created int64
 	p := &v.Policy
-	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays)
+	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays, &v.Key)
 	v.Created = fromTS(created)
 	return v, err
 }
@@ -407,6 +411,18 @@ func (s *Store) Volumes(ctx context.Context) ([]meta.Volume, error) {
 // SetQuota implements meta.Store.
 func (s *Store) SetQuota(ctx context.Context, id int64, quota int64) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET quota = ? WHERE id = ?`, quota, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
+}
+
+// SetVolumeKey implements meta.Store.
+func (s *Store) SetVolumeKey(ctx context.Context, id int64, key string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET key = ? WHERE id = ?`, key, id)
 	if err != nil {
 		return err
 	}

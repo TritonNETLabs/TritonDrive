@@ -116,6 +116,9 @@ func (a *API) Handler() http.Handler {
 	auth("GET /api/volumes/{name}/snapshots", a.snapshots)
 	auth("POST /api/volumes/{name}/snapshots", a.takeSnapshot)
 	auth("DELETE /api/volumes/{name}/snapshots/{id}", a.deleteSnapshot)
+	// A private volume's members open and lock it too (ADR-0045).
+	user("POST /api/volumes/{name}/open", a.openVolume)
+	user("POST /api/volumes/{name}/lock", a.lockVolume)
 
 	auth("GET /api/users", a.users)
 	auth("POST /api/users", a.createUser)
@@ -235,6 +238,8 @@ func status(err error) (int, string) {
 		return http.StatusForbidden, "reauth"
 	case errors.Is(err, vfs.ErrLockConflict):
 		return http.StatusLocked, "in_use"
+	case errors.Is(err, vfs.ErrVolumeLocked):
+		return http.StatusForbidden, "volume_locked"
 	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir),
 		errors.Is(err, vfs.ErrSymlink), errors.Is(err, vfs.ErrLoop):
 		return http.StatusBadRequest, "invalid"
@@ -837,6 +842,10 @@ type volumeJSON struct {
 	Free      int64      `json:"free"`
 	Created   time.Time  `json:"created"`
 	Snapshots policyJSON `json:"snapshots"`
+	// Private: the volume has its own key (ADR-0045); Locked: nobody has
+	// opened it since the node started, or it was locked.
+	Private bool `json:"private"`
+	Locked  bool `json:"locked"`
 }
 
 // policyJSON is a volume's snapshot schedule.
@@ -851,7 +860,8 @@ type policyJSON struct {
 func volumeOut(v vfs.VolumeInfo) volumeJSON {
 	p := v.Policy
 	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created,
-		Snapshots: policyJSON{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays}}
+		Snapshots: policyJSON{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays},
+		Private:   v.Private, Locked: v.Locked}
 }
 
 func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
@@ -872,11 +882,35 @@ func (a *API) createVolume(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Profile string `json:"profile"`
 		Quota   int64  `json:"quota"`
+		Private bool   `json:"private"`
 	}
 	if decode(w, r, &body) {
-		v, err := a.S.CreateVolume(r.Context(), body.Name, body.Profile, body.Quota)
+		create := a.S.CreateVolume
+		if body.Private {
+			create = a.S.CreatePrivateVolume
+		}
+		v, err := create(r.Context(), body.Name, body.Profile, body.Quota)
 		a.respond(w, r, http.StatusCreated, volumeOut(v), err)
 	}
+}
+
+// openVolume opens a private volume with the password of whoever asks, or
+// for an administrator one of the node's recovery keys or passphrases.
+func (a *API) openVolume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		v, err := a.S.OpenVolume(r.Context(), c.Value, r.PathValue("name"), body.Password)
+		a.respond(w, r, http.StatusOK, volumeOut(v), err)
+	}
+}
+
+func (a *API) lockVolume(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(CookieName)
+	v, err := a.S.LockVolume(r.Context(), c.Value, r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, volumeOut(v), err)
 }
 
 // patchVolume changes the quota, the snapshot schedule, or both; a field

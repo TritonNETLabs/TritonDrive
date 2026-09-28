@@ -191,6 +191,7 @@ type Server struct {
 
 	changes notifier    // users, shares and SMB passwords
 	access  accessCache // what share requests ask, until a change
+	priv    privateVolumes
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -232,6 +233,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	s := &Server{cfg: cfg, sys: m.System(sys), sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{},
 		jobs: map[string]*Job{}, metrics: m}
+	s.priv.init()
 	s.store.m = m
 	if err := s.endOtherSessions(ctx); err != nil {
 		sys.Close()

@@ -1099,9 +1099,9 @@ func (s *Store) HistoryFiles(ctx context.Context, volume int64) ([]meta.Inode, e
 func (s *Store) Contents(ctx context.Context, fn func(meta.Version, []byte) error) error {
 	return s.db.Read(ctx, func(tx *sql.Tx) error {
 		for _, kept := range []bool{false, true} {
-			q := `SELECT id, 0, content FROM inodes WHERE content IS NOT NULL ORDER BY id`
+			q := `SELECT id, volume, 0, content FROM inodes WHERE content IS NOT NULL ORDER BY id`
 			if kept {
-				q = `SELECT id, born, content FROM history WHERE content IS NOT NULL ORDER BY id, born`
+				q = `SELECT id, volume, born, content FROM history WHERE content IS NOT NULL ORDER BY id, born`
 			}
 			rows, err := tx.QueryContext(ctx, q)
 			if err != nil {
@@ -1110,7 +1110,7 @@ func (s *Store) Contents(ctx context.Context, fn func(meta.Version, []byte) erro
 			for rows.Next() {
 				v := meta.Version{Kept: kept}
 				var content []byte
-				if err := rows.Scan(&v.Inode, &v.Born, &content); err != nil {
+				if err := rows.Scan(&v.Inode, &v.Volume, &v.Born, &content); err != nil {
 					rows.Close()
 					return err
 				}

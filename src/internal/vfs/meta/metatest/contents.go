@@ -28,7 +28,7 @@ func versions(t *testing.T, s meta.Store) map[meta.Version][]byte {
 }
 
 // replaceContent: Contents reports every file version with content, live
-// and kept for snapshots, in every volume; ReplaceContent swaps a version's
+// and kept for snapshots, in every volume, with its volume; ReplaceContent swaps a version's
 // content for one naming the same blocks -- its file key re-wrapped -- and
 // changes nothing else: no new version, no times, no references.
 func (x *suite) replaceContent(t *testing.T) {
@@ -46,14 +46,14 @@ func (x *suite) replaceContent(t *testing.T) {
 	publish(t, s, v, f, 20, bid(1), bid(3)) // the snapshot keeps f's first version
 
 	got := versions(t, s)
-	live, liveG := meta.Version{Inode: f.ID}, meta.Version{Inode: g.ID}
+	live, liveG := meta.Version{Inode: f.ID, Volume: v.ID}, meta.Version{Inode: g.ID, Volume: w.ID}
 	var kept meta.Version
 	for ver := range got {
 		if ver.Kept {
 			kept = ver
 		}
 	}
-	if len(got) != 3 || kept.Inode != f.ID || !bytes.Equal(got[live], content(bid(1), bid(3))) ||
+	if len(got) != 3 || kept.Inode != f.ID || kept.Volume != v.ID || !bytes.Equal(got[live], content(bid(1), bid(3))) ||
 		!bytes.Equal(got[liveG], content(bid(2))) || !bytes.Equal(got[kept], content(bid(1))) {
 		t.Fatalf("Contents = %v", got)
 	}
@@ -93,7 +93,7 @@ func (x *suite) replaceContent(t *testing.T) {
 	if err := s.ReplaceContent(ctx, liveG, after[liveG], content(bid(4))); !errors.Is(err, meta.ErrConflict) {
 		t.Fatalf("replacing with other blocks: %v", err)
 	}
-	if err := s.ReplaceContent(ctx, meta.Version{Inode: kept.Inode, Kept: true, Born: kept.Born + 100}, after[kept], after[kept]); !errors.Is(err, meta.ErrNotExist) {
+	if err := s.ReplaceContent(ctx, meta.Version{Inode: kept.Inode, Volume: v.ID, Kept: true, Born: kept.Born + 100}, after[kept], after[kept]); !errors.Is(err, meta.ErrNotExist) {
 		t.Fatalf("replacing a version never kept: %v", err)
 	}
 	mustApply(t, s, meta.Change{Volume: w.ID, Delete: []int64{g.ID}})

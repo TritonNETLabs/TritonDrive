@@ -1,10 +1,11 @@
 import { type FormEvent, useState } from "react";
-import { Database, FolderOpen, Gauge, History, Layers, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
 import { api, type Profile, type Volume } from "../api";
 import {
   Badge,
   Button,
+  Checkbox,
   Confirm,
   Empty,
   ErrorBanner,
@@ -32,6 +33,8 @@ export function Volumes() {
   const [editing, setEditing] = useState<Volume | null>(null);
   const [deleting, setDeleting] = useState<Volume | null>(null);
   const [snapshots, setSnapshots] = useState<Volume | null>(null);
+  const [opening, setOpening] = useState<Volume | null>(null);
+  const [locking, setLocking] = useState<Volume | null>(null);
 
   const noPool = pool.data && !pool.data.exists;
   const create = (
@@ -69,12 +72,22 @@ export function Volumes() {
                     <div className="item-title truncate">{v.name}</div>
                     <div className="faint small">Created {formatTime(v.created)}</div>
                   </div>
+                  {v.private && (
+                    <Badge
+                      tone={v.locked ? "warn" : "neutral"}
+                      title={v.locked ? "Private and locked: its files are refused until someone opens it." : "Private: it has its own key, and is open."}
+                    >
+                      {v.locked ? "Locked" : "Private"}
+                    </Badge>
+                  )}
                   <Badge tone={profileTone[v.profile] ?? "neutral"} title={pr?.description}>
                     {pr?.label ?? v.profile}
                   </Badge>
                   <Menu
                     label={`Actions for ${v.name}`}
                     items={[
+                      v.private && v.locked && { label: "Open", icon: KeyRound, onSelect: () => setOpening(v) },
+                      v.private && !v.locked && { label: "Lock", icon: Lock, onSelect: () => setLocking(v) },
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
                       { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
                       { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
@@ -107,9 +120,15 @@ export function Volumes() {
                     <ShieldCheck size={14} aria-hidden />
                     {pr ? `Survives ${pr.survives} account loss${pr.survives === 1 ? "" : "es"}` : v.profile} · {formatFree(v.free)} free
                   </span>
-                  <LinkButton href={`#/files/${encodeURIComponent(v.name)}`} size="sm" icon={FolderOpen}>
-                    Browse
-                  </LinkButton>
+                  {v.locked ? (
+                    <Button size="sm" icon={KeyRound} onClick={() => setOpening(v)}>
+                      Open
+                    </Button>
+                  ) : (
+                    <LinkButton href={`#/files/${encodeURIComponent(v.name)}`} size="sm" icon={FolderOpen}>
+                      Browse
+                    </LinkButton>
+                  )}
                 </div>
               </article>
             );
@@ -129,6 +148,8 @@ export function Volumes() {
       {editing && <VolumeLimit volume={editing} onClose={() => setEditing(null)} onSaved={volumes.reload} />}
       {deleting && <DeleteVolume volume={deleting} onClose={() => setDeleting(null)} onDeleted={volumes.reload} />}
       {snapshots && <SnapshotsDialog volume={snapshots} onClose={() => setSnapshots(null)} onSaved={volumes.reload} />}
+      {opening && <OpenVolume volume={opening.name} onClose={() => setOpening(null)} onOpened={volumes.reload} />}
+      {locking && <LockVolume volume={locking} onClose={() => setLocking(null)} onLocked={volumes.reload} />}
     </>
   );
 }
@@ -138,6 +159,7 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
   const [name, setName] = useState("");
   const [profile, setProfile] = useState(best?.name ?? "single");
   const [quota, setQuota] = useState("");
+  const [priv, setPriv] = useState(false);
   const act = useAction();
   const toast = useToast();
   const submit = async (e: FormEvent) => {
@@ -149,7 +171,7 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
     }
     if (
       await act.run(async () => {
-        await api.createVolume(name.trim(), profile, q);
+        await api.createVolume(name.trim(), profile, q, priv);
         toast("ok", `Volume “${name.trim()}” created`);
       })
     )
@@ -178,6 +200,12 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
             </div>
           </fieldset>
           <TextField label="Size limit" value={quota} onChange={setQuota} placeholder="No limit" help="Optional, for example 500 GB." />
+          <Checkbox
+            label="Private"
+            checked={priv}
+            onChange={setPriv}
+            help="its own key. After a restart it stays locked until one of its members or an administrator signs in. Its members are the users its shares give access to."
+          />
           <ErrorBanner error={act.error} />
         </div>
         <div className="modal-foot">
@@ -231,6 +259,71 @@ function VolumeLimit({ volume, onClose, onSaved }: { volume: Volume; onClose: ()
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** OpenVolume opens a locked private volume (ADR-0045) with the password of
+ * whoever is signed in, or one of this node's recovery keys or passphrases. */
+export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onClose: () => void; onOpened: () => void }) {
+  const [secret, setSecret] = useState("");
+  const act = useAction();
+  const toast = useToast();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (
+      await act.run(async () => {
+        await api.openVolume(volume, secret);
+        toast("ok", `Volume “${volume}” opened`);
+      })
+    ) {
+      onOpened();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`Open ${volume}`} description="It is private, and locked: its files are refused until someone opens it." icon={KeyRound} onClose={onClose}>
+      <form onSubmit={submit}>
+        <div className="modal-body">
+          <TextField
+            label="Your password"
+            type="password"
+            value={secret}
+            onChange={setSecret}
+            required
+            autoFocus
+            autoComplete="current-password"
+            help="Or one of this node's recovery keys or passphrases."
+          />
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy}>
+            Open volume
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function LockVolume({ volume, onClose, onLocked }: { volume: Volume; onClose: () => void; onLocked: () => void }) {
+  const toast = useToast();
+  return (
+    <Confirm
+      title={`Lock ${volume.name}?`}
+      confirmLabel="Lock volume"
+      onClose={onClose}
+      onConfirm={async () => {
+        await api.lockVolume(volume.name);
+        toast("ok", `Volume “${volume.name}” locked`);
+        onLocked();
+      }}
+    >
+      Its files are refused over every protocol until one of its members signs in, or someone opens it here. Programs with its files open get errors.
+    </Confirm>
   );
 }
 

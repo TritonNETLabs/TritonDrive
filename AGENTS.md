@@ -30,8 +30,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
 - **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R15. Providers:
   `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
-  and mock KEKs, kept in key slots and rotated from Settings (ADR-0044); no
-  cloud KMS drivers.
+  and mock KEKs, kept in key slots and rotated from Settings (ADR-0044);
+  private volumes with keys of their own (ADR-0045); no cloud KMS drivers.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
   L3-R1–R19: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`.
@@ -214,10 +214,31 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `ReplaceContent`), `resealSecrets`, three snapshots and `Retire`,
   recorded in `key_rotation` and resumed at `Open`. A commit re-wraps its
   file key under the key gate just before it publishes.
+- **Private volumes** (ADR-0045): a volume's own key (`volumes.key` in the
+  metadata names it) wraps its files' data keys (`crypto.WithKEK`,
+  `vfs.FS.keyCtx`); every private volume starts locked, and a locked one
+  refuses everything with `vfs.ErrVolumeLocked` (`fs.ErrPermission`).
+  `server/private.go` keeps a copy of the key sealed for each holder
+  (`volume_keys`; `keys.SealFor`): members -- share access users and NFS
+  act-as users -- administrators with a key pair (`users.key`,
+  `keys.PasswordKey` from the password), and the keeper's recovery and
+  passphrase slots, never the node slot. `privateChanged` brings copies in
+  step after users, shares or slots change; a holder who leaves sets
+  `volume_key_change:<volume>`, and the next opening runs
+  `changeVolumeKey` (new key sealed, `SwitchVolumeKey`,
+  `RewrapVolumeKeys`, three snapshots, `RetireVolumeKey`). `signedIn`
+  opens volumes at password sign-ins (web, WebDAV, SFTP); `OpenVolume`
+  and `LockVolume` back the routes.
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
     the node's slot, a start that waits for a passphrase, disk encryption
-    for the data directory. Cloud KMS drivers can still register a URI
+    for the data directory.
+  - **Private volumes, what is left** (ADR-0045): service accounts that
+    open private volumes for unattended clients, such as Kubernetes
+    volumes; making a volume private, or not, after it is made (the vfs
+    has `SwitchVolumeKey` from the master key). SMB calls a locked
+    volume's share not found, as Samba cannot enter its folder; access
+    denied would need the share's folder to stay visible while locked. Cloud KMS drivers can still register a URI
     scheme; a self-hosted node does not need one.
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
