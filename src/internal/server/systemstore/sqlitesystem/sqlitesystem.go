@@ -199,6 +199,11 @@ var migrations = []string{
 		created INTEGER NOT NULL,
 		PRIMARY KEY (volume, key, holder)
 	) WITHOUT ROWID;`,
+
+	// 11: service accounts, and NFS clients that wait while a volume is
+	// locked (ADR-0046).
+	`ALTER TABLE users ADD COLUMN service INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE shares ADD COLUMN nfs_wait INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is the SQLite system store.
@@ -283,6 +288,10 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 		if version >= 10 {
 			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid, key) SELECT name, hash, admin, created, issuer, subject, uid, key FROM imported.users`
 		}
+		if version >= 11 {
+			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid, key, service)
+				SELECT name, hash, admin, created, issuer, subject, uid, key, service FROM imported.users`
+		}
 		res, err := tx.ExecContext(ctx, copyUsers)
 		if err != nil {
 			return err
@@ -293,6 +302,10 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 		if version >= 5 {
 			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching)
 				SELECT name, volume, path, created, smb_no_caching FROM imported.shares`
+		}
+		if version >= 11 {
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait)
+				SELECT name, volume, path, created, smb_no_caching, nfs_wait FROM imported.shares`
 		}
 		res, err = tx.ExecContext(ctx, copyShares)
 		if err != nil {
@@ -434,7 +447,7 @@ const (
 	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
 	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created FROM shares s
 		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
-	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable, COALESCE(u.name, '') FROM shares s
+	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable, COALESCE(u.name, ''), s.nfs_wait FROM shares s
 		JOIN share_nfs n ON n.share_id = s.id LEFT JOIN users u ON u.id = n.user_id ORDER BY s.name, n.network`
 	userByUIDQuery = `SELECT ` + userCols + ` FROM users u WHERE u.uid = ?`
 	groupsOfQuery  = `SELECT g.id, g.name, g.gid, g.created FROM user_groups g
@@ -496,14 +509,14 @@ func (t *txn) PutLock(protocol, key string, data []byte) error {
 
 // ---- Users ------------------------------------------------------------------------
 
-const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key`
+const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key, u.service`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
 	var u systemstore.User
 	var created int64
-	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key}, extra...)...)
+	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key, &u.Service}, extra...)...)
 	u.Created = fromNS(created)
 	return u, err
 }
@@ -569,8 +582,8 @@ func (t *txn) CreateUser(u systemstore.User) (int64, error) {
 	if len(u.Key) > 0 {
 		key = u.Key
 	}
-	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject, uid, key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.Name, hash, u.Admin, ns(u.Created), issuer, subject, uid, key)
+	res, err := t.exec(`INSERT INTO users (name, hash, admin, created, issuer, subject, uid, key, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Name, hash, u.Admin, ns(u.Created), issuer, subject, uid, key, u.Service)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: user %s", systemstore.ErrExists, u.Name)
 	}
@@ -1116,7 +1129,7 @@ func (t *txn) DeletePool() error {
 // ---- Shares -----------------------------------------------------------------------
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching FROM shares ORDER BY name`)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching, nfs_wait FROM shares ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1124,7 +1137,7 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 	for rows.Next() {
 		var sh systemstore.Share
 		var created int64
-		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1212,8 +1225,8 @@ func (t *txn) setAccess(shareID int64, access []systemstore.Access) error {
 }
 
 func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching) VALUES (?, ?, ?, ?, ?)`,
-		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching)
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait) VALUES (?, ?, ?, ?, ?, ?)`,
+		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -1232,7 +1245,7 @@ func (t *txn) UpdateShare(sh systemstore.Share) error {
 	if err := t.row(`SELECT id FROM shares WHERE name = ?`, sh.Name).Scan(&id); err != nil {
 		return notFound(err, "share %s", sh.Name)
 	}
-	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ?, smb_no_caching = ? WHERE id = ?`, sh.Volume, sh.Path, sh.SMBNoCaching, id); err != nil {
+	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ?, smb_no_caching = ?, nfs_wait = ? WHERE id = ?`, sh.Volume, sh.Path, sh.SMBNoCaching, sh.NFSWait, id); err != nil {
 		return err
 	}
 	if err := t.setAccess(id, sh.Access); err != nil {
@@ -1280,7 +1293,7 @@ func (t *txn) NFSGrants() ([]systemstore.NFSGrant, error) {
 	var out []systemstore.NFSGrant
 	for rows.Next() {
 		var g systemstore.NFSGrant
-		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Network, &g.Writable, &g.User); err != nil {
+		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Network, &g.Writable, &g.User, &g.Wait); err != nil {
 			return nil, err
 		}
 		out = append(out, g)

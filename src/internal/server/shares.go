@@ -46,8 +46,11 @@ type Share struct {
 	NFSClients []NFSAccess `json:"nfs_clients"`
 	// SMBNoCaching keeps SMB clients from caching the share's files, so
 	// they see changes made over other protocols at once (ADR-0028).
-	SMBNoCaching bool      `json:"smb_no_caching"`
-	Created      time.Time `json:"created"`
+	SMBNoCaching bool `json:"smb_no_caching"`
+	// NFSWait has NFS clients wait while the share's volume is locked:
+	// they are told to try again later rather than refused (ADR-0046).
+	NFSWait bool      `json:"nfs_wait"`
+	Created time.Time `json:"created"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -73,6 +76,10 @@ type ShareRequest struct {
 	// edited over several protocols unless said otherwise (ADR-0036) -- and
 	// a changed one keeps what it had.
 	SMBNoCaching *bool `json:"smb_no_caching,omitempty"`
+	// NFSWait, if set, says whether NFS clients wait while the share's
+	// volume is locked. Left out, a new share's are refused and a changed
+	// one keeps what it had (ADR-0046).
+	NFSWait *bool `json:"nfs_wait,omitempty"`
 }
 
 // host is the public URL's host name, or localhost.
@@ -106,7 +113,7 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 	err := s.view(ctx, func(tx systemstore.Tx) error {
 		all, err := tx.Shares()
 		for _, r := range all {
-			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching}
+			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}
@@ -180,9 +187,10 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	if req.SMBNoCaching != nil {
 		noCaching = *req.SMBNoCaching
 	}
+	wait := req.NFSWait != nil && *req.NFSWait
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		_, err := tx.CreateShare(systemstore.Share{Name: req.Name, Volume: req.Volume, Path: req.Path,
-			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching})
+			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait})
 		return err
 	})
 	if errors.Is(err, systemstore.ErrExists) {
@@ -203,22 +211,25 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		return Share{}, err
 	}
 	err := s.update(ctx, func(tx systemstore.Tx) error {
-		var noCaching bool
-		if req.SMBNoCaching != nil {
-			noCaching = *req.SMBNoCaching
-		} else { // left out: as it was
-			all, err := tx.Shares()
-			if err != nil {
-				return err
-			}
-			for _, sh := range all {
-				if sh.Name == name {
-					noCaching = sh.SMBNoCaching
-				}
+		// Options left out are as they were.
+		all, err := tx.Shares()
+		if err != nil {
+			return err
+		}
+		var noCaching, wait bool
+		for _, sh := range all {
+			if sh.Name == name {
+				noCaching, wait = sh.SMBNoCaching, sh.NFSWait
 			}
 		}
+		if req.SMBNoCaching != nil {
+			noCaching = *req.SMBNoCaching
+		}
+		if req.NFSWait != nil {
+			wait = *req.NFSWait
+		}
 		return tx.UpdateShare(systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients),
-			SMBNoCaching: noCaching})
+			SMBNoCaching: noCaching, NFSWait: wait})
 	})
 	if err != nil {
 		return Share{}, err

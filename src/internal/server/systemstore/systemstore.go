@@ -49,6 +49,9 @@ type User struct {
 	// encodes it: its public half, and how their password makes the private
 	// half (ADR-0045). Empty until they have a password.
 	Key []byte
+	// Service marks a service account (ADR-0046): no password, and no
+	// sign-in anywhere; its token opens the private volumes it holds.
+	Service bool
 }
 
 // VolumeKey is a private volume's key sealed for one holder (ADR-0045).
@@ -148,6 +151,9 @@ type Share struct {
 	// SMBNoCaching keeps SMB clients from caching the share's files, for
 	// files edited over other protocols too (ADR-0028).
 	SMBNoCaching bool
+	// NFSWait has NFS clients wait while the share's volume is locked,
+	// rather than be refused (ADR-0046).
+	NFSWait bool
 }
 
 // Access is one user's access to a share.
@@ -182,6 +188,7 @@ type NFSGrant struct {
 	Share, Volume, Path, Network string
 	Writable                     bool
 	User                         string // who the clients act as; "" for nobody
+	Wait                         bool   // the share's NFSWait
 }
 
 // OAuthState is a Google sign-in in progress, started by an administrator.

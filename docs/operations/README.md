@@ -627,8 +627,38 @@ machine, its key file or its disk, and the clouds, but none of the holders'
 secrets. File names, sizes and folders are not: they are in the metadata,
 under the master key. Administrators can always open every private volume.
 
-Unattended clients -- a Kubernetes volume, a backup job over NFS -- find a
-private volume locked after every restart until someone opens it.
+### Unattended clients: service accounts
+
+A Kubernetes cluster or a backup job has nobody to type a password. Give it
+a **service account** (ADR-0046): a user with no password, whose token opens
+the private volumes of its shares.
+
+1. *Shares → Users → Add service account*. Copy its token (`TDSA1-...`):
+   it is shown once. Keep it as a secret -- a Kubernetes Secret.
+2. In the share, have the cluster's NFS client network act as the service
+   account, and tick *Clients wait while the volume is locked*.
+3. Open the volume once (its card's *Open*): the service account gets its
+   copy of the key then.
+
+After a restart, NFS clients of that share wait -- reads and writes stall,
+and an NFS 4.2 mount waits -- instead of failing, and go on within 15
+seconds of the volume opening. Mount over NFS 4.2: an
+NFS 3 mount made while the volume is locked fails, though one made earlier
+waits. The client opens the volume with its
+token, and they go on:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" https://nas.example.com/api/service/open
+```
+
+It answers the account's shares and whether their volumes are still locked
+(`403 volume_locked` if the account holds no key to one yet).
+`GET /api/service/shares` lists them without opening anything.
+
+*Make a new token* in the account's menu replaces the token: the old one
+stops at once, and each private volume it held gets a new key the next time
+it is open. The node never keeps the token, so a restart still locks the
+volume until the client sends it again.
 
 ## Move to a new machine, or recover from a lost one
 

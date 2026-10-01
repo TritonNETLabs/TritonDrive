@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -106,6 +107,131 @@ func TestRecoveryPrivateVolumeAfterARestart(t *testing.T) {
 	}
 	locked(false, "after the administrator opened it")
 	reads(p.NFSKernel(t, "4.2"), "NFS 4.2 reads every file, opened by the administrator")
+}
+
+// TestRecoveryServiceAccountAfterARestart: a private volume whose share's
+// NFS clients act as a service account and wait while the volume is locked
+// (ADR-0046), as a Kubernetes cluster's would. Files are written through
+// the web app, and NFS 4.2 and NFS 3 clients mount the share, as running
+// pods have; then TritonDrive is killed and started again: the volume is
+// locked. Both read through their mounts, and another NFS 4.2 client
+// mounts the share and reads it, as a pod starting would; half a minute
+// later all three are still waiting, not failed, and the volume is still
+// locked. (A new NFS 3 mount is recorded: Linux does not wait at an NFS 3
+// mount.) The service account's token opens the volume, with nobody
+// signing in, and the waiting clients go on to read every file right.
+func TestRecoveryServiceAccountAfterARestart(t *testing.T) {
+	r := bench.Start(t, "recovery", "service account", "a restart")
+	ctx := r.Ctx
+	p, err := r.B.ServiceVolume(ctx, "unattended", profile, "bench-k8s")
+	if err != nil {
+		r.Fatalf("the service account's volume: %v", err)
+	}
+	set, err := runner.MakeSet(r.Dir("unattended"), numbered("unattended", 10, bench.Size(1<<20)))
+	if err != nil {
+		r.Fatalf("the data set: %v", err)
+	}
+	r.Measure("write the private volume through the web app", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return p.WebApp().Put(ctx, runner.Job{Local: set.Dir, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	if _, err := r.B.Settle(ctx, 10*time.Minute); err != nil {
+		r.Fatalf("settling: %v", err)
+	}
+	v3 := p.NFSKernelAs(t, "3", "before")
+	v3dir, v3unmount, err := v3.Mount(ctx)
+	if err != nil {
+		r.Fatalf("mounting over NFS 3 before the restart: %v", err)
+	}
+	v4 := p.NFSKernelAs(t, "4.2", "before")
+	v4dir, v4unmount, err := v4.Mount(ctx)
+	if err != nil {
+		r.Fatalf("mounting over NFS 4.2 before the restart: %v", err)
+	}
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	locked := func(want bool, when string) {
+		r.T.Helper()
+		got, err := r.B.VolumeLocked(ctx, "unattended")
+		if err != nil || got != want {
+			r.Errorf("%s the volume is locked: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	locked(true, "after the restart")
+
+	type result struct {
+		label string
+		o     runner.Outcome
+		err   error
+		at    time.Time
+	}
+	done := make(chan result, 3)
+	go func() {
+		o := runner.ReadEachIn(v4dir, set, "data")
+		done <- result{v4.Label() + ", mounted before the restart", o, nil, time.Now()}
+	}()
+	go func() {
+		c := p.NFSKernel(t, "4.2")
+		o, err := p.ReadEachWith(ctx, c, set, "data")
+		done <- result{c.Label() + ", mounting while locked", o, err, time.Now()}
+	}()
+	go func() {
+		o := runner.ReadEachIn(v3dir, set, "data")
+		done <- result{v3.Label() + ", mounted before the restart", o, nil, time.Now()}
+	}()
+	waited := 30 * time.Second
+	select {
+	case res := <-done:
+		r.Errorf("%s finished while the volume was locked: %s, %v; want it to wait", res.label, res.o, res.err)
+		done <- res // counted below
+	case <-time.After(waited):
+		r.Record(runner.Measure{What: fmt.Sprintf("NFS 4.2 and NFS 3 reading, NFS 4.2 mounting, the volume locked: all still waiting after %s", waited)})
+	}
+	locked(true, "while the clients wait")
+	func() {
+		mctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		c := p.NFSKernel(t, "3")
+		_, unmount, err := c.Mount(mctx)
+		if err == nil {
+			unmount()
+		}
+		r.Record(runner.Measure{What: fmt.Sprintf("a new NFS 3 mount, the volume locked: %v", p.Redact(fmt.Sprint(err)))})
+	}()
+
+	opened := time.Now()
+	var shares []runner.ServiceShare
+	r.Measure("the service account's token opens the volume", 0, 0, func() (runner.Ops, error) {
+		var err error
+		shares, err = p.ServiceOpen(ctx)
+		return nil, err
+	})
+	if len(shares) != 1 || shares[0].Share != "unattended" || shares[0].Locked {
+		r.Errorf("the service account's shares after opening: %+v", shares)
+	}
+	locked(false, "after the token opened it")
+	for range 3 {
+		select {
+		case res := <-done:
+			why := ""
+			if res.err != nil {
+				why = "; " + p.Redact(res.err.Error())
+			}
+			r.Record(runner.Measure{What: fmt.Sprintf("%s, waiting since before the volume opened: %s, done %.1f s after it opened%s",
+				res.label, res.o, res.at.Sub(opened).Seconds(), why)})
+			if res.err != nil || len(res.o.Right) != len(set.Files) {
+				r.Errorf("%s, waiting since before the volume opened: %s, %v", res.label, res.o, res.err)
+			}
+		case <-time.After(3 * time.Minute):
+			r.Errorf("a waiting NFS client had not finished 3 minutes after the volume opened")
+			return
+		}
+	}
+	for _, unmount := range []func() error{v4unmount, v3unmount} {
+		if err := unmount(); err != nil {
+			r.Errorf("unmounting: %v", err)
+		}
+	}
 }
 
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot

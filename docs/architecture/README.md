@@ -167,8 +167,9 @@ Bottom up, and resist adding adapters early:
    accounts that stop answering, refuse or fill up ✅ (ADR-0041); new
    credentials for an account in use ✅ (ADR-0042); NFSv4 read delegations
    and lock notices ✅ (ADR-0043); key slots and master key rotation ✅
-   (ADR-0044); private volumes ✅ (ADR-0045). Next: a server database
-   driver.
+   (ADR-0044); private volumes ✅ (ADR-0045); service accounts and NFS
+   clients that wait ✅ (ADR-0046). Next: a CSI driver for Kubernetes, then
+   a server database driver.
 
 The milestone that proves the foundation: write a file, destroy a backend, read
 it back byte-identical. Get that working before writing a line of S3 or SFTP —

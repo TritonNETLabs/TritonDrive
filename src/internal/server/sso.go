@@ -292,6 +292,9 @@ func (s *Server) SetSharePassword(ctx context.Context, user string) (string, err
 		if err != nil {
 			return err
 		}
+		if err := notService(u); err != nil {
+			return err
+		}
 		if u.Issuer == "" {
 			return fmt.Errorf("%w: %s signs in with a password; an administrator sets it under Users", ErrConflict, user)
 		}

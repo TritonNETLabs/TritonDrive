@@ -36,6 +36,9 @@ type Bench struct {
 	Report string
 	// MetricsToken reads TritonDrive's /metrics; run.sh makes one a run.
 	MetricsToken string
+	// ServiceToken is a service account's (ADR-0046), on a bench from
+	// ServiceVolume: kept in memory only.
+	ServiceToken string
 	// Project is the bench's compose project, whose containers the runner
 	// may stop and start.
 	Project string

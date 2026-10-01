@@ -872,6 +872,10 @@ func fsErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, vfs.ErrVolumeLockedWait):
+		// "Try again later": NFS4ERR_DELAY and NFS3ERR_JUKEBOX. Not
+		// wrapped, so nothing takes it for a permission error (ADR-0046).
+		return fmt.Errorf("%w: %v", syscall.EAGAIN, err)
 	case errors.Is(err, vfs.ErrNotEmpty):
 		errno = syscall.ENOTEMPTY
 	case errors.Is(err, vfs.ErrNotDir):

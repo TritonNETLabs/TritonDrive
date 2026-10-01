@@ -161,7 +161,7 @@ describe("Permissions (ADR-0026)", () => {
     await user.click(within(dialog).getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(calls.find((c) => c.method === "PUT" && c.path === "/api/shares/films")?.body).toEqual({
-        volume: "media", path: "/films", access: [], nfs_clients: [{ network: "192.168.1.0/24", writable: false }], smb_no_caching: false,
+        volume: "media", path: "/films", access: [], nfs_clients: [{ network: "192.168.1.0/24", writable: false }], smb_no_caching: false, nfs_wait: false,
       }),
     );
   });

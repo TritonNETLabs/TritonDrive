@@ -143,6 +143,9 @@ func (s *Server) hostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Gra
 		if err != nil {
 			continue
 		}
+		if g.Wait {
+			v = v.WaitWhileLocked() // try again later while it is locked (ADR-0046)
+		}
 		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Actor: actors[g.User]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Share < out[j].Share })
@@ -179,6 +182,9 @@ func (s *Server) SetSMBPassword(ctx context.Context, user string) (string, error
 	err = s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByName(user)
 		if err != nil {
+			return err
+		}
+		if err := notService(u); err != nil {
 			return err
 		}
 		if u.UID == 0 { // ids are given at startup; a user made since has one

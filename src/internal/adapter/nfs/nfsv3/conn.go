@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"syscall"
 
 	xdr2 "github.com/rasky/go-xdr/xdr2"
 	"github.com/willscott/go-nfs-client/nfs/rpc"
@@ -128,7 +129,22 @@ func (c *conn) call(ctx context.Context, handler HandleFunc, w *response) (err e
 			err = &NFSStatusError{NFSStatusServerFault, fmt.Errorf("panic: %v", r)}
 		}
 	}()
-	return handler(ctx, w, c.Server.Handler)
+	return tryAgain(handler(ctx, w, c.Server.Handler))
+}
+
+// tryAgain answers an error that wraps EAGAIN with JUKEBOX, "try again
+// later", whatever status the procedure chose: clients wait and retry
+// (RFC 1813, section 2.6). TritonDrive: for shares whose clients wait
+// while their volume is locked (ADR-0046).
+func tryAgain(err error) error {
+	if err == nil || !errors.Is(err, syscall.EAGAIN) {
+		return err
+	}
+	var wrapped error = err
+	if se, ok := err.(*NFSStatusError); ok {
+		wrapped = se.WrappedErr
+	}
+	return &NFSStatusError{NFSStatusJukebox, wrapped}
 }
 
 // Handle a request. errors from this method indicate a failure to read or

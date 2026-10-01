@@ -100,7 +100,7 @@ func (b *Bench) Download(ctx context.Context, p string) ([]byte, error) {
 // Redact takes the run's secrets out of what goes to logs and reports.
 func (b *Bench) Redact(s string) string {
 	c := b.Creds
-	for _, secret := range []string{c.AdminPassword, c.Password, c.SMBPassword, c.S3SecretKey, b.MetricsToken} {
+	for _, secret := range []string{c.AdminPassword, c.Password, c.SMBPassword, c.S3SecretKey, b.MetricsToken, b.ServiceToken} {
 		if secret != "" {
 			s = strings.ReplaceAll(s, secret, "***")
 		}

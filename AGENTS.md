@@ -31,7 +31,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs, kept in key slots and rotated from Settings (ADR-0044);
-  private volumes with keys of their own (ADR-0045); no cloud KMS drivers.
+  private volumes with keys of their own (ADR-0045), opened by service
+  accounts' tokens (ADR-0046); no cloud KMS drivers.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
   L3-R1–R19: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
   `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`.
@@ -229,13 +230,28 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `RewrapVolumeKeys`, three snapshots, `RetireVolumeKey`). `signedIn`
   opens volumes at password sign-ins (web, WebDAV, SFTP); `OpenVolume`
   and `LockVolume` back the routes.
+- **Service accounts and NFS clients that wait** (ADR-0046): a service
+  account is a user with `Service` set, no hash, and a key pair whose
+  private half is its token (`keys.NewServiceToken`, `TDSA1-...`); the node
+  keeps only the public half (`users.key`). `server/service.go`:
+  `CreateServiceAccount`, `NewServiceToken` (deletes its copies and sets
+  `volume_key_change` for each volume it held), `ServiceShares` (finds the
+  account by its public key, `openAs` for its shares' volumes). Routes:
+  `/api/service/*` with a bearer token and no CSRF header (`API.service`).
+  `notService` refuses passwords, SMB passwords, S3 keys and the
+  administrators' role. A share's `NFSWait` makes `hostGrants` give a
+  `vfs.Volume.WaitWhileLocked` handle, whose `ErrVolumeLockedWait`
+  `nfs.fsErr` turns into `EAGAIN`: `NFS4ERR_DELAY`, and `NFS3ERR_JUKEBOX`
+  from `nfsv3.tryAgain`.
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
     the node's slot, a start that waits for a passphrase, disk encryption
     for the data directory.
-  - **Private volumes, what is left** (ADR-0045): service accounts that
-    open private volumes for unattended clients, such as Kubernetes
-    volumes; making a volume private, or not, after it is made (the vfs
+  - **Kubernetes** (ADR-0046, next): a TritonDrive CSI driver that sends a
+    service account's token when kubelet mounts a share, then optional
+    Tang servers that open a private volume with no token at all.
+  - **Private volumes, what is left** (ADR-0045): making a volume private,
+    or not, after it is made (the vfs
     has `SwitchVolumeKey` from the master key). SMB calls a locked
     volume's share not found, as Samba cannot enter its folder; access
     denied would need the share's folder to stay visible while locked. Cloud KMS drivers can still register a URI

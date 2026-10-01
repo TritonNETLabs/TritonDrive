@@ -15,6 +15,7 @@ import (
 	"path"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/server"
@@ -122,6 +123,11 @@ func (a *API) Handler() http.Handler {
 
 	auth("GET /api/users", a.users)
 	auth("POST /api/users", a.createUser)
+	auth("POST /api/service-accounts", a.createServiceAccount)
+	auth("POST /api/service-accounts/{name}/token", a.newServiceToken)
+	// A service account's client: its token, not a session (ADR-0046).
+	m.Handle("GET /api/service/shares", a.service(a.serviceShares))
+	m.Handle("POST /api/service/open", a.service(a.serviceOpen))
 	auth("PATCH /api/users/{name}", a.patchUser)
 	auth("DELETE /api/users/{name}", a.deleteUser)
 	auth("POST /api/users/{name}/smb-password", a.userSMBPassword)
@@ -203,6 +209,22 @@ func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 			r = r.WithContext(ctx)
 		}
 		h(w, r)
+	})
+}
+
+// service guards a service account's routes (ADR-0046): the token comes
+// in the Authorization header as a bearer token. Browsers never send that
+// header by themselves, so no CSRF header is asked for.
+func (a *API) service(h func(w http.ResponseWriter, r *http.Request, token string)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if token = strings.TrimSpace(token); !ok || token == "" {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="TritonDrive"`)
+			fail(w, http.StatusUnauthorized, "signed_out", "send a service account's token: Authorization: Bearer TDSA1-...")
+			return
+		}
+		h(w, r, token)
 	})
 }
 
@@ -1031,6 +1053,53 @@ func (a *API) createUser(w http.ResponseWriter, r *http.Request) {
 		v, err := a.S.CreateUser(r.Context(), body.Name, body.Password, body.Admin)
 		a.respond(w, r, http.StatusCreated, v, err)
 	}
+}
+
+// createServiceAccount makes a service account; its token is shown once.
+func (a *API) createServiceAccount(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if decode(w, r, &body) {
+		v, err := a.S.CreateServiceAccount(r.Context(), body.Name)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+// newServiceToken replaces a service account's token.
+func (a *API) newServiceToken(w http.ResponseWriter, r *http.Request) {
+	token, err := a.S.NewServiceToken(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]string{"token": token}, err)
+}
+
+// serviceShares lists the shares of the token's service account, or one
+// with ?share=.
+func (a *API) serviceShares(w http.ResponseWriter, r *http.Request, token string) {
+	v, err := a.S.ServiceShares(r.Context(), token, false, r.URL.Query().Get("share"))
+	a.serviceRespond(w, r, v, err)
+}
+
+// serviceOpen opens the private volumes of the token's service account's
+// shares, or of the one named by {"share": ...}; a share whose volume
+// stays locked is 403 volume_locked.
+func (a *API) serviceOpen(w http.ResponseWriter, r *http.Request, token string) {
+	var body struct {
+		Share string `json:"share"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &body) {
+		return
+	}
+	v, err := a.S.ServiceShares(r.Context(), token, true, body.Share)
+	a.serviceRespond(w, r, v, err)
+}
+
+func (a *API) serviceRespond(w http.ResponseWriter, r *http.Request, v []server.ServiceShare, err error) {
+	if errors.Is(err, server.ErrDenied) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="TritonDrive", error="invalid_token"`)
+		fail(w, http.StatusUnauthorized, "bad_token", "not a service account's token, or one since replaced")
+		return
+	}
+	a.respond(w, r, http.StatusOK, v, err)
 }
 
 func (a *API) patchUser(w http.ResponseWriter, r *http.Request) {

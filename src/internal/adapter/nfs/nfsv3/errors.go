@@ -252,6 +252,8 @@ func statusOf(err error, fallback NFSStatus) NFSStatus {
 		return NFSStatusInval
 	case errors.Is(err, syscall.ENOSPC):
 		return NFSStatusNoSPC
+	case errors.Is(err, syscall.EAGAIN): // TritonDrive
+		return NFSStatusJukebox
 	case errors.Is(err, os.ErrNotExist):
 		return NFSStatusNoEnt
 	case errors.Is(err, os.ErrExist):
@@ -271,6 +273,9 @@ func statusFromWriteError(err error) NFSStatus {
 	var se *NFSStatusError
 	if errors.As(err, &se) {
 		return se.NFSStatus
+	}
+	if errors.Is(err, syscall.EAGAIN) {
+		return NFSStatusJukebox
 	}
 	if errors.Is(err, os.ErrPermission) {
 		return NFSStatusAccess

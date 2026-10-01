@@ -210,6 +210,30 @@ func TestRecoveryKeyText(t *testing.T) {
 	}
 }
 
+// TestServiceTokenText: a service account's token reads back as typed or
+// pasted; a recovery key is not one, nor one a service token.
+func TestServiceTokenText(t *testing.T) {
+	key, text := NewServiceToken()
+	if !strings.HasPrefix(text, "TDSA1-") {
+		t.Fatalf("text %q", text)
+	}
+	for _, typed := range []string{text, strings.ToLower(text), " " + text + "\n", strings.ReplaceAll(text, "-", "")} {
+		if got, err := ParseServiceToken(typed); err != nil || !bytes.Equal(got, key) {
+			t.Errorf("%q: %v", typed, err)
+		}
+	}
+	_, rk := NewRecoveryKey()
+	if _, err := ParseServiceToken(rk); !errors.Is(err, ErrServiceToken) {
+		t.Errorf("a recovery key as a token: %v", err)
+	}
+	if _, err := ParseRecoveryKey(text); !errors.Is(err, ErrRecoveryKey) {
+		t.Errorf("a token as a recovery key: %v", err)
+	}
+	if _, err := ParseServiceToken(text[:len(text)-3]); !errors.Is(err, ErrServiceToken) {
+		t.Errorf("truncated: %v", err)
+	}
+}
+
 // TestSlotsMAC: the current master vouches for the table's recovery keys
 // and passphrases; any change to them shows, a node slot's does not.
 func TestSlotsMAC(t *testing.T) {

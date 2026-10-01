@@ -40,6 +40,10 @@ func onLookup(ctx context.Context, w *response, userHandle Handler) error {
 	}
 	dirInfo, err := fs.Lstat(fs.Join(p...))
 	if err != nil || !dirInfo.IsDir() {
+		// TritonDrive: ACCES for a locked volume's folder, not NOTDIR.
+		if statusOf(err, NFSStatusNotDir) == NFSStatusAccess {
+			return &NFSStatusError{NFSStatusAccess, err}
+		}
 		return &NFSStatusError{NFSStatusNotDir, err}
 	}
 
@@ -72,6 +76,11 @@ func onLookup(ctx context.Context, w *response, userHandle Handler) error {
 
 	reqPath := append(p, string(obj.Filename))
 	if _, err = fs.Lstat(fs.Join(reqPath...)); err != nil {
+		// TritonDrive: a locked volume's names are not "no such file",
+		// which clients remember (ADR-0045, ADR-0046).
+		if st := statusOf(err, NFSStatusNoEnt); st == NFSStatusJukebox || st == NFSStatusAccess {
+			return &NFSStatusError{st, err}
+		}
 		return &NFSStatusError{NFSStatusNoEnt, os.ErrNotExist}
 	}
 

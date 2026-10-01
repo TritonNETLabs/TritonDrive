@@ -589,11 +589,21 @@ func (b *Bench) SMBKernel(t *testing.T) Client {
 // NFSKernel is Linux's NFS client at a version: "4.2", "4.1" or "3" (NFSv3
 // without locks: the client container runs no rpc.statd).
 func (b *Bench) NFSKernel(t *testing.T, version string) Client {
+	return b.nfsKernel(t, version, "kernel-"+version)
+}
+
+// NFSKernelAs is NFSKernel with a mount of its own beside NFSKernel's,
+// named after what it is for.
+func (b *Bench) NFSKernelAs(t *testing.T, version, what string) Client {
+	return b.nfsKernel(t, version, "kernel-"+version+"-"+what)
+}
+
+func (b *Bench) nfsKernel(t *testing.T, version, name string) Client {
 	opts := "vers=" + version + ",port=2049"
 	if version == "3" {
 		opts = "vers=3,proto=tcp,port=2049,mountport=2049,nolock"
 	}
-	return b.mounted(t, "nfs", "kernel-"+version, func(ctx context.Context, dir string) error {
+	return b.mounted(t, "nfs", name, func(ctx context.Context, dir string) error {
 		_, err := b.Run(ctx, nil, "mount", "-t", "nfs", "-o", opts, b.Host+":/"+b.Creds.Share, dir)
 		return err
 	})

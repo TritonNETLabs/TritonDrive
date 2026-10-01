@@ -115,13 +115,8 @@ func (s *Server) holdersOf(tx systemstore.Tx, volume string) (map[string][]byte,
 		if sh.Volume != volume {
 			continue
 		}
-		for _, a := range sh.Access {
-			members[a.User] = true
-		}
-		for _, n := range sh.NFS {
-			if n.User != "" {
-				members[n.User] = true
-			}
+		for _, m := range membersOf(sh) {
+			members[m] = true
 		}
 	}
 	out := map[string][]byte{}

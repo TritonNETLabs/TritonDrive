@@ -609,14 +609,11 @@ func (b *Bench) ReadEachWith(ctx context.Context, c Client, set Set, remote stri
 		if err != nil {
 			return Outcome{}, fmt.Errorf("mounting: %w", err)
 		}
-		for _, f := range set.Files {
-			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(remote), f.Name))
-			got.add(f, data, err)
-		}
+		o := ReadEachIn(dir, set, remote)
 		if err := unmount(); err != nil {
-			return got.o, fmt.Errorf("unmounting: %w", err)
+			return o, fmt.Errorf("unmounting: %w", err)
 		}
-		return got.o, nil
+		return o, nil
 	}
 	tmp, err := os.MkdirTemp("", "e2e-read-")
 	if err != nil {
@@ -634,6 +631,17 @@ func (b *Bench) ReadEachWith(ctx context.Context, c Client, set Set, remote stri
 		os.Remove(local)
 	}
 	return got.o, nil
+}
+
+// ReadEachIn reads each file of set from remote, in dir: a share mounted
+// already.
+func ReadEachIn(dir string, set Set, remote string) Outcome {
+	var got outcomes
+	for _, f := range set.Files {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(remote), f.Name))
+		got.add(f, data, err)
+	}
+	return got.o
 }
 
 // Same reports two outcomes failed the same files.

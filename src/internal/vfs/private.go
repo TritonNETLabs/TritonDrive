@@ -28,6 +28,31 @@ import (
 // so every protocol refuses as it refuses access.
 var ErrVolumeLocked = fmt.Errorf("volume is locked: %w", fs.ErrPermission)
 
+// ErrVolumeLockedWait is ErrVolumeLocked through a handle from
+// WaitWhileLocked: its clients wait for the volume to open, so NFS answers
+// "try again later" (ADR-0046).
+var ErrVolumeLockedWait = fmt.Errorf("%w; try again once it is open", ErrVolumeLocked)
+
+// WaitWhileLocked returns the volume as clients that wait while it is
+// locked see it: its reads and changes fail with ErrVolumeLockedWait
+// rather than ErrVolumeLocked (ADR-0046). Files opened through it, and its
+// snapshots' views, do the same.
+func (v *Volume) WaitWhileLocked() *Volume {
+	c := *v
+	c.wait = true
+	return &c
+}
+
+// unlocked fails if the volume is private and locked: with
+// ErrVolumeLockedWait through a waiting handle.
+func (v *Volume) unlocked() error {
+	err := v.fs.unlocked(v.rec.ID)
+	if err != nil && v.wait {
+		return ErrVolumeLockedWait
+	}
+	return err
+}
+
 // privateKeys is what the filesystem knows of private volumes' keys.
 type privateKeys struct {
 	mu sync.RWMutex

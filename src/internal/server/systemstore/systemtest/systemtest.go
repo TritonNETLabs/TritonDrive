@@ -598,17 +598,17 @@ func shares(t *testing.T, s systemstore.Store) {
 	})
 	update(t, s, func(tx systemstore.Tx) error {
 		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}, SMBNoCaching: true})
+			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}, SMBNoCaching: true, NFSWait: true})
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		all, _ := tx.Shares()
-		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" || !p.SMBNoCaching {
+		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" || !p.SMBNoCaching || !p.NFSWait {
 			t.Errorf("after update: %+v", p)
 		}
 		if g, _ := tx.GrantsFor("amy"); len(g) != 0 {
 			t.Errorf("amy kept access: %+v", g)
 		}
-		if ng, _ := tx.NFSGrants(); len(ng) != 1 || ng[0].Volume != "media2" || ng[0].Path != "/p" {
+		if ng, _ := tx.NFSGrants(); len(ng) != 1 || ng[0].Volume != "media2" || ng[0].Path != "/p" || !ng[0].Wait {
 			t.Errorf("NFSGrants after update = %+v", ng)
 		}
 		return nil
@@ -1008,7 +1008,7 @@ func concurrent(t *testing.T, s systemstore.Store) {
 func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 	mustUser(t, from, systemstore.User{Name: "alice", Hash: []byte("pw"), Admin: true, Created: t0, Issuer: "https://idp", Subject: "s1"})
 	bob := mustUser(t, from, systemstore.User{Name: "bob", Hash: []byte("pw"), Created: t0})
-	carol := mustUser(t, from, systemstore.User{Name: "carol", Hash: []byte("pw"), Created: t0})
+	carol := mustUser(t, from, systemstore.User{Name: "carol", Created: t0, Service: true})
 	update(t, from, func(tx systemstore.Tx) error {
 		if err := tx.SetSetting("google.client", []byte("sealed")); err != nil {
 			return err
@@ -1043,7 +1043,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 			return err
 		}
 		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}})
+			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true})
 		return err
 	})
 	snap := filepath.Join(t.TempDir(), "system.db")
@@ -1077,7 +1077,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if g, _ := tx.GrantsFor("bob"); len(g) != 1 || !g[0].Writable {
 			t.Errorf("merged access = %+v", g)
 		}
-		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].Network != "192.168.1.0/24" || !g[0].Writable {
+		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].Network != "192.168.1.0/24" || !g[0].Writable || !g[0].Wait {
 			t.Errorf("merged NFS access = %+v", g)
 		}
 		if b, _ := tx.UserByName("bob"); len(b.SMB) != 0 || b.UID != 100002 {
@@ -1086,8 +1086,8 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if b, _ := tx.UserByName("bob"); len(b.Key) != 0 {
 			t.Errorf("bob, kept from here, took the imported key pair %q", b.Key)
 		}
-		if c, _ := tx.UserByName("carol"); string(c.Key) != "carol's key" {
-			t.Errorf("merged carol's key pair = %q", c.Key)
+		if c, _ := tx.UserByName("carol"); string(c.Key) != "carol's key" || !c.Service || len(c.Hash) != 0 {
+			t.Errorf("merged carol, a service account = %+v", c)
 		}
 		if k, _ := tx.VolumeKeys(""); len(k) != 3 || k[2].Holder != "user:carol" || string(k[2].Sealed) != "sealed user:carol" {
 			t.Errorf("merged volume keys = %+v", k)

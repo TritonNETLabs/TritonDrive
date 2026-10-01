@@ -205,7 +205,7 @@ func (v *Volume) Snapshot(ctx context.Context, id int64) (*Volume, error) {
 		return nil, fmt.Errorf("vfs: snapshot %d of %s: %w", id, v.rec.Name, mapErr(err))
 	}
 	at := s.View()
-	return &Volume{fs: v.fs, rec: v.rec, at: &at, snap: snapshotOf(s)}, nil
+	return &Volume{fs: v.fs, rec: v.rec, at: &at, snap: snapshotOf(s), wait: v.wait}, nil
 }
 
 // beforeRestore names the snapshot a replacing restore takes first.

@@ -54,6 +54,10 @@ var (
 	// ErrRecoveryKey means text is not a recovery key, or is mistyped.
 	ErrRecoveryKey = errors.New("keys: not a recovery key, or mistyped")
 
+	// ErrServiceToken means text is not a service account's token, or is
+	// mistyped.
+	ErrServiceToken = errors.New("keys: not a service account token, or mistyped")
+
 	// ErrTampered means a slot table's recovery keys and passphrases are
 	// not the ones its master key vouched for: someone able to write where
 	// it is kept added or changed one.
@@ -455,33 +459,35 @@ func NewPassphraseKDF() *KDF {
 
 // Recovery keys are written for people: "TDRK1-" then the key and a 3-byte
 // checksum in base32, in groups of four. Base32 has no 0, 1 or 8, so those
-// typed for O, I or B are read as them.
-const recoveryPrefix = "TDRK1"
+// typed for O, I or B are read as them. Service account tokens are written
+// the same way, after "TDSA1-" (ADR-0046).
+const (
+	recoveryPrefix     = "TDRK1"
+	serviceTokenPrefix = "TDSA1"
+)
 
 var recoveryEncoding = base32.StdEncoding.WithPadding(base32.NoPadding)
 
-func recoverySum(key []byte) []byte {
-	h := sha256.Sum256(append([]byte(recoveryPrefix), key...))
+func keySum(prefix string, key []byte) []byte {
+	h := sha256.Sum256(append([]byte(prefix), key...))
 	return h[:3]
 }
 
-// NewRecoveryKey returns a fresh recovery key: the private key, and the
-// text to keep.
-func NewRecoveryKey() (key []byte, text string) {
-	key = GenerateKey()
-	enc := recoveryEncoding.EncodeToString(append(slices.Clone(key), recoverySum(key)...))
+// keyText writes a key for people, after prefix.
+func keyText(prefix string, key []byte) string {
+	enc := recoveryEncoding.EncodeToString(append(slices.Clone(key), keySum(prefix, key)...))
 	var b strings.Builder
-	b.WriteString(recoveryPrefix)
+	b.WriteString(prefix)
 	for i := 0; i < len(enc); i += 4 {
 		b.WriteByte('-')
 		b.WriteString(enc[i:min(i+4, len(enc))])
 	}
-	return key, b.String()
+	return b.String()
 }
 
-// ParseRecoveryKey reads a recovery key's text, ignoring case, spaces and
-// dashes.
-func ParseRecoveryKey(text string) ([]byte, error) {
+// parseKeyText reads a key keyText wrote, ignoring case, spaces and
+// dashes; false if it is not one, or is mistyped.
+func parseKeyText(prefix, text string) ([]byte, bool) {
 	s := strings.ToUpper(text)
 	s = strings.Map(func(r rune) rune {
 		if r == '-' || r == ' ' || r == '\t' || r == '\n' || r == '\r' {
@@ -489,18 +495,51 @@ func ParseRecoveryKey(text string) ([]byte, error) {
 		}
 		return r
 	}, s)
-	rest, ok := strings.CutPrefix(s, recoveryPrefix)
+	rest, ok := strings.CutPrefix(s, prefix)
 	if !ok {
-		return nil, ErrRecoveryKey
+		return nil, false
 	}
 	rest = strings.NewReplacer("0", "O", "1", "I", "8", "B").Replace(rest)
 	raw, err := recoveryEncoding.DecodeString(rest)
 	if err != nil || len(raw) != KeySize+3 {
-		return nil, ErrRecoveryKey
+		return nil, false
 	}
 	key := raw[:KeySize]
-	if !bytes.Equal(raw[KeySize:], recoverySum(key)) {
+	if !bytes.Equal(raw[KeySize:], keySum(prefix, key)) {
+		return nil, false
+	}
+	return key, true
+}
+
+// NewRecoveryKey returns a fresh recovery key: the private key, and the
+// text to keep.
+func NewRecoveryKey() (key []byte, text string) {
+	key = GenerateKey()
+	return key, keyText(recoveryPrefix, key)
+}
+
+// ParseRecoveryKey reads a recovery key's text, ignoring case, spaces and
+// dashes.
+func ParseRecoveryKey(text string) ([]byte, error) {
+	key, ok := parseKeyText(recoveryPrefix, text)
+	if !ok {
 		return nil, ErrRecoveryKey
+	}
+	return key, nil
+}
+
+// NewServiceToken returns a fresh service account token (ADR-0046): the
+// account's X25519 private key, and the text to give the client.
+func NewServiceToken() (key []byte, text string) {
+	key = GenerateKey()
+	return key, keyText(serviceTokenPrefix, key)
+}
+
+// ParseServiceToken reads a service account token's text.
+func ParseServiceToken(text string) ([]byte, error) {
+	key, ok := parseKeyText(serviceTokenPrefix, text)
+	if !ok {
+		return nil, ErrServiceToken
 	}
 	return key, nil
 }

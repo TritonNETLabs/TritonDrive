@@ -106,6 +106,9 @@ func (s *Server) CreateS3Key(ctx context.Context, user, name string) (NewS3Key, 
 		if err != nil {
 			return err
 		}
+		if err := notService(u); err != nil {
+			return err
+		}
 		k.UserID = u.ID
 		return tx.CreateS3Key(k)
 	})

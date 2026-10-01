@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Database, FileLock, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
+import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
 import { api, type Access, type Group, type HeldLock, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
 import { formatAgo } from "../format";
 import {
@@ -296,6 +296,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   const [clients, setClients] = useState<NFSAccess[]>(s?.nfs_clients ?? []);
   // New shares let SMB clients cache nothing unless asked (ADR-0036).
   const [noCaching, setNoCaching] = useState(s ? !!s.smb_no_caching : true);
+  const [wait, setWait] = useState(!!s?.nfs_wait);
   const [network, setNetwork] = useState("");
   const act = useAction();
   const level = (u: string) => access.find((a) => a.user === u);
@@ -308,7 +309,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { volume, path, access, nfs_clients: clients, smb_no_caching: noCaching };
+    const body = { volume, path, access, nfs_clients: clients, smb_no_caching: noCaching, nfs_wait: wait };
     const n = s ? s.name : name.trim();
     if (await act.run(() => (s ? api.updateShare(s.name, body) : api.createShare({ name: n, ...body })))) props.onSaved(n, !s);
   };
@@ -395,6 +396,14 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
                   Add
                 </Button>
               </div>
+              {(wait || props.volumes.find((v) => v.name === volume)?.private) && (
+                <Checkbox
+                  label="Clients wait while the volume is locked"
+                  checked={wait}
+                  onChange={setWait}
+                  help="They are told to try again later rather than refused, and carry on once someone opens the volume: for clients that mount at start, such as a Kubernetes cluster's."
+                />
+              )}
             </fieldset>
           )}
           {props.smb && (
@@ -640,6 +649,9 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
   const [password, setPassword] = useState<User | null>(null);
   const [deleting, setDeleting] = useState<User | null>(null);
   const [smbMade, setSMBMade] = useState<{ user: string; password: string } | null>(null);
+  const [addingService, setAddingService] = useState(false);
+  const [retoken, setRetoken] = useState<User | null>(null);
+  const [tokenMade, setTokenMade] = useState<{ user: string; token: string; created: boolean } | null>(null);
   const act = useAction();
   const toast = useToast();
   const makeSMB = (u: User) =>
@@ -681,9 +693,14 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
         )
       }
       actions={
-        <Button icon={UserPlus} onClick={() => setAdding(true)}>
-          Add user
-        </Button>
+        <span className="row" style={{ gap: 8 }}>
+          <Button icon={Bot} onClick={() => setAddingService(true)}>
+            Add service account
+          </Button>
+          <Button icon={UserPlus} onClick={() => setAdding(true)}>
+            Add user
+          </Button>
+        </span>
       }
     >
       <div style={{ padding: act.error || users.error ? "12px 18px 0" : 0 }}>
@@ -707,7 +724,16 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
               </td>
               <td>
                 <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
-                  {u.admin ? <Badge tone="accent">Administrator</Badge> : <Badge>Share user</Badge>}
+                  {u.service ? (
+                    <Badge title="No password: its token opens its shares' private volumes">
+                      <Bot size={12} aria-hidden />
+                      Service account
+                    </Badge>
+                  ) : u.admin ? (
+                    <Badge tone="accent">Administrator</Badge>
+                  ) : (
+                    <Badge>Share user</Badge>
+                  )}
                   {u.sso && !u.share_password && <Badge tone="warn">No share password</Badge>}
                   {smb && u.smb_password && <Badge title="Has an SMB password">SMB</Badge>}
                 </span>
@@ -715,7 +741,10 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
               <td className="actions-cell">
                 <Menu
                   label={`Actions for ${u.name}`}
-                  items={[
+                  items={u.service ? [
+                    { label: "Make a new token", icon: KeyRound, onSelect: () => setRetoken(u) },
+                    { label: "Delete service account", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
+                  ] : [
                     { label: sso ? "Set share password" : "Set password", icon: KeyRound, onSelect: () => setPassword(u) },
                     smb && { label: u.smb_password ? "Make a new SMB password" : "Make an SMB password", icon: KeyRound, onSelect: () => makeSMB(u) },
                     smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
@@ -740,6 +769,46 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
         />
       )}
       {password && <UserDialog user={password} onClose={() => setPassword(null)} onSaved={users.reload} />}
+      {addingService && (
+        <ServiceAccountDialog
+          onClose={() => setAddingService(false)}
+          onSaved={(user, token) => {
+            setAddingService(false);
+            setTokenMade({ user, token, created: true });
+            users.reload();
+          }}
+        />
+      )}
+      {retoken && (
+        <Confirm
+          title={`Make a new token for ${retoken.name}?`}
+          confirmLabel="Make a new token"
+          onClose={() => setRetoken(null)}
+          onConfirm={async () => {
+            const r = await api.newServiceToken(retoken.name);
+            setTokenMade({ user: retoken.name, token: r.token, created: false });
+          }}
+        >
+          The old token stops working at once. Each private volume {retoken.name} holds gets a new key the next time it is open, and the new token opens it from then.
+        </Confirm>
+      )}
+      {tokenMade && (
+        <Modal title={`Token for ${tokenMade.user}`} icon={KeyRound} onClose={() => setTokenMade(null)}>
+          <div className="modal-body">
+            <Alert tone="ok" title="Copy it now: it won't be shown again">
+              {tokenMade.created
+                ? `Give it to the client that runs as ${tokenMade.user}, such as the TritonDrive CSI driver. Give ${tokenMade.user} access to shares, or have their NFS clients act as it: it holds their private volumes' keys from the volumes' next opening.`
+                : `Give it to the client that runs as ${tokenMade.user}. The old token has stopped working.`}
+            </Alert>
+            <CopyField value={tokenMade.token} label="Token" />
+          </div>
+          <div className="modal-foot">
+            <Button variant="primary" onClick={() => setTokenMade(null)}>
+              Done
+            </Button>
+          </div>
+        </Modal>
+      )}
       {s3For && s3 && (
         <Modal title={`S3 access keys of ${s3For.name}`} icon={KeyRound} wide onClose={() => setS3For(null)}>
           <div className="modal-body">
@@ -773,10 +842,47 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
             users.reload();
           }}
         >
-          They lose access to every share. Their files stay.
+          {deleting.service
+            ? "Its token stops working, and each private volume it held gets a new key the next time it is open. Its files stay."
+            : "They lose access to every share. Their files stay."}
         </Confirm>
       )}
     </Card>
+  );
+}
+
+function ServiceAccountDialog({ onClose, onSaved }: { onClose: () => void; onSaved: (name: string, token: string) => void }) {
+  const [name, setName] = useState("");
+  const act = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    await act.run(async () => {
+      const r = await api.createServiceAccount(name.trim().toLowerCase());
+      onSaved(r.user.name, r.token);
+    });
+  };
+  return (
+    <Modal
+      title="Add a service account"
+      description="For clients that run with nobody signing in, such as a Kubernetes cluster's NFS mounts. It has no password: its token opens the private volumes of its shares."
+      icon={Bot}
+      onClose={onClose}
+    >
+      <form onSubmit={submit}>
+        <div className="modal-body">
+          <TextField label="Name" value={name} onChange={setName} required autoFocus placeholder="k8s-prod" help="Lower-case letters, digits, dots, hyphens, and underscores." />
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy}>
+            Add service account
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

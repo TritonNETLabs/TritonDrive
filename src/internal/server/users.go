@@ -55,10 +55,14 @@ type User struct {
 	// UID is the user's numeric id: the owner of their files over NFS and
 	// SFTP, and in ACLs (ADR-0026).
 	UID int64 `json:"uid"`
+	// Service marks a service account: no password, and its token opens
+	// the private volumes it holds (ADR-0046).
+	Service bool `json:"service"`
 }
 
 func toUser(u systemstore.User) User {
-	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0, UID: u.UID}
+	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0, UID: u.UID,
+		Service: u.Service}
 }
 
 type authEntry struct {
@@ -197,6 +201,9 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 		cur, err := tx.UserByName(name)
 		if err != nil {
 			return err
+		}
+		if cur.Service && (h != nil || (u.Admin != nil && *u.Admin)) {
+			return invalid("%s is a service account: it has no password and cannot be an administrator", name)
 		}
 		if h != nil {
 			if err := tx.SetUserHash(cur.ID, h); err != nil {

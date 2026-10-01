@@ -866,6 +866,7 @@ describe("Shares", () => {
       name: "films", volume: "media", path: "/films",
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
       nfs_clients: [], smb_no_caching: true, // a new share: SMB caching off (ADR-0036)
+      nfs_wait: false,
     });
     expect(screen.queryByText("NFS clients")).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
@@ -896,7 +897,7 @@ describe("Shares", () => {
     await user.selectOptions(screen.getByLabelText("Access for alice"), "none");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.queryByText(/Edited over SMB/)).not.toBeInTheDocument(); // no SMB here
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [], smb_no_caching: false }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [], smb_no_caching: false, nfs_wait: false }));
     await pick(user, "Actions for films", "Delete share");
     await user.click(screen.getByRole("button", { name: "Delete share" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
@@ -974,8 +975,74 @@ describe("Shares", () => {
         volume: "media", path: "/films", access: [],
         nfs_clients: [{ network: "192.168.1.0/24", writable: true }, { network: "10.0.0.7", writable: false }],
         smb_no_caching: true,
+        nfs_wait: false,
       }),
     );
+    // A plain volume's share: no waiting while locked.
+    expect(screen.queryByText(/Clients wait while the volume is locked/)).not.toBeInTheDocument();
+  });
+
+  it("lets a private volume's NFS clients wait while it is locked", async () => {
+    const share = {
+      name: "data", volume: "secret", path: "/data", access: [], created: "", webdav: "/dav/data/",
+      nfs: "nfs://nas.example.com:2049/data", nfs_clients: [{ network: "10.0.0.0/8", writable: true, user: "k8s" }],
+    };
+    const calls = fakeServer({
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "GET /api/shares": [share],
+      "GET /api/users": [{ name: "k8s", admin: false, created: "", sso: false, share_password: false, service: true }],
+      "GET /api/volumes": [{ name: "secret", profile: "single", quota: 0, used: 0, free: -1, created: "", private: true, locked: false }],
+      "PUT /api/shares/data": (b: unknown) => ({ ...share, ...(b as object) }),
+    });
+    render(<Shares sftpPort={0} nfsPort={2049} />);
+    await screen.findByRole("article", { name: "data" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for data", "Edit share");
+    const dialog = screen.getByRole("dialog", { name: "Edit share data" });
+    await user.click(within(dialog).getByRole("checkbox", { name: /Clients wait while the volume is locked/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toMatchObject({ nfs_wait: true }));
+  });
+
+  it("adds a service account, shows its token once, and makes a new one", async () => {
+    let users: User[] = [{ name: "admin", admin: true, created: "", sso: false, share_password: true }];
+    const calls = fakeServer({
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "GET /api/shares": [],
+      "GET /api/users": () => users,
+      "GET /api/volumes": [],
+      "POST /api/service-accounts": (b: unknown) => {
+        const u = { name: (b as { name: string }).name, admin: false, created: "", sso: false, share_password: false, service: true };
+        users = [...users, u];
+        return { user: u, token: "TDSA1-AAAAA-BBBBB" };
+      },
+      "POST /api/service-accounts/k8s/token": { token: "TDSA1-CCCCC-DDDDD" },
+    });
+    render(<Shares sftpPort={0} smb s3="https://s3.example.com" />);
+    await screen.findByText("admin");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Add service account" }));
+    const add = screen.getByRole("dialog", { name: "Add a service account" });
+    await user.type(within(add).getByLabelText(/Name/), "K8s");
+    await user.click(within(add).getByRole("button", { name: "Add service account" }));
+    const shown = await screen.findByRole("dialog", { name: "Token for k8s" });
+    expect(within(shown).getByText("TDSA1-AAAAA-BBBBB")).toBeInTheDocument();
+    expect(calls.find((c) => c.path === "/api/service-accounts")?.body).toEqual({ name: "k8s" });
+    await user.click(within(shown).getByRole("button", { name: "Done" }));
+    expect(screen.queryByText("TDSA1-AAAAA-BBBBB")).not.toBeInTheDocument();
+    expect(await screen.findByText("Service account")).toBeInTheDocument();
+
+    // No password, SMB password, S3 keys or role: a new token, or delete.
+    await user.click(screen.getByRole("button", { name: "Actions for k8s" }));
+    expect(screen.queryByRole("menuitem", { name: /password/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /S3/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /administrator/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Make a new token" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Make a new token for k8s?" })).getByRole("button", { name: "Make a new token" }));
+    const again = await screen.findByRole("dialog", { name: "Token for k8s" });
+    expect(within(again).getByText("TDSA1-CCCCC-DDDDD")).toBeInTheDocument();
   });
 
   it("makes and removes SMB passwords for users", async () => {

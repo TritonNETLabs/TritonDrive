@@ -13,6 +13,8 @@ export interface User {
   smb_password?: boolean;
   /** Numeric id: the owner of their files over NFS and SFTP, and in permissions. */
   uid?: number;
+  /** A service account: no password; its token opens its shares' private volumes. */
+  service?: boolean;
 }
 
 /** A set of users that permissions can name (ADR-0026). */
@@ -486,6 +488,8 @@ export interface Share {
   nfs_clients?: NFSAccess[];
   /** SMB clients cache nothing: files are edited over other protocols too. */
   smb_no_caching?: boolean;
+  /** NFS clients wait while the volume is locked, rather than be refused. */
+  nfs_wait?: boolean;
   created: string;
   webdav: string;
   sftp?: string;
@@ -503,6 +507,7 @@ export interface ShareRequest {
   access: Access[];
   nfs_clients?: NFSAccess[];
   smb_no_caching?: boolean;
+  nfs_wait?: boolean;
 }
 
 export interface GoogleSettings {
@@ -661,6 +666,8 @@ export const api = {
   updateUser: (name: string, update: { password?: string; admin?: boolean }) =>
     request<void>("PATCH", `/api/users/${enc(name)}`, update),
   deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
+  createServiceAccount: (name: string) => request<{ user: User; token: string }>("POST", "/api/service-accounts", { name }),
+  newServiceToken: (name: string) => request<{ token: string }>("POST", `/api/service-accounts/${enc(name)}/token`),
 
   groups: () => request<Group[]>("GET", "/api/groups"),
   createGroup: (name: string, members: string[]) => request<Group>("POST", "/api/groups", { name, members }),

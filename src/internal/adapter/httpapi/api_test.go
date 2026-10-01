@@ -448,6 +448,79 @@ func TestPrivateVolumeRoutes(t *testing.T) {
 	}
 }
 
+// TestServiceAccountRoutes: an administrator makes a service account and
+// replaces its token; the account's client lists and opens its shares'
+// volumes with the token as a bearer token, no session and no CSRF header
+// (ADR-0046).
+func TestServiceAccountRoutes(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1"}}, http.StatusOK, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "secret", "profile": "single", "private": true}, http.StatusCreated, nil)
+	var sa server.NewServiceAccount
+	e.call("POST", "/api/service-accounts", map[string]string{"name": "k8s"}, http.StatusCreated, &sa)
+	if !sa.User.Service || !strings.HasPrefix(sa.Token, "TDSA1-") {
+		t.Fatalf("service account = %+v", sa.User)
+	}
+	e.call("POST", "/api/service-accounts", map[string]string{"name": "k8s"}, http.StatusConflict, nil)
+	e.call("PATCH", "/api/users/k8s", map[string]string{"password": "a password"}, http.StatusBadRequest, nil)
+	var sh server.Share
+	e.call("POST", "/api/shares", map[string]any{"name": "data", "volume": "secret", "path": "/data",
+		"nfs_clients": []map[string]any{{"network": "10.0.0.0/8", "user": "k8s"}}, "nfs_wait": true}, http.StatusCreated, &sh)
+	if !sh.NFSWait {
+		t.Fatalf("share = %+v", sh)
+	}
+
+	service := func(method, path, token, body string, want int) []server.ServiceShare {
+		t.Helper()
+		req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req) // no cookie
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s: %d, want %d: %s", method, path, resp.StatusCode, want, raw)
+		}
+		var out []server.ServiceShare
+		if want == http.StatusOK {
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	service("GET", "/api/service/shares", "", "", http.StatusUnauthorized)
+	service("GET", "/api/service/shares", "TDSA1-nonsense", "", http.StatusUnauthorized)
+	got := service("GET", "/api/service/shares", sa.Token, "", http.StatusOK)
+	if len(got) != 1 || got[0] != (server.ServiceShare{Share: "data", Volume: "secret", Private: true}) {
+		t.Fatalf("shares = %+v", got)
+	}
+	e.call("POST", "/api/volumes/secret/lock", nil, http.StatusOK, nil)
+	if got := service("GET", "/api/service/shares?share=data", sa.Token, "", http.StatusOK); len(got) != 1 || !got[0].Locked {
+		t.Fatalf("shares, locked = %+v", got)
+	}
+	service("POST", "/api/service/open", sa.Token, `{"share": "other"}`, http.StatusNotFound)
+	if got := service("POST", "/api/service/open", sa.Token, `{"share": "data"}`, http.StatusOK); len(got) != 1 || got[0].Locked {
+		t.Fatalf("shares, opened = %+v", got)
+	}
+
+	// A new token: the old one is refused.
+	var nt map[string]string
+	e.call("POST", "/api/service-accounts/k8s/token", nil, http.StatusOK, &nt)
+	if !strings.HasPrefix(nt["token"], "TDSA1-") || nt["token"] == sa.Token {
+		t.Fatalf("new token = %v", nt)
+	}
+	service("POST", "/api/service/open", sa.Token, "", http.StatusUnauthorized)
+	service("POST", "/api/service/open", nt["token"], "", http.StatusOK)
+	e.call("POST", "/api/service-accounts/admin/token", nil, http.StatusBadRequest, nil)
+}
+
 func TestGoogleSignInRedirects(t *testing.T) {
 	g := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

@@ -25,7 +25,8 @@
 //
 // A private volume's own key (ADR-0045) is sealed for each of its holders'
 // X25519 public keys (SealFor, OpenSealed): a person's key pair comes from
-// their password (PasswordKey), a recovery key's or passphrase's from its
-// slot (Keeper.Holders, SlotKey). The ring holds it only while the volume
-// is open (Ring.Add, Remove).
+// their password (PasswordKey), a service account's is its token
+// (NewServiceToken, ParseServiceToken; ADR-0046), a recovery key's or
+// passphrase's comes from its slot (Keeper.Holders, SlotKey). The ring
+// holds it only while the volume is open (Ring.Add, Remove).
 package keys

@@ -3,6 +3,8 @@ package nfsv3
 import (
 	"bytes"
 	"context"
+	"errors"
+	"syscall"
 
 	"github.com/go-git/go-billy/v5"
 	"github.com/willscott/go-nfs-client/nfs/xdr"
@@ -23,11 +25,22 @@ func onAccess(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusInval, err}
 	}
 
+	// TritonDrive: a share whose clients wait while its volume is locked
+	// answers JUKEBOX, not ACCESS granting nothing, which Linux takes for
+	// "permission denied" (ADR-0046).
+	full := fs.Join(path...)
+	var post *FileAttribute
+	if info, err := fs.Lstat(full); err == nil {
+		post = ToFileAttribute(info, full)
+	} else if errors.Is(err, syscall.EAGAIN) {
+		return &NFSStatusError{NFSStatusJukebox, err}
+	}
+
 	writer := bytes.NewBuffer([]byte{})
 	if err := xdr.Write(writer, uint32(NFSStatusOk)); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
-	if err := WritePostOpAttrs(writer, tryStat(fs, path)); err != nil {
+	if err := WritePostOpAttrs(writer, post); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 

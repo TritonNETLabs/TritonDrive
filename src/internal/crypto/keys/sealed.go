@@ -129,7 +129,13 @@ func NewPasswordKey(password string) PasswordKey {
 
 // Private returns the private key password makes, or ErrNotSealedFor if
 // it is not this key pair's password.
+//
+// A key pair with no KDF -- a service account's (ADR-0046) -- has no
+// password.
 func (k PasswordKey) Private(password string) ([]byte, error) {
+	if k.KDF.Time == 0 {
+		return nil, fmt.Errorf("%w: no password makes this key pair", ErrNotSealedFor)
+	}
 	priv := PassphraseKey(password, k.KDF)
 	pub, err := PublicKey(priv)
 	if err != nil || !slices.Equal(pub, k.Public) {
