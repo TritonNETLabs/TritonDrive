@@ -243,13 +243,25 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `vfs.Volume.WaitWhileLocked` handle, whose `ErrVolumeLockedWait`
   `nfs.fsErr` turns into `EAGAIN`: `NFS4ERR_DELAY`, and `NFS3ERR_JUKEBOX`
   from `nfsv3.tryAgain`.
+- **The CSI driver** (ADR-0047): `src/cmd/tritondrive-csi`, a Go module
+  of its own (`make csi-test`; image target `csi`;
+  `deployments/kubernetes`). A node plugin, `csi.tritondrive`, with no
+  controller: `NodePublishVolume` calls `POST /api/service/open` with the
+  Secret's token, then mounts `server:/share` over NFS 4.2 at the target
+  path unless the mount table (`/proc/self/mountinfo`, never a stat)
+  has it already. `requiresRepublish` has kubelet call again every 60 to
+  90 seconds with the Secret: that reopens the volume after a restart.
+  Refusals are gRPC codes kubelet shows as `FailedMount`. Tests: a fake
+  TritonDrive and mounter, csi-sanity's identity and node tests, and the
+  bench's k8s suite on kind.
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
     the node's slot, a start that waits for a passphrase, disk encryption
     for the data directory.
-  - **Kubernetes** (ADR-0046, next): a TritonDrive CSI driver that sends a
-    service account's token when kubelet mounts a share, then optional
-    Tang servers that open a private volume with no token at all.
+  - **Tang** (next): optional Tang servers that open a private volume with
+    no token at all, chosen per volume. Then, for Kubernetes (ADR-0047),
+    volumes a StorageClass makes, which needs an administrator's
+    credential in the cluster.
   - **Private volumes, what is left** (ADR-0045): making a volume private,
     or not, after it is made (the vfs
     has `SwitchVolumeKey` from the master key). SMB calls a locked
@@ -281,12 +293,15 @@ Everything runs in Docker; no local Go is needed. From the repository root:
 docker compose -f build/docker/compose.test.yaml run --rm test           # Go: what CI runs
 docker compose -f build/docker/compose.test.yaml run --rm shares         # FUSE and Samba (root, /dev/fuse)
 docker compose -f build/docker/compose.test.yaml run --rm web            # web app: tsc, vitest, build
+docker compose -f build/docker/compose.test.yaml run --rm -w /src/src/cmd/tritondrive-csi test \
+  go test -race -count=1 ./...                                            # the CSI driver alone (make check runs it too)
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 sh test/e2e/run.sh smoke                                                 # the end-to-end bench (make e2e-smoke)
 E2E_SCALE=0.05 sh test/e2e/run.sh speed                                  # speed and browsing, quick (make e2e-speed: under two hours)
 sh test/e2e/run.sh pool                                                  # rebalancing and daily limits on Drive accounts that fill up (make e2e-pool: about five minutes)
+sh test/e2e/run.sh k8s                                                   # the CSI driver in a kind cluster (make e2e-k8s: about ten minutes)
 sh test/e2e/run.sh conformance                                           # the S3 and Drive drivers against cloudsim
 ```
 

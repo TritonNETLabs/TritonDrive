@@ -59,8 +59,16 @@ lint: ## Run golangci-lint if installed
 	  && golangci-lint run $(PKGS) \
 	  || echo "golangci-lint not installed; skipping"
 
+# The CSI driver (ADR-0047) is a Go module of its own: ./src/... leaves it
+# out.
+CSI := src/cmd/tritondrive-csi
+
+.PHONY: csi-test
+csi-test: ## Vet and test the CSI driver, csi-sanity included
+	cd $(CSI) && go vet ./... && go test -race -count=1 ./...
+
 .PHONY: check
-check: fmt-check vet test ## Everything CI runs
+check: fmt-check vet test csi-test ## Everything CI runs
 
 # ---- Docker: no local Go toolchain needed ---------------------------------
 
@@ -97,6 +105,10 @@ e2e-losses: ## End-to-end bench, losses run: shards lost and damaged, outages, t
 .PHONY: e2e-recovery
 e2e-recovery: ## End-to-end bench, recovery run: a lost machine replaced, the pool imported with the recovery key
 	sh test/e2e/run.sh recovery
+
+.PHONY: e2e-k8s
+e2e-k8s: ## End-to-end bench, k8s run: the CSI driver in a kind cluster, a pod's private volume through a restart
+	sh test/e2e/run.sh k8s
 
 .PHONY: e2e-conformance
 e2e-conformance: ## End-to-end bench: the S3 and Drive drivers against cloudsim

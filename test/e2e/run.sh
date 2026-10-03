@@ -19,6 +19,9 @@
 #                                     killed, more lost than tolerated
 #   ./run.sh recovery                 a lost machine: a new one with the
 #                                     recovery key imports the pool
+#   ./run.sh k8s                      TritonDrive's CSI driver in a kind
+#                                     cluster: a pod's private volume
+#                                     through a restart, tokens refused
 #   ./run.sh conformance              TritonDrive's S3 and Drive drivers
 #                                     against cloudsim: the backend contract
 #                                     suite and each fault's report
@@ -40,9 +43,13 @@ speed) pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'} ;;
 pool) pattern=${E2E_PATTERN:-'^TestPool'} ;;
 losses) pattern=${E2E_PATTERN:-'^TestLoss'} ;;
 recovery) pattern=${E2E_PATTERN:-'^TestRecovery'} ;;
+k8s)
+	pattern=${E2E_PATTERN:-'^TestK8s'}
+	E2E_TOPOLOGY=${E2E_TOPOLOGY:-smoke}
+	;;
 conformance) ;;
 *)
-	echo "run.sh: unknown suite $suite (smoke, speed, pool, losses, recovery, conformance)" >&2
+	echo "run.sh: unknown suite $suite (smoke, speed, pool, losses, recovery, k8s, conformance)" >&2
 	exit 2
 	;;
 esac
@@ -61,13 +68,18 @@ report=reports/$E2E_RUN
 mkdir -p "$report/logs"
 
 dc="docker compose"
-profiles="--profile client --profile conformance"
+profiles="--profile client --profile conformance --profile k8s"
+# The k8s suite's kind cluster, if a run left it: its node is on the bench
+# network, which compose cannot remove while it is.
+kind_node=tritondrive-e2e-k8s-control-plane
 echo "== a fresh bench"
+docker rm -f -v $kind_node >/dev/null 2>&1 || true
 $dc $profiles down --remove-orphans >/dev/null 2>&1 || true
 for v in data disks cloud certs; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
 
 case $suite in
-smoke | speed | pool | losses | recovery)
+smoke | speed | pool | losses | recovery | k8s)
+	if [ "$suite" = k8s ]; then $dc --profile k8s build csi; fi
 	$dc --profile client build
 	$dc up -d --wait cloudsim tritond
 	services="tritond cloudsim"
@@ -95,6 +107,7 @@ for s in $services; do
 	$dc logs --no-color "$s" >"$report/logs/$s.log" 2>&1 || true
 done
 if [ -z "${E2E_KEEP:-}" ]; then
+	docker rm -f -v $kind_node >/dev/null 2>&1 || true
 	$dc down >/dev/null 2>&1 || true
 fi
 

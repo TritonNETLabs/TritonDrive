@@ -16,4 +16,8 @@ RUN apt-get update \
       rclone awscli \
       fio attr jq rsync ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+# The k8s suite (ADR-0047): kind makes a Kubernetes cluster in Docker,
+# through the engine's socket, with Docker's command line.
+COPY --from=docker:29-cli /usr/local/bin/docker /usr/local/bin/docker
+RUN go install sigs.k8s.io/kind@v0.33.0
 WORKDIR /e2e

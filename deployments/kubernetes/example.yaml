@@ -1,0 +1,97 @@
+# A TritonDrive share as a Kubernetes volume (ADR-0047), for a share named
+# photos on https://nas.example.com. In TritonDrive first:
+#
+#   1. Shares -> Users -> Add service account; copy its token.
+#   2. The share's NFS clients: the cluster nodes' network, acting as the
+#      service account, writable if pods write; tick "Clients wait while
+#      the volume is locked".
+#   3. If the volume is private, open it once: the service account gets
+#      its copy of the volume's key then.
+#
+# Then put the token below and apply this file. One PersistentVolume per
+# share; any number of pods on any nodes may use it at once.
+
+apiVersion: v1
+kind: Secret
+metadata:
+  name: tritondrive-photos
+  namespace: default
+type: Opaque
+stringData:
+  # The service account's token: it opens the share's private volume.
+  token: TDSA1-...
+  # TritonDrive's certificate authority, if its certificate is from your
+  # own rather than a public one:
+  # ca.crt: |
+  #   -----BEGIN CERTIFICATE-----
+  #   ...
+---
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tritondrive-photos
+spec:
+  # Not enforced: the share's volume has the pool's space.
+  capacity:
+    storage: 1Ti
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  # NFS options for each pod's mount. nfsvers=4.2 is the default: NFS 3
+  # does not wait at a mount while the volume is locked.
+  mountOptions:
+    - nfsvers=4.2
+  csi:
+    driver: csi.tritondrive
+    # Any name unique among the driver's volumes.
+    volumeHandle: nas.example.com/photos
+    volumeAttributes:
+      # TritonDrive's address: its TD_PUBLIC_URL. Use https: the token is
+      # sent each minute.
+      url: https://nas.example.com
+      share: photos
+      # The NFS server, if not url's host:
+      # server: 10.0.0.5
+    nodePublishSecretRef:
+      name: tritondrive-photos
+      namespace: default
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: photos
+  namespace: default
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: ""
+  volumeName: tritondrive-photos
+  resources:
+    requests:
+      storage: 1Ti
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: photos-reader
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: photos-reader
+  template:
+    metadata:
+      labels:
+        app: photos-reader
+    spec:
+      containers:
+        - name: reader
+          image: busybox:1.37
+          command: ["sh", "-c", "ls -l /photos; sleep infinity"]
+          volumeMounts:
+            - name: photos
+              mountPath: /photos
+      volumes:
+        - name: photos
+          persistentVolumeClaim:
+            claimName: photos

@@ -93,6 +93,7 @@ services:
       E2E_NFS_DELEGATIONS: ${E2E_NFS_DELEGATIONS:-on}
       E2E_COMMIT: ${E2E_COMMIT:-}
       E2E_PROJECT: tritondrive-e2e
+      E2E_KEEP: ${E2E_KEEP:-}
       GOFLAGS: -buildvcs=false
       SSL_CERT_DIR: /etc/ssl/certs:/certs
     volumes:
@@ -101,7 +102,19 @@ services:
       - gobuild:/root/.cache/go-build
       - certs:/certs:ro
       - /var/run/docker.sock:/var/run/docker.sock
+      # The CSI driver's manifests, for the k8s suite.
+      - ../../deployments/kubernetes:/deployments/kubernetes:ro
     networks: [bench]
+
+  # TritonDrive's CSI driver (ADR-0047), from this checkout: the k8s suite
+  # loads its image into a kind cluster. Built, never started here.
+  csi:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: csi
+    image: tritondrive-e2e-csi
+    profiles: [k8s]
 
   # TritonDrive's own provider drivers against cloudsim: the backend contract
   # suite and each fault's report (TestCloudsim in the s3 and gdrive

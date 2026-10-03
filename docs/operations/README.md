@@ -660,6 +660,45 @@ stops at once, and each private volume it held gets a new key the next time
 it is open. The node never keeps the token, so a restart still locks the
 volume until the client sends it again.
 
+### Kubernetes: the CSI driver
+
+TritonDrive's CSI driver (ADR-0047) mounts a share as a Kubernetes volume
+and sends the service account's token for you: when a pod using it starts,
+and again every minute or so while it runs. After a restart of TritonDrive
+the volume opens again within about a minute and a half, with nobody
+signing in, and pods carry on: their reads and writes wait meanwhile.
+
+1. Set up the service account and the share as above: the share's NFS
+   clients are the cluster nodes' network, acting as the service account,
+   with *Clients wait while the volume is locked*. Open the volume once.
+2. Build the driver's image and push it where the nodes pull from:
+
+   ```sh
+   docker build -f build/docker/Dockerfile --target csi -t registry.example.com/tritondrive-csi .
+   ```
+
+   Put that image in `deployments/kubernetes/tritondrive-csi.yaml` and
+   apply it: the `csi.tritondrive` driver, and a DaemonSet running it on
+   every node.
+3. For each share, a Secret holding the token, a PersistentVolume and a
+   claim: `deployments/kubernetes/example.yaml`, with TritonDrive's address
+   (`url`, its public URL) and the share's name. Pods on any nodes may use
+   the claim at once (`ReadWriteMany`).
+
+Use `https` for `url`: the token is sent at every call. If TritonDrive's
+certificate is from your own authority, put the authority's certificate in
+the Secret as `ca.crt`. The nodes need the kernel's NFS client; the image
+brings `mount.nfs`. The manifest expects kubelet's files under
+`/var/lib/kubelet`.
+
+A pod whose volume is refused stays *ContainerCreating*, and `kubectl
+describe pod` says why: a wrong or replaced token (`TritonDrive refused the
+token in the volume's Secret`), a volume the service account holds no key
+to yet (open it once), a share it is not a member of. Put the right token
+in the Secret: kubelet's next try reads it. After *Make a new token*,
+running pods keep their mounts until TritonDrive next restarts; update the
+Secret before then.
+
 ## Move to a new machine, or recover from a lost one
 
 1. Start a fresh node. For a pool from before key slots, start it with the

@@ -1,0 +1,159 @@
+# TritonDrive's CSI driver (ADR-0047): TritonDrive shares as Kubernetes
+# volumes, mounted over NFS 4.2 on each node, their private volumes opened
+# with a service account's token (ADR-0046). docs/operations/README.md has
+# the steps; example.yaml a volume.
+#
+#   kubectl apply -f deployments/kubernetes/tritondrive-csi.yaml
+#
+# Build the driver's image and push it where your nodes pull from, then
+# set the image below:
+#
+#   docker build -f build/docker/Dockerfile --target csi -t registry.example.com/tritondrive-csi .
+#
+# The paths below are kubelet's usual ones, under /var/lib/kubelet. Change
+# them where kubelet keeps its files elsewhere.
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tritondrive-csi
+---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: csi.tritondrive
+spec:
+  # No controller: a volume is ready on every node, and is made by hand.
+  attachRequired: false
+  podInfoOnMount: false
+  # Kubelet calls the driver again about every minute while a pod runs,
+  # with the volume's Secret: each call opens the volume, so after
+  # TritonDrive restarts, a pod's I/O -- waiting meanwhile -- goes on.
+  requiresRepublish: true
+  volumeLifecycleModes: [Persistent]
+  # Who owns the files is the share's to say: its NFS clients act as the
+  # service account. Kubelet changes no owner.
+  fsGroupPolicy: None
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tritondrive-csi-node
+  namespace: tritondrive-csi
+# The driver uses no Kubernetes API: kubelet hands it all it needs.
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tritondrive-csi-node
+  namespace: tritondrive-csi
+spec:
+  selector:
+    matchLabels:
+      app: tritondrive-csi-node
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: tritondrive-csi-node
+    spec:
+      serviceAccountName: tritondrive-csi-node
+      automountServiceAccountToken: false
+      # The node's own network: NFS mounts come from the node's address,
+      # which the share's NFS clients list.
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      priorityClassName: system-node-critical
+      nodeSelector:
+        kubernetes.io/os: linux
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: driver
+          image: tritondrive-csi:local
+          imagePullPolicy: IfNotPresent
+          args:
+            - --endpoint=unix:///csi/csi.sock
+            - --node-id=$(NODE_ID)
+          env:
+            - name: NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            # mount(2), in the node's mount namespace.
+            privileged: true
+            capabilities:
+              add: [SYS_ADMIN]
+            allowPrivilegeEscalation: true
+          ports:
+            - name: healthz
+              containerPort: 29690
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: healthz
+            initialDelaySeconds: 10
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 5
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+            - name: pods-dir
+              mountPath: /var/lib/kubelet/pods
+              mountPropagation: Bidirectional
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              memory: 200Mi
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.1
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi.tritondrive/csi.sock
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              memory: 100Mi
+        - name: liveness-probe
+          image: registry.k8s.io/sig-storage/livenessprobe:v2.20.1
+          args:
+            - --csi-address=/csi/csi.sock
+            - --health-port=29690
+          volumeMounts:
+            - name: socket-dir
+              mountPath: /csi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 20Mi
+            limits:
+              memory: 100Mi
+      volumes:
+        - name: socket-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/csi.tritondrive
+            type: DirectoryOrCreate
+        - name: pods-dir
+          hostPath:
+            path: /var/lib/kubelet/pods
+            type: Directory
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory

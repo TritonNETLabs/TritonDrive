@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 #
-# TritonDrive -- one Dockerfile, six uses:
+# TritonDrive -- one Dockerfile, seven uses:
 #
 #   dev          Go toolchain + sources. Tests and tooling run here (gcc is
 #                present, so the race detector works).
@@ -9,6 +9,8 @@
 #   build        Static binaries, no cgo, with the web application embedded.
 #   runtime-smb  The daemon with Samba, for SMB shares (ADR-0020): runs as
 #                root with /dev/fuse and CAP_SYS_ADMIN.
+#   csi          The CSI driver for Kubernetes (ADR-0047), with the NFS
+#                client's mount helper: deployments/kubernetes runs it.
 #   runtime      The daemon alone on distroless: tens of megabytes, no
 #                shell, no root. The default target.
 #
@@ -86,6 +88,29 @@ VOLUME ["/var/lib/tritondrive"]
 EXPOSE 8080 2222 9000 445 2049 2049/udp 111 111/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s CMD ["/usr/local/bin/tritond", "healthcheck"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/tritond"]
+
+# The CSI driver (ADR-0047), a Go module of its own. It mounts shares with
+# mount.nfs, from nfs-common, in the node's mount namespace: its pod runs
+# privileged. Build it with
+#   docker build -f build/docker/Dockerfile --target csi -t tritondrive-csi .
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-bookworm AS csi-build
+WORKDIR /src/src/cmd/tritondrive-csi
+ENV GOFLAGS=-buildvcs=false
+COPY src/cmd/tritondrive-csi/go.mod src/cmd/tritondrive-csi/go.sum ./
+RUN go mod download
+COPY src/cmd/tritondrive-csi/ ./
+ARG VERSION=dev
+ARG TARGETOS=linux
+ARG TARGETARCH
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
+      -ldflags "-s -w -X main.version=${VERSION}" -o /out/tritondrive-csi .
+
+FROM debian:trixie-slim AS csi
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends nfs-common \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=csi-build /out/tritondrive-csi /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/tritondrive-csi"]
 
 FROM gcr.io/distroless/static-debian12:nonroot AS runtime
 COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/

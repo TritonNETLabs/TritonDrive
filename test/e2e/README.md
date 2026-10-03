@@ -16,6 +16,7 @@ make e2e-speed            # or: sh test/e2e/run.sh speed
 make e2e-pool             # or: sh test/e2e/run.sh pool
 make e2e-losses           # or: sh test/e2e/run.sh losses
 make e2e-recovery         # or: sh test/e2e/run.sh recovery
+make e2e-k8s              # or: sh test/e2e/run.sh k8s
 make e2e-conformance      # or: sh test/e2e/run.sh conformance
 ```
 
@@ -39,6 +40,10 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   it; then rotates the master key and loses the machine: TritonDrive's
   data volume is wiped, and a new one imports the pool from the clouds with
   a recovery key made before the rotation. About five minutes.
+- **k8s** runs TritonDrive's CSI driver (ADR-0047) in a kind cluster of
+  one node, on the bench network: a pod's private volume through a restart
+  of TritonDrive, and tokens refused. Each scenario makes its own cluster
+  and deletes it. About ten minutes.
 - **conformance** runs TritonDrive's own S3 and Google Drive drivers against
   cloudsim: the backend contract suite every driver passes, Google's sign-in,
   and how each driver reports each of cloudsim's faults (`TestCloudsim` in
@@ -185,6 +190,8 @@ and bytes stored, faults by kind, and whether each account is up.
 | `cloudsim` | The simulated accounts: S3 on 9100, Google on 443, the control API on 9101 |
 | `client` | Debian with the kernel's SMB and NFS clients, smbclient, davfs2, curl, OpenSSH's sftp, the AWS CLI, rclone, fio, rsync; privileged, for mounts, with an init to reap what mounts leave behind. It runs the scenarios with Go, and has Docker's socket to restart TritonDrive |
 | `conformance` | TritonDrive's development image, running its drivers' tests against cloudsim |
+| `csi` | The CSI driver's image built from this checkout (k8s suite): never started here, but loaded into the kind cluster |
+| `tritondrive-e2e-k8s-control-plane` | The k8s suite's kind node, made by the runner with kind and Docker's command line, which the client has: Kubernetes 1.37 on the bench network, running the driver with `deployments/kubernetes`'s manifests, which the client mounts |
 
 The runner sets TritonDrive up through its API, as an administrator would:
 the Google OAuth client cloudsim accepts, every cloudsim account (Drive
@@ -313,6 +320,17 @@ one).
 | `TestRecoveryServiceAccountAfterARestart` | A private volume whose share's NFS clients act as a service account and wait while it is locked (ADR-0046); ten files written through the web app, and NFS 4.2 and NFS 3 clients mount the share; then TritonDrive killed and started again. While the volume is locked both read through their mounts, and another NFS 4.2 client mounts the share and reads it: half a minute later all three are still waiting, and the volume still locked. A new NFS 3 mount is recorded (Linux does not wait at one). The service account's token opens the volume with nobody signing in, and all three go on to read every file right |
 | `TestRecoveryFromTheClouds` | The losses data set written and a metadata snapshot taken. A recovery key added (ADR-0044), then the master key rotated: every file version re-wrapped, the old master key retired, the pool's copy of the slots saved. Five more files written. TritonDrive killed and its data directory emptied: set up again, its accounts added under the same names, the pool found and imported with the recovery key from before the rotation. The volume, both shares and the share user come back, every file the snapshots saw reads right, the five written after them are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
 
+**Kubernetes** (`k8s_test.go`, topology `smoke.yaml`): the CSI driver in a
+kind cluster, its pods mounting the share of a private volume whose NFS
+clients act as a service account and wait while it is locked (ADR-0046,
+ADR-0047). Kubelet runs at its own pace, as it comes. Each cluster's driver
+log, events and kubelet's volume lines go to `logs/k8s-<scenario>-*`.
+
+| Scenario | What |
+| --- | --- |
+| `TestK8sPodThroughARestart` | Ten files written through the web app; a pod using a PersistentVolume of the driver's, the service account's token in its Secret, reads every one and writes a file the web app reads back. Kubelet's NodePublishVolume calls in the pod's first three minutes, each opening the volume with the Secret's token, and the time between them. TritonDrive killed and started again: the volume is locked and the pod's write waits. Kubelet's next call opens the volume with nobody signing in; measured, from the restart; the write goes on, the web app reads it right, the pod reads every file right, and it never restarted |
+| `TestK8sTokenRefused` | Two pods, one whose volume's Secret holds a token TritonDrive never made, one a token since replaced (*Make a new token*): a minute on, both pending, their FailedMount events saying TritonDrive refused the token. The new token put in the second's Secret: it starts at kubelet's next try and reads every file; the first stays pending |
+
 ## Baselines
 
 `baselines/speed.json` is a full speed run's figures on the machine that
@@ -328,7 +346,7 @@ Comparing runs with it comes next (PLAN.md, phase 5).
 test/e2e/
   PLAN.md, README.md
   go.mod             the bench's own module: it never imports TritonDrive's code
-  compose.yaml       tritond, cloudsim, client, conformance
+  compose.yaml       tritond, cloudsim, client, conformance, csi
   run.sh             one run, start to report
   topologies/        cloud account topologies, one per suite
   cloudsim/          the simulator (package and Dockerfile)
