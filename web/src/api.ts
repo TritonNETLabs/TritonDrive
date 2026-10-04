@@ -397,6 +397,37 @@ export interface NewRecoveryKey {
   saved: boolean;
 }
 
+/** TangServer is a Tang server that opens private volumes with no one
+ * signing in (ADR-0048). */
+export interface TangServer {
+  id: string;
+  url: string;
+  /** thumbprints: the signing keys trusted, as tang-show-keys prints them. */
+  thumbprints: string[];
+  volumes: TangVolume[];
+  added: string;
+  /** checked: when TritonDrive last asked it since it started; answered:
+   * when it last answered; error: why the last asking failed. */
+  checked?: string;
+  answered?: string;
+  error?: string;
+  /** untrusted: its keys changed, and none it had signed the new ones. */
+  untrusted: boolean;
+}
+
+/** TangVolume is a private volume a Tang server opens: bound once its key
+ * is sealed for the server, which takes the volume being open. */
+export interface TangVolume {
+  volume: string;
+  bound: boolean;
+  locked: boolean;
+}
+
+export interface TangCheck {
+  url: string;
+  thumbprints: string[];
+}
+
 export interface ImportReport {
   name: string;
   id: string;
@@ -727,6 +758,15 @@ export const api = {
     request<KeySlot>("POST", "/api/keys/passphrase", { label, passphrase, ...proof(password) }),
   removeKeySlot: (id: string, password?: string) => request<void>("DELETE", `/api/keys/slots/${enc(id)}`, proof(password)),
   rotateKeys: (password?: string) => request<KeyRotation>("POST", "/api/keys/rotate", proof(password)),
+  tangServers: () => request<TangServer[]>("GET", "/api/tang"),
+  checkTang: (url: string) => request<TangCheck>("POST", "/api/tang/check", { url }),
+  /** Tang changes need the password again, as key slot changes do. */
+  addTang: (url: string, thumbprint: string, password?: string) => request<TangServer>("POST", "/api/tang", { url, thumbprint, ...proof(password) }),
+  trustTang: (id: string, thumbprint: string, password?: string) =>
+    request<TangServer>("POST", `/api/tang/${enc(id)}/trust`, { thumbprint, ...proof(password) }),
+  removeTang: (id: string, password?: string) => request<void>("DELETE", `/api/tang/${enc(id)}`, proof(password)),
+  setVolumeTang: (volume: string, servers: string[], password?: string) =>
+    request<void>("PUT", `/api/volumes/${enc(volume)}/tang`, { servers, ...proof(password) }),
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),

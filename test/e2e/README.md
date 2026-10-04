@@ -36,10 +36,11 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   deleted, corrupted and lost beyond what the profile tolerates, an account
   wiped, down, throttling, full or revoked, and TritonDrive killed while
   clients write. About half an hour.
-- **recovery** locks a private volume with a restart, and a sign-in opens
-  it; then rotates the master key and loses the machine: TritonDrive's
-  data volume is wiped, and a new one imports the pool from the clouds with
-  a recovery key made before the rotation. About five minutes.
+- **recovery** locks a private volume with a restart, and a sign-in, a
+  service account's token or a Tang server opens it; then rotates the
+  master key and loses the machine: TritonDrive's data volume is wiped, and
+  a new one imports the pool from the clouds with a recovery key made
+  before the rotation. About fifteen minutes.
 - **k8s** runs TritonDrive's CSI driver (ADR-0047) in a kind cluster of
   one node, on the bench network: a pod's private volume through a restart
   of TritonDrive, and tokens refused. Each scenario makes its own cluster
@@ -190,6 +191,7 @@ and bytes stored, faults by kind, and whether each account is up.
 | `cloudsim` | The simulated accounts: S3 on 9100, Google on 443, the control API on 9101 |
 | `client` | Debian with the kernel's SMB and NFS clients, smbclient, davfs2, curl, OpenSSH's sftp, the AWS CLI, rclone, fio, rsync; privileged, for mounts, with an init to reap what mounts leave behind. It runs the scenarios with Go, and has Docker's socket to restart TritonDrive |
 | `conformance` | TritonDrive's development image, running its drivers' tests against cloudsim |
+| `tang` | Debian's tang on port 80 (recovery suite), its keys made at its first start; the runner stops and starts it, and runs `tang-show-keys` and `tangd-rotate-keys` in it with Docker's command line |
 | `csi` | The CSI driver's image built from this checkout (k8s suite): never started here, but loaded into the kind cluster |
 | `tritondrive-e2e-k8s-control-plane` | The k8s suite's kind node, made by the runner with kind and Docker's command line, which the client has: Kubernetes 1.37 on the bench network, running the driver with `deployments/kubernetes`'s manifests, which the client mounts |
 
@@ -318,6 +320,7 @@ one).
 | --- | --- |
 | `TestRecoveryPrivateVolumeAfterARestart` | A private volume (ADR-0045) with a share the bench user may write, from NFS clients too; ten files written through the web app, then TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked`, NFS 4.2 and 3 are refused their mounts, and SMB's finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB, NFS 4.2 and NFS 3 then read every file. Locked from the web app, NFS 4.2 is refused again; the administrator's password opens it, and NFS 4.2 reads every file |
 | `TestRecoveryServiceAccountAfterARestart` | A private volume whose share's NFS clients act as a service account and wait while it is locked (ADR-0046); ten files written through the web app, and NFS 4.2 and NFS 3 clients mount the share; then TritonDrive killed and started again. While the volume is locked both read through their mounts, and another NFS 4.2 client mounts the share and reads it: half a minute later all three are still waiting, and the volume still locked. A new NFS 3 mount is recorded (Linux does not wait at one). The service account's token opens the volume with nobody signing in, and all three go on to read every file right |
+| `TestRecoveryTangAfterARestart` | A private volume a Tang server opens (ADR-0048): the bench's `tang`, added after comparing its thumbprint with `tang-show-keys` on it; ten files written through the web app, then TritonDrive killed and started again. The server's answer opens the volume with nobody signing in, measured from the restart, and NFS 4.2 reads every file. The Tang server stopped, and TritonDrive restarted: a minute and a half on the volume is still locked and Settings says the server does not answer; the server started again, the volume opens, measured, and NFS 4.2 reads every file. The server's keys rotated with `tangd-rotate-keys`: TritonDrive trusts the new signing key, measured; the old keys deleted and TritonDrive restarted, the volume opens again and NFS 4.2 reads every file |
 | `TestRecoveryFromTheClouds` | The losses data set written and a metadata snapshot taken. A recovery key added (ADR-0044), then the master key rotated: every file version re-wrapped, the old master key retired, the pool's copy of the slots saved. Five more files written. TritonDrive killed and its data directory emptied: set up again, its accounts added under the same names, the pool found and imported with the recovery key from before the rotation. The volume, both shares and the share user come back, every file the snapshots saw reads right, the five written after them are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy |
 
 **Kubernetes** (`k8s_test.go`, topology `smoke.yaml`): the CSI driver in a
@@ -346,12 +349,13 @@ Comparing runs with it comes next (PLAN.md, phase 5).
 test/e2e/
   PLAN.md, README.md
   go.mod             the bench's own module: it never imports TritonDrive's code
-  compose.yaml       tritond, cloudsim, client, conformance, csi
+  compose.yaml       tritond, cloudsim, client, conformance, csi, tang
   run.sh             one run, start to report
   topologies/        cloud account topologies, one per suite
   cloudsim/          the simulator (package and Dockerfile)
   cmd/cloudsim/      its server and command
   client/            the client image
+  tang/              the Tang server's image
   runner/            bootstrap, client drivers, measures, restarts, the report
   scenarios/         the scenarios
   baselines/         committed speed baselines

@@ -234,6 +234,149 @@ func TestRecoveryServiceAccountAfterARestart(t *testing.T) {
 	}
 }
 
+// TestRecoveryTangAfterARestart: a private volume a Tang server opens
+// (ADR-0048) -- the bench's tang service, which the administrator adds
+// after comparing its thumbprint with tang-show-keys on it. Files are
+// written through the web app, then TritonDrive is killed and started
+// again: the server's answer opens the volume with nobody signing in,
+// measured from the restart, and NFS reads every file. With the Tang
+// server stopped, a restart leaves the volume locked a minute and a half
+// on, and Settings says the server does not answer; started again, the
+// server opens it at TritonDrive's next asking. The server's keys rotated
+// with tangd-rotate-keys, TritonDrive trusts the new ones at its next
+// asking, signed by the old; with the old ones deleted, a restart still
+// opens the volume.
+func TestRecoveryTangAfterARestart(t *testing.T) {
+	r := bench.Start(t, "recovery", "Tang", "a restart")
+	ctx := r.Ctx
+	p, err := r.B.PrivateVolume(ctx, "bound", profile)
+	if err != nil {
+		r.Fatalf("the private volume: %v", err)
+	}
+	set, err := runner.MakeSet(r.Dir("bound"), numbered("bound", 10, bench.Size(1<<20)))
+	if err != nil {
+		r.Fatalf("the data set: %v", err)
+	}
+	r.Measure("write the private volume through the web app", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return p.WebApp().Put(ctx, runner.Job{Local: set.Dir, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	ts, err := r.B.AddTang(ctx)
+	if err != nil {
+		r.Fatalf("adding the Tang server: %v", err)
+	}
+	r.Record(runner.Measure{What: fmt.Sprintf("Tang server %s added, its signing key %s as tang-show-keys prints it", ts.URL, ts.Thumbprints)})
+	if err := r.B.OpenThroughTang(ctx, "bound", ts.ID); err != nil {
+		r.Fatalf("choosing the Tang server for the volume: %v", err)
+	}
+	server := func() runner.TangServer {
+		r.T.Helper()
+		list, err := r.B.TangServers(ctx)
+		if err != nil || len(list) != 1 {
+			r.Fatalf("the Tang servers: %+v, %v", list, err)
+		}
+		return list[0]
+	}
+	if got := server(); len(got.Volumes) != 1 || !got.Volumes[0].Bound {
+		r.Fatalf("the Tang server after choosing it: %+v", got)
+	}
+	if _, err := r.B.Settle(ctx, 10*time.Minute); err != nil {
+		r.Fatalf("settling: %v", err)
+	}
+
+	locked := func(want bool, when string) {
+		r.T.Helper()
+		got, err := r.B.VolumeLocked(ctx, "bound")
+		if err != nil || got != want {
+			r.Errorf("%s the volume is locked: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	// opens waits for the volume to open, and records how long after since.
+	opens := func(since time.Time, what string) {
+		r.T.Helper()
+		for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(time.Second) {
+			if l, err := r.B.VolumeLocked(ctx, "bound"); err == nil && !l {
+				r.Record(runner.Measure{What: fmt.Sprintf("%s: opened through Tang %.1f s after it, nobody signing in", what, time.Since(since).Seconds())})
+				return
+			}
+		}
+		r.Errorf("%s: the volume was still locked 3 minutes after it", what)
+	}
+	reads := func(what string) {
+		r.T.Helper()
+		var o runner.Outcome
+		r.Measure(what, len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+			var err error
+			o, err = p.ReadEachWith(ctx, p.NFSKernel(t, "4.2"), set, "data")
+			return nil, err
+		})
+		if len(o.Right) != len(set.Files) {
+			r.Errorf("%s: %s", what, o)
+		}
+	}
+
+	restarted := time.Now()
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	opens(restarted, "the restart")
+	reads("NFS 4.2 reads every file, the volume opened through Tang")
+
+	// The Tang server stopped: the volume stays locked, and Settings says
+	// why, until the server is back.
+	if err := r.B.StopTang(ctx); err != nil {
+		r.Fatalf("stopping the Tang server: %v", err)
+	}
+	r.Measure("kill TritonDrive and start it again, the Tang server stopped", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	time.Sleep(90 * time.Second)
+	locked(true, "a minute and a half after the restart, the Tang server stopped,")
+	got := server()
+	r.Record(runner.Measure{What: fmt.Sprintf("Settings, the Tang server stopped: %q, the volume locked: %v", p.Redact(got.Error), got.Volumes[0].Locked)})
+	if got.Error == "" || !got.Volumes[0].Locked {
+		r.Errorf("Settings with the Tang server stopped: %+v", got)
+	}
+	if err := r.B.StartTang(ctx); err != nil {
+		r.Fatalf("starting the Tang server again: %v", err)
+	}
+	opens(time.Now(), "the Tang server started again")
+	reads("NFS 4.2 reads every file, the volume opened once the Tang server was back")
+
+	// Its keys rotated: TritonDrive follows, and once the old keys are
+	// deleted a restart still opens the volume.
+	old := got.Thumbprints
+	if err := r.B.RotateTang(ctx); err != nil {
+		r.Fatalf("rotating the Tang server's keys: %v", err)
+	}
+	rotated := time.Now()
+	thp, err := r.B.TangThumbprint(ctx)
+	if err != nil {
+		r.Fatalf("the new thumbprint: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
+		got = server()
+		if len(got.Thumbprints) == 1 && got.Thumbprints[0] == thp && got.Error == "" {
+			r.Record(runner.Measure{What: fmt.Sprintf("the Tang server's keys rotated, %s to %s: trusted %.1f s later, signed by the old", old, thp, time.Since(rotated).Seconds())})
+			break
+		}
+		if time.Now().After(deadline) {
+			r.Fatalf("TritonDrive did not move to the Tang server's new keys in 3 minutes: %+v", got)
+		}
+	}
+	if err := r.B.ForgetTang(ctx); err != nil {
+		r.Fatalf("deleting the Tang server's old keys: %v", err)
+	}
+	restarted = time.Now()
+	r.Measure("kill TritonDrive and start it again, the Tang server's old keys deleted", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	opens(restarted, "the restart after the rotation")
+	reads("NFS 4.2 reads every file, the volume opened with the Tang server's new keys")
+	if got := server(); got.Error != "" || got.Untrusted || !got.Volumes[0].Bound {
+		r.Errorf("Settings at the end: %+v", got)
+	}
+}
+
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot
 // taken. A recovery key is added (ADR-0044), then the master key rotated:
 // every file key re-wrapped, fresh snapshots, the old key retired. A few

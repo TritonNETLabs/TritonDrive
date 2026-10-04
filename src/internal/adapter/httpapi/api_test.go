@@ -21,6 +21,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys/tangtest"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
@@ -446,6 +447,52 @@ func TestPrivateVolumeRoutes(t *testing.T) {
 	if string(got) != "hello" {
 		t.Fatalf("content = %q", got)
 	}
+}
+
+// TestTangRoutes: an administrator checks a Tang server's thumbprint, adds
+// it with their password and opts a private volume in (ADR-0048).
+func TestTangRoutes(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1"}}, http.StatusOK, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "secret", "profile": "single", "private": true}, http.StatusCreated, nil)
+	srv := tangtest.New(t)
+	thp := srv.Signing().Thumbprint()
+
+	var ts []server.TangServer
+	e.call("GET", "/api/tang", nil, http.StatusOK, &ts)
+	if ts == nil || len(ts) != 0 {
+		t.Fatalf("no Tang servers = %#v", ts)
+	}
+	var c server.TangCheck
+	e.call("POST", "/api/tang/check", map[string]string{"url": "ftp://tang"}, http.StatusBadRequest, nil)
+	e.call("POST", "/api/tang/check", map[string]string{"url": srv.URL}, http.StatusOK, &c)
+	if len(c.Thumbprints) != 1 || c.Thumbprints[0] != thp {
+		t.Fatalf("check = %+v", c)
+	}
+	e.call("POST", "/api/tang", map[string]string{"url": srv.URL, "thumbprint": thp, "password": "nope"}, http.StatusForbidden, nil)
+	e.call("POST", "/api/tang", map[string]string{"url": srv.URL, "thumbprint": "not-it", "password": "correct horse"}, http.StatusBadRequest, nil)
+	var added server.TangServer
+	e.call("POST", "/api/tang", map[string]string{"url": srv.URL, "thumbprint": thp, "password": "correct horse"}, http.StatusCreated, &added)
+	if added.URL != srv.URL || added.Answered == nil {
+		t.Fatalf("added = %+v", added)
+	}
+	e.call("POST", "/api/tang", map[string]string{"url": srv.URL, "thumbprint": thp, "password": "correct horse"}, http.StatusConflict, nil)
+
+	e.call("PUT", "/api/volumes/secret/tang", map[string]any{"servers": []string{added.ID}, "password": "nope"}, http.StatusForbidden, nil)
+	e.call("PUT", "/api/volumes/ghost/tang", map[string]any{"servers": []string{added.ID}, "password": "correct horse"}, http.StatusNotFound, nil)
+	e.call("PUT", "/api/volumes/secret/tang", map[string]any{"servers": []string{added.ID}, "password": "correct horse"}, http.StatusNoContent, nil)
+	e.call("GET", "/api/tang", nil, http.StatusOK, &ts)
+	if len(ts) != 1 || len(ts[0].Volumes) != 1 || ts[0].Volumes[0] != (server.TangVolume{Volume: "secret", Bound: true}) {
+		t.Fatalf("Tang servers = %+v", ts)
+	}
+	e.call("POST", "/api/tang/"+added.ID+"/trust", map[string]string{"thumbprint": thp, "password": "correct horse"}, http.StatusOK, nil)
+	e.call("DELETE", "/api/tang/"+added.ID, map[string]string{"password": "correct horse"}, http.StatusConflict, nil)
+	e.call("PUT", "/api/volumes/secret/tang", map[string]any{"servers": []string{}, "password": "correct horse"}, http.StatusNoContent, nil)
+	e.call("DELETE", "/api/tang/"+added.ID, map[string]string{"password": "nope"}, http.StatusForbidden, nil)
+	e.call("DELETE", "/api/tang/"+added.ID, map[string]string{"password": "correct horse"}, http.StatusNoContent, nil)
+	e.call("DELETE", "/api/tang/"+added.ID, map[string]string{"password": "correct horse"}, http.StatusNotFound, nil)
 }
 
 // TestServiceAccountRoutes: an administrator makes a service account and

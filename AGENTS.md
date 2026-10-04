@@ -254,14 +254,27 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Refusals are gRPC codes kubelet shows as `FailedMount`. Tests: a fake
   TritonDrive and mounter, csi-sanity's identity and node tests, and the
   bench's k8s suite on kind.
+- **Tang servers** (ADR-0048): `keys/tang.go` -- `ParseTangAdv` (a JWS
+  every listed signing key signed), `TangKey.Thumbprint` (RFC 7638, as
+  `tang-show-keys`), `TangBind` and `TangBinding.Recover` (McCallum-Relyea:
+  point addition through `crypto/elliptic`, every point checked with
+  `crypto/ecdh` first), `TangClient`; `keys/tangtest` is a Tang server for
+  tests. `server/tang.go`: the `tang_servers` setting (JSON: id, URL,
+  trusted signing keys, the holder's X25519 public key, the binding of its
+  private key, the volumes it opens); holder `tang:<id>` in `holdersOf`;
+  `tangLoop`, the fourth maintenance loop, asks each server at start and
+  every minute -- following `tangd-rotate-keys` through
+  `/adv/{thumbprint}`, binding again, or a new key pair if the old exchange
+  key is gone -- and opens locked volumes with `openAs`. Routes under
+  `/api/tang` and `PUT /api/volumes/{name}/tang`, each change with
+  `confirm`. Off unless an administrator adds a server and chooses a
+  volume. The bench's recovery suite runs Debian's tang (`test/e2e/tang`).
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
     the node's slot, a start that waits for a passphrase, disk encryption
     for the data directory.
-  - **Tang** (next): optional Tang servers that open a private volume with
-    no token at all, chosen per volume. Then, for Kubernetes (ADR-0047),
-    volumes a StorageClass makes, which needs an administrator's
-    credential in the cluster.
+  - **Kubernetes, what is left** (ADR-0047): volumes a StorageClass makes,
+    which needs an administrator's credential in the cluster.
   - **Private volumes, what is left** (ADR-0045): making a volume private,
     or not, after it is made (the vfs
     has `SwitchVolumeKey` from the master key). SMB calls a locked

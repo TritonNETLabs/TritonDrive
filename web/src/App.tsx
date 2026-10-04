@@ -112,7 +112,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       page = <Pool onChange={onChange} />;
       break;
     case "volumes":
-      page = <Volumes />;
+      page = <Volumes signIn={state.sign_in} />;
       break;
     case "files":
       page = <Files volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} snapshot={Number(route.query.get("snapshot")) || undefined} />;

@@ -106,6 +106,16 @@ services:
       - ../../deployments/kubernetes:/deployments/kubernetes:ro
     networks: [bench]
 
+  # A Tang server (ADR-0048), for the recovery suite: Debian's tang on port
+  # 80, at http://tang. The runner stops and starts it, and runs
+  # tang-show-keys and tangd-rotate-keys in it.
+  tang:
+    build:
+      context: tang
+    image: tritondrive-e2e-tang
+    profiles: [tang]
+    networks: [bench]
+
   # TritonDrive's CSI driver (ADR-0047), from this checkout: the k8s suite
   # loads its image into a kind cluster. Built, never started here.
   csi:

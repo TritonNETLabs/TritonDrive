@@ -95,6 +95,11 @@ the key, or every copy is wrong.
   current; every `FileKey` is re-wrapped (`Engine.Rewrap`, metadata only),
   every sealed secret sealed again and fresh metadata snapshots taken; then
   the old master key leaves the slots. Data keys and blocks stay.
+- Tang (ADR-0048): a secret bound to a Tang server's P-521 exchange key
+  (`keys.TangBind`) is recovered only through the server, which sees a
+  blinded key each time (`TangBinding.Recover`, `TangClient`); an
+  advertisement is a JWS checked against its own signing keys and those
+  trusted before (`ParseTangAdv`, `SignedBy`).
 - Private volumes (ADR-0045): a volume's own key wraps its files' DEKs
   (`crypto.WithKEK`), and is held in the ring only while the volume is
   open. It is sealed for each holder's X25519 public key (`keys.SealFor`):
@@ -176,6 +181,7 @@ mock providers.
 | The keeper (ADR-0044): a first start with and without a key file and with `TD_KEK`, a start stopped part way, the slot rules, a pool's slots adopted (from before key slots; tampered, refused), a new master key made current and the old retired | `TestKeeperFresh`, `TestKeeperMigrates`, `TestKeeperInterrupted`, `TestKeeperSlots`, `TestKeeperAdopt`, `TestKeeperAdoptLegacy`, `TestKeeperAdoptTampered`, `TestKeeperRotation`, `TestKeeperRetiresLegacy` |
 | A sealed value names the KEK that sealed it | `TestSealBytesAndStorelessEngine` |
 | Private volumes (ADR-0045): a key sealed for one public key and bound to its AAD, opened by no other; a password's key pair; a key added to a ring and removed, the current one kept; the keeper's holders and the slot a secret opens; a file key wrapped by the KEK the context names; a service account's token read back as typed, and not taken for a recovery key (ADR-0046) | `TestSealFor`, `TestPasswordKey`, `TestRingWrapWithAndRemove`, `TestKeeperHolders`, `TestWithKEK`, `TestServiceTokenText` |
+| Tang (ADR-0048): an advertisement's keys, their thumbprints as go-jose makes them, signatures by its own keys and no others; a changed payload, a foreign signer, no exchange key refused; a secret bound without the server and recovered through it, each request blinded afresh; another AAD, a changed binding, another server, a point off the curve, the server down refused; after a rotation the old binding recovered and the new keys signed by the old, refused once the old keys are deleted; against tangd itself | `TestTangAdv`, `TestTangAdvRefused`, `TestTangRecover`, `TestTangRotation`, `TestTangInterop` (`TD_TANG_URL`) |
 | Blob round trip at every size boundary | `TestBlobRoundTrip` |
 | Blob tampering: header, frames, order, truncation, extension | `TestBlobTamperDetected`, `FuzzOpenBlob` |
 | Blob file helpers leave nothing on failure | `TestSealFileHelpers` |

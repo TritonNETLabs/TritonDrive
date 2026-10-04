@@ -603,8 +603,9 @@ for everyone and every protocol, when someone who holds its key signs in
 with a password, or opens it from its card:
 
 - **Who holds it**: its members -- the users its shares give access to, and
-  those its shares' NFS clients act as -- every administrator, and this
-  machine's recovery keys and passphrases.
+  those its shares' NFS clients act as -- every administrator, this
+  machine's recovery keys and passphrases, and the Tang servers you chose
+  for it (below).
 - **What opens it**: a member's or an administrator's sign-in with their
   password, to the web app or to a share over WebDAV or SFTP; *Open* on its
   card, with your password or, as an administrator, a recovery key or
@@ -698,6 +699,44 @@ to yet (open it once), a share it is not a member of. Put the right token
 in the Secret: kubelet's next try reads it. After *Make a new token*,
 running pods keep their mounts until TritonDrive next restarts; update the
 Secret before then.
+
+### Opening with no one there: Tang servers
+
+A **Tang server** on your network (ADR-0048) can open the private volumes
+you choose whenever TritonDrive starts, with nobody signing in and no token
+sent: the way clevis opens an encrypted disk at boot. The volume stays
+locked where the server can't be reached -- a stolen machine, or the
+clouds and a copy of the data elsewhere.
+
+That is weaker than a password: anyone who starts TritonDrive's data where
+the server answers opens the volume. Choose it for volumes whose threat is
+the machine or its disks taken away, not someone on your network.
+
+1. Run Tang on another machine: `apt install tang` (Debian, Ubuntu) or
+   `dnf install tang` (Fedora, RHEL), then `systemctl enable --now
+   tangd.socket`. It listens on port 80.
+2. *Settings → Tang servers → Add Tang server*: its address
+   (`http://tang.example.lan`), then *Check*. On the Tang server, run
+   `tang-show-keys` (with its port, if not 80): add it only if it prints
+   the thumbprint shown. Your password confirms it.
+3. In a private volume's menu, *Tang servers*: tick the server. The volume
+   must be open for the server to get its copy of the key: its card says
+   *Opens through Tang* once it has.
+
+TritonDrive asks each server at start and every minute. Settings shows
+whether it answers. While it doesn't, the volume stays locked, and opens a
+minute or so after the server is back.
+
+Rotate Tang's keys with `tangd-rotate-keys`, and wait a few minutes before
+deleting the old (hidden) keys: TritonDrive moves to the new ones at its
+next asking, trusting them because the old keys signed them. If the old
+keys go first, each volume needs opening once more. If the server's keys
+are replaced outright, Settings says its keys changed: *Check its keys*
+compares the new thumbprint as when adding it.
+
+Unticking a server takes its copy of the key away, and the volume gets a
+new key the next time it is open. A server that opens a volume can't be
+removed until no volume uses it.
 
 ## Move to a new machine, or recover from a lost one
 

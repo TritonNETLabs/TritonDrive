@@ -1,10 +1,11 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { Cloud, KeyRound, LogOut, Monitor, Moon, Palette, Sun } from "lucide-react";
+import { Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
+import { TangServers } from "./Tang";
 import { S3Keys } from "./S3Keys";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
@@ -81,6 +82,15 @@ export function Settings({
             subtitle="Everything in the pool is encrypted with a master key, kept here in key slots. A recovery key or passphrase opens it on a new machine if this one is lost."
           >
             <KeySlots user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />
+          </Section>
+        )}
+        {user.admin && (
+          <Section
+            icon={Network}
+            title="Tang servers"
+            subtitle="A Tang server on your network opens the private volumes you choose when TritonDrive starts, with no one signing in. Optional: without one, a person or a service account opens them."
+          >
+            <TangServers user={user} signIn={signIn} />
           </Section>
         )}
         <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}${user.sso && signIn.sso ? ` through ${signIn.sso}` : ""}.`}>

@@ -160,6 +160,12 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/keys/passphrase", a.addPassphrase)
 	auth("DELETE /api/keys/slots/{id}", a.removeKeySlot)
 	auth("POST /api/keys/rotate", a.rotateKeys)
+	auth("GET /api/tang", a.tangServers)
+	auth("POST /api/tang/check", a.checkTang)
+	auth("POST /api/tang", a.addTang)
+	auth("POST /api/tang/{id}/trust", a.trustTang)
+	auth("DELETE /api/tang/{id}", a.removeTang)
+	auth("PUT /api/volumes/{name}/tang", a.setVolumeTang)
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
@@ -455,6 +461,65 @@ func (a *API) removeKeySlot(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &body) {
 		c, _ := r.Cookie(CookieName)
 		a.respond(w, r, 0, nil, a.S.RemoveKeySlot(r.Context(), c.Value, body.Password, r.PathValue("id")))
+	}
+}
+
+// ---- Tang servers (ADR-0048) -----------------------------------------------------------
+
+// tangRequest carries a Tang server's address and signing key's
+// thumbprint, and the proof a change asks for, as keySlotRequest does.
+type tangRequest struct {
+	Password   string   `json:"password"`
+	URL        string   `json:"url"`
+	Thumbprint string   `json:"thumbprint"`
+	Servers    []string `json:"servers"`
+}
+
+func (a *API) tangServers(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.TangServers(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) checkTang(w http.ResponseWriter, r *http.Request) {
+	var body tangRequest
+	if decode(w, r, &body) {
+		v, err := a.S.CheckTang(r.Context(), body.URL)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) addTang(w http.ResponseWriter, r *http.Request) {
+	var body tangRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		v, err := a.S.AddTang(r.Context(), c.Value, body.Password, body.URL, body.Thumbprint)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+func (a *API) trustTang(w http.ResponseWriter, r *http.Request) {
+	var body tangRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		v, err := a.S.TrustTang(r.Context(), c.Value, body.Password, r.PathValue("id"), body.Thumbprint)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) removeTang(w http.ResponseWriter, r *http.Request) {
+	var body tangRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		a.respond(w, r, 0, nil, a.S.RemoveTang(r.Context(), c.Value, body.Password, r.PathValue("id")))
+	}
+}
+
+// setVolumeTang chooses the Tang servers that open a private volume.
+func (a *API) setVolumeTang(w http.ResponseWriter, r *http.Request) {
+	var body tangRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName)
+		a.respond(w, r, 0, nil, a.S.SetVolumeTang(r.Context(), c.Value, body.Password, r.PathValue("name"), body.Servers))
 	}
 }
 

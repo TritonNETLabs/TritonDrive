@@ -98,9 +98,10 @@ func sealVolumeKeys(volume string, ks map[string][]byte, holders map[string][]by
 }
 
 // holdersOf says who should hold a private volume's key, with their public
-// keys: its members and the administrators with a key pair, and this
-// node's recovery keys and passphrases. A member without a key pair -- no
-// password yet -- gets a copy once they have one.
+// keys: its members and the administrators with a key pair, this node's
+// recovery keys and passphrases, and the Tang servers that open it
+// (ADR-0048). A member without a key pair -- no password yet -- gets a
+// copy once they have one.
 func (s *Server) holdersOf(tx systemstore.Tx, volume string) (map[string][]byte, error) {
 	users, err := tx.Users()
 	if err != nil {
@@ -129,6 +130,9 @@ func (s *Server) holdersOf(tx systemstore.Tx, volume string) (map[string][]byte,
 		for _, h := range k.Holders() {
 			out[slotHolder(h.Slot.ID)] = h.Public
 		}
+	}
+	if err := tangHoldersOf(tx, volume, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -177,6 +181,11 @@ func (s *Server) CreatePrivateVolume(ctx context.Context, name, profile string, 
 	s.priv.mu.Lock()
 	defer s.priv.mu.Unlock()
 	err = s.update(ctx, func(tx systemstore.Tx) error {
+		// A deleted volume of the same name is no longer any Tang server's
+		// to open.
+		if err := forgetTang(tx, name); err != nil {
+			return err
+		}
 		holders, err := s.holdersOf(tx, name)
 		if err != nil {
 			return err
@@ -751,6 +760,9 @@ func (s *Server) forgetVolumeKeys(ctx context.Context, name string) error {
 	s.priv.mu.Unlock()
 	return s.update(ctx, func(tx systemstore.Tx) error {
 		if err := tx.DeleteVolumeKeys(name, "", ""); err != nil {
+			return err
+		}
+		if err := forgetTang(tx, name); err != nil {
 			return err
 		}
 		return tx.DeleteSetting(volumeKeyChange + name)

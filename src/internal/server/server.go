@@ -192,6 +192,7 @@ type Server struct {
 	changes notifier    // users, shares and SMB passwords
 	access  accessCache // what share requests ask, until a change
 	priv    privateVolumes
+	tang    tangState // Tang servers' answers (ADR-0048)
 }
 
 // Open opens a node's control plane, creating its database on first use,

@@ -18,7 +18,9 @@
 #                                     revoked credentials, TritonDrive
 #                                     killed, more lost than tolerated
 #   ./run.sh recovery                 a lost machine: a new one with the
-#                                     recovery key imports the pool
+#                                     recovery key imports the pool; private
+#                                     volumes after a restart, opened by a
+#                                     person, a service account, a Tang server
 #   ./run.sh k8s                      TritonDrive's CSI driver in a kind
 #                                     cluster: a pod's private volume
 #                                     through a restart, tokens refused
@@ -68,7 +70,7 @@ report=reports/$E2E_RUN
 mkdir -p "$report/logs"
 
 dc="docker compose"
-profiles="--profile client --profile conformance --profile k8s"
+profiles="--profile client --profile conformance --profile k8s --profile tang"
 # The k8s suite's kind cluster, if a run left it: its node is on the bench
 # network, which compose cannot remove while it is.
 kind_node=tritondrive-e2e-k8s-control-plane
@@ -83,6 +85,10 @@ smoke | speed | pool | losses | recovery | k8s)
 	$dc --profile client build
 	$dc up -d --wait cloudsim tritond
 	services="tritond cloudsim"
+	if [ "$suite" = recovery ]; then
+		$dc --profile tang up -d --build --wait tang
+		services="$services tang"
+	fi
 	echo "== the scenarios ($pattern)"
 	run() { $dc run --rm client go test -count=1 -timeout 240m -v -run "$pattern" -skip "${E2E_SKIP:-^$}" ./scenarios/; }
 	;;
@@ -108,7 +114,7 @@ for s in $services; do
 done
 if [ -z "${E2E_KEEP:-}" ]; then
 	docker rm -f -v $kind_node >/dev/null 2>&1 || true
-	$dc down >/dev/null 2>&1 || true
+	$dc $profiles down >/dev/null 2>&1 || true
 fi
 
 if [ "$suite" = conformance ]; then

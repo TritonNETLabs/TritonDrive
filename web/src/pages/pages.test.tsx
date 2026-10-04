@@ -1147,6 +1147,7 @@ describe("Settings and Dashboard", () => {
     let slots: KeySlot[] = [nodeSlot];
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "old-id", configured: true, redirect_url: "https://nas/api/oauth/google/callback" },
+      "GET /api/tang": [],
       "PUT /api/settings/google": undefined,
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: true, slots, saved: true }),
       "POST /api/keys/recovery": (b: unknown) => {
@@ -1198,6 +1199,7 @@ describe("Settings and Dashboard", () => {
     let slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: "2026-12-01T00:00:00Z" }];
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/tang": [],
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: false, slots, saved: false }),
       "POST /api/keys/passphrase": (b: unknown) => {
         const slot: KeySlot = { id: "p1", kind: "passphrase", label: (b as { label: string }).label, created: new Date().toISOString() };
@@ -1242,6 +1244,7 @@ describe("Settings and Dashboard", () => {
     const slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: then }];
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/tang": [],
       "GET /api/keys": () => {
         gets++;
         return { current: "m2", older: ["m1"], legacy: false, slots, saved: true, rotation };
@@ -1283,6 +1286,7 @@ describe("Settings and Dashboard", () => {
     let fresh = false;
     fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/google/callback" },
+      "GET /api/tang": [],
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
       "POST /api/keys/recovery": (b: unknown) => {
         expect(b).toEqual({ label: "" });
@@ -1313,7 +1317,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("shows a failed confirmation, and hides administrator settings from share users", async () => {
-    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
     expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
     unmount();
@@ -1324,7 +1328,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("warns when there is no public URL, and signs out", async () => {
-    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "POST /api/logout": undefined });
+    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "POST /api/logout": undefined });
     const onSignOut = vi.fn();
     render(<Settings user={localAdmin} onSignOut={onSignOut} />);
     expect(await screen.findByText(/Set the server's public URL/)).toBeInTheDocument();

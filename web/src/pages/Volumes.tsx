@@ -1,7 +1,8 @@
 import { type FormEvent, useState } from "react";
-import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, Network, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
-import { api, type Profile, type Volume } from "../api";
+import { hostOf, VolumeTang } from "./Tang";
+import { api, type Profile, type SignIn, type Volume } from "../api";
 import {
   Badge,
   Button,
@@ -24,11 +25,16 @@ import { formatBytes, formatFree, formatTime, parseSize } from "../format";
 
 const profileTone: Record<string, "neutral" | "accent" | "ok"> = { single: "neutral", mirror: "ok", mirror3: "ok", parity: "accent", parity2: "accent" };
 
-/** Volumes creates and manages the pool's volumes. */
-export function Volumes() {
+/** Volumes creates and manages the pool's volumes. signIn says how a
+ * change that asks for proof again gets it. */
+export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
   const volumes = useLoad(() => api.volumes());
   const profiles = useLoad(() => api.profiles());
   const pool = useLoad(() => api.pool());
+  // The Tang servers that open private volumes (ADR-0048): extra, so an
+  // error leaves the page as it is.
+  const tang = useLoad(() => api.tangServers());
+  const [choosingTang, setChoosingTang] = useState<Volume | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<Volume | null>(null);
   const [deleting, setDeleting] = useState<Volume | null>(null);
@@ -62,6 +68,8 @@ export function Volumes() {
           {volumes.data.map((v) => {
             const pr = profiles.data?.find((p) => p.name === v.profile);
             const total = v.quota > 0 ? v.quota : v.free >= 0 ? v.used + v.free : 0;
+            const through = v.private ? (tang.data ?? []).filter((t) => t.volumes.some((x) => x.volume === v.name)) : [];
+            const bound = through.some((t) => t.volumes.some((x) => x.volume === v.name && x.bound));
             return (
               <article key={v.name} className="card item-card" aria-label={v.name}>
                 <div className="item-head">
@@ -88,6 +96,7 @@ export function Volumes() {
                     items={[
                       v.private && v.locked && { label: "Open", icon: KeyRound, onSelect: () => setOpening(v) },
                       v.private && !v.locked && { label: "Lock", icon: Lock, onSelect: () => setLocking(v) },
+                      v.private && { label: "Tang servers", icon: Network, onSelect: () => setChoosingTang(v) },
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
                       { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
                       { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
@@ -114,6 +123,16 @@ export function Volumes() {
                       Snapshots
                     </Button>
                   </div>
+                )}
+                {through.length > 0 && (
+                  <span
+                    className="muted small row"
+                    style={{ gap: 6 }}
+                    title={bound ? "When TritonDrive starts, the server's answer opens it." : "Its key is sealed for the server the next time someone opens it."}
+                  >
+                    <Network size={14} aria-hidden />
+                    {bound ? `Opens through Tang: ${through.map((t) => hostOf(t.url)).join(", ")}` : "Opens through Tang once it's next open"}
+                  </span>
                 )}
                 <div className="spread">
                   <span className="muted small row" style={{ gap: 6 }}>
@@ -150,6 +169,7 @@ export function Volumes() {
       {snapshots && <SnapshotsDialog volume={snapshots} onClose={() => setSnapshots(null)} onSaved={volumes.reload} />}
       {opening && <OpenVolume volume={opening.name} onClose={() => setOpening(null)} onOpened={volumes.reload} />}
       {locking && <LockVolume volume={locking} onClose={() => setLocking(null)} onLocked={volumes.reload} />}
+      {choosingTang && <VolumeTang volume={choosingTang} servers={tang.data ?? []} signIn={signIn} onClose={() => setChoosingTang(null)} onSaved={tang.reload} />}
     </>
   );
 }
