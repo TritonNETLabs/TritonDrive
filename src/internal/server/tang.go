@@ -242,22 +242,32 @@ func (s *Server) AddTang(ctx context.Context, token, password, raw, thp string) 
 	if err := s.confirm(ctx, token, password, "add a Tang server"); err != nil {
 		return TangServer{}, err
 	}
-	u, err := tangURL(raw)
+	t, err := s.addTang(ctx, raw, thp)
 	if err != nil {
 		return TangServer{}, err
+	}
+	s.syncWays(ctx) // at Your network, it unlocks the node (ADR-0049)
+	return s.tangInfo(ctx, t.ID)
+}
+
+// addTang adds a Tang server, for AddTang and for TD_TANG.
+func (s *Server) addTang(ctx context.Context, raw, thp string) (tangServer, error) {
+	u, err := tangURL(raw)
+	if err != nil {
+		return tangServer{}, err
 	}
 	adv, err := s.tangAdv(ctx, u)
 	if err != nil {
-		return TangServer{}, err
+		return tangServer{}, err
 	}
 	if _, ok := trustedBy(adv, thp); !ok {
-		return TangServer{}, invalid("%s's signing keys are %s, not %q: compare with tang-show-keys on the server", u, strings.Join(thumbprints(adv.Signing), ", "), thp)
+		return tangServer{}, invalid("%s's signing keys are %s, not %q: compare with tang-show-keys on the server", u, strings.Join(thumbprints(adv.Signing), ", "), thp)
 	}
 	id := make([]byte, 8)
 	rand.Read(id)
 	t := tangServer{ID: hex.EncodeToString(id), URL: u, Trusted: adv.Signing, Volumes: []string{}, Added: s.now()}
 	if t.Public, t.Binding, err = s.bindTang(ctx, u, t.ID, adv.Exchange[0]); err != nil {
-		return TangServer{}, err
+		return tangServer{}, err
 	}
 	err = s.update(ctx, func(tx systemstore.Tx) error {
 		ts, err := tangServers(tx)
@@ -270,11 +280,11 @@ func (s *Server) AddTang(ctx context.Context, token, password, raw, thp string) 
 		return setTangServers(tx, append(ts, t))
 	})
 	if err != nil {
-		return TangServer{}, err
+		return tangServer{}, err
 	}
 	s.tangDone(t, nil)
 	s.log.Info("Tang server added", "tang", t.ID, "url", u, "thumbprints", thumbprints(t.Trusted))
-	return s.tangInfo(ctx, t.ID)
+	return t, nil
 }
 
 // TrustTang trusts a Tang server's signing key with thumbprint thp, once
@@ -317,7 +327,8 @@ func (s *Server) TrustTang(ctx context.Context, token, password, id, thp string)
 	return s.tangInfo(ctx, id)
 }
 
-// RemoveTang removes a Tang server that opens no volume.
+// RemoveTang removes a Tang server that opens no volume, unless it is the
+// last one the Your network level unlocks with (ADR-0049).
 func (s *Server) RemoveTang(ctx context.Context, token, password, id string) error {
 	if err := s.confirm(ctx, token, password, "remove a Tang server"); err != nil {
 		return err
@@ -333,6 +344,8 @@ func (s *Server) RemoveTang(ctx context.Context, token, password, id string) err
 			return fmt.Errorf("%w: no Tang server %s", ErrNotFound, id)
 		case len(ts[i].Volumes) > 0:
 			return fmt.Errorf("%w: %s opens %s; stop that first", ErrConflict, ts[i].URL, strings.Join(ts[i].Volumes, ", "))
+		case len(ts) == 1 && s.Level() == keys.LevelNetwork:
+			return refused("It's the only Tang server the Your network level unlocks with. Change the level first.")
 		}
 		return setTangServers(tx, slices.Delete(ts, i, i+1))
 	})
@@ -343,6 +356,7 @@ func (s *Server) RemoveTang(ctx context.Context, token, password, id string) err
 	delete(s.tang.status, id)
 	s.tang.mu.Unlock()
 	s.log.Info("Tang server removed", "tang", id)
+	s.syncWays(ctx)
 	return nil
 }
 
@@ -478,6 +492,9 @@ func (s *Server) tangLoop(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.tangTick(ctx)
+		if s.tangPinsMissing(ctx) {
+			s.applySecurity(ctx) // TD_TANG's servers, again (ADR-0049)
+		}
 		select {
 		case <-ctx.Done():
 			return

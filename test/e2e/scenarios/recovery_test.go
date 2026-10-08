@@ -2,7 +2,9 @@ package scenarios
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -375,6 +377,161 @@ func TestRecoveryTangAfterARestart(t *testing.T) {
 	if got := server(); got.Error != "" || got.Untrusted || !got.Volumes[0].Bound {
 		r.Errorf("Settings at the end: %+v", got)
 	}
+}
+
+// TestRecoveryLevels: the security level (ADR-0049). Files are written to
+// the bench's share, set up through the API alone and so at Automatic. A
+// recovery key is added and the level raised to Your network, with the
+// bench's Tang server: the key file's slot goes and the master key is
+// replaced. Killed and started again, TritonDrive unlocks through Tang with
+// nobody there, measured from the restart, and NFS 4.2 reads every file.
+// Then the Tang server is stopped and TritonDrive killed and started again:
+// it stays locked, the API refuses with node_locked, and an NFS 4.2 read
+// started meanwhile waits. The administrator's sign-in unlocks it, as the
+// locked page does: the read finishes, every file right, measured from the
+// sign-in. Back at Automatic, a restart unlocks by itself again.
+func TestRecoveryLevels(t *testing.T) {
+	r := bench.Start(t, "recovery", "security level", "restarts")
+	ctx := r.Ctx
+	set, err := runner.MakeSet(r.Dir("levels"), numbered("levels", 10, bench.Size(1<<20)))
+	if err != nil {
+		r.Fatalf("the data set: %v", err)
+	}
+	r.Measure("write the share through the web app", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return r.B.WebApp().Put(ctx, runner.Job{Local: set.Dir, Remote: "levels", Names: set.Names(), Streams: 4})
+	})
+	if _, err := r.B.Settle(ctx, 10*time.Minute); err != nil {
+		r.Fatalf("settling: %v", err)
+	}
+	sec, err := r.B.SecurityLevel(ctx)
+	if err != nil || sec.Level != "automatic" || sec.Env {
+		r.Fatalf("the level of a node set up through the API: %+v, %v", sec, err)
+	}
+	slots := func(when string, want ...string) {
+		r.T.Helper()
+		got, err := r.B.SlotKinds(ctx)
+		r.Record(runner.Measure{What: fmt.Sprintf("key slots %s: %s", when, strings.Join(got, ", "))})
+		if err != nil || !slices.Equal(got, want) {
+			r.Errorf("key slots %s: %v, %v; want %v", when, got, err, want)
+		}
+	}
+	reads := func(what string, c runner.Client) {
+		r.T.Helper()
+		var o runner.Outcome
+		r.Measure(what, len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+			var err error
+			o, err = r.B.ReadEachWith(ctx, c, set, "levels")
+			return nil, err
+		})
+		if len(o.Right) != len(set.Files) {
+			r.Errorf("%s: %s", what, o)
+		}
+	}
+
+	// Your network, with the Tang server TestRecoveryTangAfterARestart
+	// added: refused without a recovery key, then taken.
+	if list, err := r.B.TangServers(ctx); err != nil || len(list) == 0 {
+		if _, err := r.B.AddTang(ctx); err != nil {
+			r.Fatalf("adding the Tang server: %v", err)
+		}
+	}
+	if _, err := r.B.SetSecurity(ctx, "network"); err == nil || !strings.Contains(err.Error(), "save a recovery key first") {
+		r.Errorf("Your network with no recovery key: %v", err)
+	}
+	if _, err := r.B.AddRecoveryKey(ctx); err != nil {
+		r.Fatalf("adding a recovery key: %v", err)
+	}
+	r.Measure("raise the level to Your network, the master key replaced", 0, 0, func() (runner.Ops, error) {
+		_, err := r.B.SetSecurity(ctx, "network")
+		return nil, err
+	})
+	if sec, err := r.B.SecurityLevel(ctx); err != nil || sec.Level != "network" || sec.Wanted != nil {
+		r.Fatalf("after raising it: %+v, %v", sec, err)
+	}
+	slots("at Your network", "admin", "recovery", "tang")
+
+	restarted := time.Now()
+	if err := r.B.KillAndStart(ctx); err != nil {
+		r.Fatalf("killing TritonDrive and starting it again: %v", err)
+	}
+	if took, err := r.B.WaitUnlocked(ctx, 3*time.Minute); err != nil {
+		r.Errorf("unlocking through Tang: %v", err)
+	} else {
+		r.Record(runner.Measure{What: fmt.Sprintf("killed and started again at Your network: unlocked through Tang %.1f s after the restart (%.1f s after it answered), nobody signing in",
+			time.Since(restarted).Seconds(), took.Seconds())})
+	}
+	reads("NFS 4.2 reads every file, unlocked through Tang", r.B.NFSKernel(t, "4.2"))
+
+	// The Tang server stopped: locked until the administrator signs in. An
+	// NFS client waits meanwhile.
+	if err := r.B.StopTang(ctx); err != nil {
+		r.Fatalf("stopping the Tang server: %v", err)
+	}
+	if err := r.B.KillAndStart(ctx); err != nil {
+		r.Fatalf("killing TritonDrive and starting it again, the Tang server stopped: %v", err)
+	}
+	time.Sleep(30 * time.Second)
+	st, err := r.B.State(ctx)
+	r.Record(runner.Measure{What: fmt.Sprintf("30 s after the restart, the Tang server stopped: locked %v, level %s", st.Locked, st.Level)})
+	if err != nil || !st.Locked || st.Level != "network" {
+		r.Errorf("with the Tang server stopped: %+v, %v", st, err)
+	}
+	var apiErr *runner.APIError
+	if err := r.B.API(ctx, "GET", "/api/volumes", nil, nil); !errors.As(err, &apiErr) || apiErr.Status != 503 || !strings.Contains(apiErr.Body, "node_locked") {
+		r.Errorf("the API while locked: %v", err)
+	}
+	type result struct {
+		o   runner.Outcome
+		err error
+	}
+	done := make(chan result, 1)
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	nfs := r.B.NFSKernelAs(t, "4.2", "locked")
+	go func() {
+		o, err := r.B.ReadEachWith(readCtx, nfs, set, "levels")
+		done <- result{o, err}
+	}()
+	select {
+	case got := <-done:
+		r.Errorf("an NFS 4.2 read while locked finished: %s, %v", got.o, got.err)
+	case <-time.After(20 * time.Second):
+		r.Record(runner.Measure{What: "an NFS 4.2 read started while locked: still waiting 20 s on"})
+	}
+	unlocked := time.Now()
+	if err := r.B.Unlock(ctx); err != nil {
+		r.Fatalf("the administrator's sign-in: %v", err)
+	}
+	if _, err := r.B.WaitUnlocked(ctx, time.Minute); err != nil {
+		r.Errorf("after the sign-in: %v", err)
+	}
+	select {
+	case got := <-done:
+		r.Record(runner.Measure{What: fmt.Sprintf("the waiting NFS 4.2 read: %s, %.1f s after the administrator signed in", got.o, time.Since(unlocked).Seconds())})
+		if got.err != nil || len(got.o.Right) != len(set.Files) {
+			r.Errorf("the NFS 4.2 read that waited: %s, %v", got.o, got.err)
+		}
+	case <-readCtx.Done():
+		r.Errorf("the NFS 4.2 read that waited did not finish after the sign-in")
+	}
+	if err := r.B.StartTang(ctx); err != nil {
+		r.Fatalf("starting the Tang server again: %v", err)
+	}
+
+	// Back to Automatic: the key file again, and a restart unlocks by
+	// itself.
+	r.Measure("lower the level to Automatic", 0, 0, func() (runner.Ops, error) {
+		_, err := r.B.SetSecurity(ctx, "automatic")
+		return nil, err
+	})
+	slots("at Automatic", "node", "recovery")
+	r.Measure("kill TritonDrive and start it again at Automatic", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	if st, err := r.B.State(ctx); err != nil || st.Locked || st.Level != "automatic" {
+		r.Errorf("at Automatic after a restart: %+v, %v", st, err)
+	}
+	reads("NFS 4.2 reads every file, back at Automatic", r.B.NFSKernel(t, "4.2"))
 }
 
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot

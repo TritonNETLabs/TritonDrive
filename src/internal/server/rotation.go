@@ -80,48 +80,74 @@ func (s *Server) RotateKeys(ctx context.Context, token, password string) (KeyRot
 	if err := s.confirm(ctx, token, password, "rotate the master key"); err != nil {
 		return KeyRotation{}, err
 	}
+	if k.Locked() {
+		return KeyRotation{}, ErrLocked
+	}
 	s.rotMu.Lock()
 	defer s.rotMu.Unlock()
 	if s.rotation != nil && s.rotation.Running {
 		return *s.rotation, fmt.Errorf("%w: the master key is being rotated already", ErrConflict)
 	}
-	rec, ok, err := s.rotationRecord(ctx)
-	if err != nil {
+	if err := s.beginRotation(ctx); err != nil {
 		return KeyRotation{}, err
 	}
+	return *s.rotation, nil
+}
+
+// beginRotation starts a rotation, or goes on with the one recorded.
+// Called with rotMu held.
+func (s *Server) beginRotation(ctx context.Context) error {
+	rec, ok, err := s.rotationRecord(ctx)
+	if err != nil {
+		return err
+	}
 	if !ok {
-		id, err := k.AddMaster()
+		id, err := s.cfg.Keeper.AddMaster()
 		if err != nil {
-			return KeyRotation{}, err
+			return err
 		}
 		rec = rotationRecord{To: id, Started: s.now()}
 		raw, _ := json.Marshal(rec)
-		if err := s.setSetting(ctx, keyRotation, raw); err != nil {
-			return KeyRotation{}, err
+		err = s.update(ctx, func(tx systemstore.Tx) error {
+			if err := tx.SetSetting(keyRotation, raw); err != nil {
+				return err
+			}
+			// Ways in that went before it are covered: the new master key
+			// was never sealed for them (ADR-0049).
+			return tx.DeleteSetting(rotationWanted)
+		})
+		if err != nil {
+			return err
 		}
 		s.log.Info("master key rotation started", "new", id)
 	} else {
 		s.log.Info("master key rotation goes on", "new", rec.To)
 	}
 	s.startRotation(rec)
-	return *s.rotation, nil
+	return nil
 }
 
-// resumeRotation goes on with a rotation a restart stopped.
+// resumeRotation goes on with a rotation a restart stopped, or starts the
+// one a way in that went asked for (ADR-0049).
 func (s *Server) resumeRotation(ctx context.Context) {
 	if s.cfg.Keeper == nil {
 		return
 	}
-	rec, ok, err := s.rotationRecord(ctx)
+	_, ok, err := s.rotationRecord(ctx)
+	var wanted bool
+	if err == nil {
+		_, wanted, err = s.setting(ctx, rotationWanted)
+	}
 	if err != nil {
 		s.log.Warn("reading the master key rotation under way failed", "err", err)
 		return
 	}
-	if ok {
+	if ok || wanted {
 		s.rotMu.Lock()
 		defer s.rotMu.Unlock()
-		s.log.Info("master key rotation goes on after a restart", "new", rec.To)
-		s.startRotation(rec)
+		if err := s.beginRotation(ctx); err != nil {
+			s.log.Warn("the master key rotation did not go on after a restart", "err", err)
+		}
 	}
 }
 
@@ -149,6 +175,13 @@ func (s *Server) startRotation(rec rotationRecord) {
 		}
 		s.rotation.Stage = RotateDone
 		s.log.Info("master key rotated", "rewrapped", s.rotation.Rewrapped, "resealed", s.rotation.Resealed, "retired", s.rotation.Retired)
+		// A way in went meanwhile: the new master key was sealed for it
+		// too, so another rotation follows (ADR-0049).
+		if _, wanted, err := s.setting(s.bg, rotationWanted); err == nil && wanted && s.bg.Err() == nil {
+			if err := s.beginRotation(s.bg); err != nil {
+				s.log.Warn("the master key rotation that follows did not start; it is tried again at the next start", "err", err)
+			}
+		}
 	}()
 }
 

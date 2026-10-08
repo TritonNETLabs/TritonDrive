@@ -160,6 +160,8 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 	}
 	if admin {
 		s.privateChanged(ctx) // administrators hold every private volume's key
+	} else {
+		s.syncWays(ctx) // they may unlock the node (ADR-0049)
 	}
 	return toUser(u), nil
 }
@@ -230,6 +232,9 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 			} else if n <= 1 {
 				return fmt.Errorf("%w: %s is the last administrator", ErrConflict, name)
 			}
+			if err := s.keepsAdminWay(tx, name); err != nil {
+				return err
+			}
 			// Share users do not sign in to the web application.
 			if err := tx.DeleteSessions(systemstore.SessionFilter{UserID: cur.ID}); err != nil {
 				return err
@@ -258,6 +263,9 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 				return err
 			} else if n <= 1 {
 				return fmt.Errorf("%w: %s is the last administrator", ErrConflict, name)
+			}
+			if err := s.keepsAdminWay(tx, name); err != nil {
+				return err
 			}
 		}
 		return tx.DeleteUser(u.ID)
@@ -414,7 +422,7 @@ func (s *Server) Authenticate(ctx context.Context, name, password string) error 
 	e, ok := s.authCache[name]
 	s.authMu.Unlock()
 	if ok && now.Before(e.expires) && subtle.ConstantTimeCompare(e.sum[:], sum[:]) == 1 {
-		if s.priv.anyLocked.Load() {
+		if s.priv.anyLocked.Load() || s.Locked() {
 			s.signedIn(ctx, name, password)
 		}
 		return nil

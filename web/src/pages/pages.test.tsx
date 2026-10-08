@@ -1148,6 +1148,7 @@ describe("Settings and Dashboard", () => {
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "old-id", configured: true, redirect_url: "https://nas/api/oauth/google/callback" },
       "GET /api/tang": [],
+      "GET /api/security": { level: "automatic", also: [], env: false },
       "PUT /api/settings/google": undefined,
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: true, slots, saved: true }),
       "POST /api/keys/recovery": (b: unknown) => {
@@ -1200,6 +1201,7 @@ describe("Settings and Dashboard", () => {
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
+      "GET /api/security": { level: "automatic", also: [], env: false },
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: false, slots, saved: false }),
       "POST /api/keys/passphrase": (b: unknown) => {
         const slot: KeySlot = { id: "p1", kind: "passphrase", label: (b as { label: string }).label, created: new Date().toISOString() };
@@ -1245,6 +1247,7 @@ describe("Settings and Dashboard", () => {
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
+      "GET /api/security": { level: "automatic", also: [], env: false },
       "GET /api/keys": () => {
         gets++;
         return { current: "m2", older: ["m1"], legacy: false, slots, saved: true, rotation };
@@ -1287,6 +1290,7 @@ describe("Settings and Dashboard", () => {
     fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/google/callback" },
       "GET /api/tang": [],
+      "GET /api/security": { level: "automatic", also: [], env: false },
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
       "POST /api/keys/recovery": (b: unknown) => {
         expect(b).toEqual({ label: "" });
@@ -1317,7 +1321,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("shows a failed confirmation, and hides administrator settings from share users", async () => {
-    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/security": { level: "automatic", also: [], env: false }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
     expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
     unmount();

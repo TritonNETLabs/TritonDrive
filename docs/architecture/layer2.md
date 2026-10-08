@@ -25,7 +25,7 @@ first sketch.
 | L2-R6 | **Read** any byte range, fetching only the frames that cover it; on an authentication failure, re-read the whole block — which Layer 1 verifies and heals — before giving up (ADR-0007). A reader that moves forward fetches ahead (`ReadAhead`, ADR-0018): a window of frames doubling up to the rest of the block, so a file read sequentially in small pieces costs about one request per block. Once the window is a whole block, the next `PrefetchBlocks` (4) blocks are asked of a store that is a `blockstore.Prefetcher`, to be fetched in the background, then one more per block; closing the reader cancels them (ADR-0023). |
 | L2-R7 | **Copy-on-write updates**: overwrite a range, extend, or truncate a file by rewriting only the blocks affected, reporting the blocks added and no longer referenced so Layer 3 can manage their lifetime. |
 | L2-R8 | **Sparse files**: all-zero blocks are not stored; they read as zeros. |
-| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEKs kept only sealed, in key slots -- this node's key file, recovery keys, passphrases -- with a copy in the pool, and rotated by re-wrapping DEKs and sealing secrets and metadata snapshots again, without touching data (ADR-0044); a private volume's own KEK, which the node does not keep, sealed for each of its holders and wrapping its files' DEKs (ADR-0045); a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
+| L2-R9 | **Key management**: a key ring (one current KEK for wrapping, older ones for unwrapping); KEKs kept only sealed, in key slots -- this node's key file, recovery keys, passphrases -- with a copy in the pool, and, by the node's security level, slots that stay on the node for administrators, service accounts, users and Tang servers in place of the key file (ADR-0049), and rotated by re-wrapping DEKs and sealing secrets and metadata snapshots again, without touching data (ADR-0044); a private volume's own KEK, which the node does not keep, sealed for each of its holders and wrapping its files' DEKs (ADR-0045); a bounded, expiring cache of unwrapped DEKs; KEK providers plugged in by URI scheme (local key file or variable now; cloud KMS drivers later). |
 | L2-R10 | **Sealed blobs**: self-contained encrypted files for Layer 3's metadata snapshots, detecting any tampering, truncation or extension without external metadata. |
 | L2-R11 | **Versioned, validated file metadata** that Layer 3 stores per file version. |
 
@@ -91,6 +91,16 @@ the key, or every copy is wrong.
   slots (ADR-0044): this node's key file opens them at start, a recovery key
   or a passphrase anywhere else. The slots, without the node's, go with the
   pool, so a new machine imports it with either.
+- Security levels (ADR-0049): `Keeper.SetWays` makes the node's own slots
+  what a level wants -- the key file's at Automatic; administrators',
+  service accounts', users' and Tang servers' (sealed for an X25519 public
+  key each) above it -- in one write, refusing a level that would leave too
+  few ways in (`RuleError`). The level and every slot are under a MAC made
+  with the master keys (`LocalMAC`); the pool's copy holds neither, and an
+  import takes only recovery keys and passphrases. Without a slot it can
+  open at start, the keeper is locked: its ring refuses with `ErrLocked`
+  until `Unlock` (a private key) or `UnlockSecret` (a recovery key or
+  passphrase) opens one.
 - Rotation (ADR-0044): a new master key goes into every slot and becomes
   current; every `FileKey` is re-wrapped (`Engine.Rewrap`, metadata only),
   every sealed secret sealed again and fresh metadata snapshots taken; then
@@ -179,6 +189,7 @@ mock providers.
 | KEK URIs (file, hex, variable) and the registry | `TestOpenURIs`, `TestRegistry` |
 | Key slots (ADR-0044): each unlocker opens its own slot and no other; a stored table changed anywhere fails; a reseal; the MAC over recovery keys and passphrases; a recovery key's text and checksum | `TestSlotsOpen`, `TestSlotsTampered`, `TestSlotsReseal`, `TestSlotsMAC`, `TestRecoveryKeyText` |
 | The keeper (ADR-0044): a first start with and without a key file and with `TD_KEK`, a start stopped part way, the slot rules, a pool's slots adopted (from before key slots; tampered, refused), a new master key made current and the old retired | `TestKeeperFresh`, `TestKeeperMigrates`, `TestKeeperInterrupted`, `TestKeeperSlots`, `TestKeeperAdopt`, `TestKeeperAdoptLegacy`, `TestKeeperAdoptTampered`, `TestKeeperRotation`, `TestKeeperRetiresLegacy` |
+| Security levels (ADR-0049): each level refused while it would leave too few ways in, with its reason; above Automatic no key file, and after a restart each way in unlocks and nothing else does; the pool's copy holds only recovery keys and passphrases, and an import ignores a slot slipped into it; a slot added or the level lowered in the file refused at the next unlock; `TD_KEK` only at Automatic; a lost key file unlocked with a recovery key and replaced | `TestKeeperLevels`, `TestKeeperLevelTampered`, `TestKeeperLevelWithTDKEK`, `TestKeeperLostKeyFile` |
 | A sealed value names the KEK that sealed it | `TestSealBytesAndStorelessEngine` |
 | Private volumes (ADR-0045): a key sealed for one public key and bound to its AAD, opened by no other; a password's key pair; a key added to a ring and removed, the current one kept; the keeper's holders and the slot a secret opens; a file key wrapped by the KEK the context names; a service account's token read back as typed, and not taken for a recovery key (ADR-0046) | `TestSealFor`, `TestPasswordKey`, `TestRingWrapWithAndRemove`, `TestKeeperHolders`, `TestWithKEK`, `TestServiceTokenText` |
 | Tang (ADR-0048): an advertisement's keys, their thumbprints as go-jose makes them, signatures by its own keys and no others; a changed payload, a foreign signer, no exchange key refused; a secret bound without the server and recovered through it, each request blinded afresh; another AAD, a changed binding, another server, a point off the curve, the server down refused; after a rotation the old binding recovered and the new keys signed by the old, refused once the old keys are deleted; against tangd itself | `TestTangAdv`, `TestTangAdvRefused`, `TestTangRecover`, `TestTangRotation`, `TestTangInterop` (`TD_TANG_URL`) |

@@ -236,6 +236,8 @@ func (s *Server) privateChanged(ctx context.Context) {
 	if err := s.syncPrivate(ctx); err != nil && !errors.Is(err, ErrNoPool) {
 		s.log.Warn("private volumes' keys are not yet in step with who may open them", "err", err)
 	}
+	// The same people and Tang servers may unlock the node (ADR-0049).
+	s.syncWays(ctx)
 }
 
 // syncPrivate syncs every private volume (syncVolume).
@@ -477,9 +479,13 @@ func (s *Server) changeVolumeKeyOnce(ctx context.Context, name string) (again bo
 
 // signedIn opens the locked private volumes a user holds copies of, with
 // the private key their password makes: on every password sign-in, to the
-// web or to a share. A user without a key pair gets one from it. Errors
-// are logged: the sign-in stands.
+// web or to a share. If the node is locked and the level lets the user
+// unlock it, it unlocks it first (ADR-0049). A user without a key pair
+// gets one from it. Errors are logged: the sign-in stands.
 func (s *Server) signedIn(ctx context.Context, name, password string) {
+	if s.Locked() {
+		s.unlockAs(ctx, name, password)
+	}
 	if _, err := s.FS(); err != nil {
 		return
 	}

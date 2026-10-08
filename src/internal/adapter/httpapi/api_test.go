@@ -653,6 +653,7 @@ func TestStatusMapping(t *testing.T) {
 		vfs.ErrVolumeLocked:    http.StatusForbidden,
 		vfs.ErrNotEmpty:        http.StatusConflict,
 		server.ErrUnavailable:  http.StatusBadGateway,
+		server.ErrLocked:       http.StatusServiceUnavailable,
 		errors.New("anything"): http.StatusInternalServerError,
 	} {
 		if got, _ := status(fmt.Errorf("wrapped: %w", err)); got != want {
@@ -669,5 +670,77 @@ func TestStatusMapping(t *testing.T) {
 	a.fail(w, httptest.NewRequest("GET", "/api/x", nil), errors.New("boom"))
 	if w.Code != 500 || !strings.Contains(logged.String(), "boom") {
 		t.Fatalf("500 handling: %d %q", w.Code, logged.String())
+	}
+}
+
+// TestSecurityRoutes (ADR-0049): an administrator chooses the level, and
+// the web app shows a refusal as it is. After a restart the node is
+// locked: only the open routes answer, and /api/unlock unlocks it -- with
+// a user's password if the level lets them, an administrator's, which
+// signs them in too, or a recovery key.
+func TestSecurityRoutes(t *testing.T) {
+	var dir string
+	e := newEnv(t, func(c *server.Config) { dir = c.DataDir })
+	restart := func() {
+		e.s.Close()
+		e = newEnv(t, func(c *server.Config) { c.DataDir = dir })
+	}
+	e.signIn()
+	var sec server.Security
+	e.call("GET", "/api/security", nil, http.StatusOK, &sec)
+	if sec.Level != keys.LevelAutomatic || sec.Env || sec.Wanted != nil {
+		t.Fatalf("security = %+v", sec)
+	}
+	var p problem
+	e.call("PUT", "/api/security", map[string]any{"level": "admin", "password": "correct horse"}, http.StatusConflict, &p)
+	if p.Error != "Can't switch to Administrator: save a recovery key first." {
+		t.Fatalf("refused = %+v", p)
+	}
+	var rk server.NewRecoveryKey
+	e.call("POST", "/api/keys/recovery", map[string]string{"password": "correct horse"}, http.StatusCreated, &rk)
+	e.call("PUT", "/api/security", map[string]any{"level": "admin", "password": "nope"}, http.StatusForbidden, nil)
+	e.call("PUT", "/api/security", map[string]any{"level": "admin", "also": []string{"users"}, "password": "correct horse"}, http.StatusOK, &sec)
+	if sec.Level != keys.LevelAdmin || len(sec.Also) != 1 || sec.Also[0] != keys.AlsoUsers {
+		t.Fatalf("security = %+v", sec)
+	}
+	e.call("POST", "/api/users", map[string]any{"name": "pat", "password": "pat's password"}, http.StatusCreated, nil)
+
+	restart()
+	var st stateReply
+	e.call("GET", "/api/state", nil, http.StatusOK, &st)
+	if !st.Locked || st.Level != keys.LevelAdmin || st.Pool || st.User != nil {
+		t.Fatalf("state while locked = %+v", st)
+	}
+	e.call("GET", "/api/users", nil, http.StatusServiceUnavailable, &p)
+	if p.Code != "node_locked" {
+		t.Fatalf("a route while locked = %+v", p)
+	}
+	e.call("POST", "/api/unlock", map[string]string{"username": "admin", "password": "wrong password"}, http.StatusUnauthorized, nil)
+	e.call("POST", "/api/unlock", map[string]string{"secret": "TDRK1-nonsense"}, http.StatusForbidden, &p)
+	if p.Error != "That's not one of TritonDrive's recovery keys or passphrases." {
+		t.Fatalf("a wrong recovery key = %+v", p)
+	}
+	var ur unlockReply
+	e.call("POST", "/api/unlock", map[string]string{"username": "pat", "password": "pat's password"}, http.StatusOK, &ur)
+	if ur.Locked || ur.User != nil {
+		t.Fatalf("a user's unlock = %+v", ur)
+	}
+	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+
+	restart()
+	e.call("POST", "/api/unlock", map[string]string{"username": "admin", "password": "correct horse"}, http.StatusOK, &ur)
+	if ur.Locked || ur.User == nil || !ur.User.Admin {
+		t.Fatalf("an administrator's unlock = %+v", ur)
+	}
+	e.call("GET", "/api/me", nil, http.StatusOK, nil)
+
+	restart()
+	e.call("POST", "/api/unlock", map[string]string{"secret": rk.Key}, http.StatusOK, &ur)
+	if ur.Locked {
+		t.Fatalf("the recovery key's unlock = %+v", ur)
+	}
+	e.call("GET", "/api/state", nil, http.StatusOK, &st)
+	if st.Locked || st.Level != keys.LevelAdmin {
+		t.Fatalf("state once unlocked = %+v", st)
 	}
 }

@@ -106,6 +106,9 @@ func (s *Server) HostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Gra
 func (s *Server) hostGrants(ctx context.Context, addr netip.Addr) ([]adapter.Grant, error) {
 	f, err := s.FS()
 	if err != nil {
+		if s.Locked() {
+			return nil, s.lockedGrants(ctx) // try again later (ADR-0049)
+		}
 		return nil, nil // no pool: nothing to share
 	}
 	var all []systemstore.NFSGrant
@@ -215,8 +218,13 @@ func (s *Server) ClearSMBPassword(ctx context.Context, user string) error {
 	return nil
 }
 
-// SMBUsers implements adapter.SMBDirectory.
+// SMBUsers implements adapter.SMBDirectory. While the node is locked
+// nobody signs in to SMB: the passwords are sealed (ADR-0049). The change
+// an unlock makes lists them again.
 func (s *Server) SMBUsers(ctx context.Context) ([]adapter.SMBUser, error) {
+	if s.Locked() {
+		return nil, nil
+	}
 	var all []systemstore.User
 	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
 		all, err = tx.Users()

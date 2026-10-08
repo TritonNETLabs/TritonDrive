@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
 
 // waitRotation waits for the rotation under way to stop, and returns it.
@@ -29,7 +30,7 @@ func waitRotation(t *testing.T, s *Server) KeyRotation {
 // ring holds what the slots do, and nothing a rotation retired.
 func (x *fixture) restart() {
 	x.t.Helper()
-	k, err := keys.OpenKeeper(keys.KeeperOptions{Dir: x.cfg.DataDir})
+	k, err := keys.OpenKeeper(keys.KeeperOptions{Dir: x.cfg.DataDir, Logger: x.cfg.Logger})
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -108,8 +109,13 @@ func TestRotateKeys(t *testing.T) {
 	if got, err := v.ReadFile(ctx, "beach.jpg"); err != nil || string(got) != "cropped" {
 		t.Fatalf("the file after: %q, %v", got, err)
 	}
+	// The one taken before; the schedule may take one as the pool opens.
 	snaps, _ := x.s.Snapshots(ctx, "photos", false)
-	if old, err := v.Snapshot(ctx, snaps.Snapshots[0].ID); err != nil {
+	i := slices.IndexFunc(snaps.Snapshots, func(s vfs.Snapshot) bool { return s.Name == "before" })
+	if i < 0 {
+		t.Fatalf("the snapshot after: %+v", snaps.Snapshots)
+	}
+	if old, err := v.Snapshot(ctx, snaps.Snapshots[i].ID); err != nil {
 		t.Fatal(err)
 	} else if got, err := old.ReadFile(ctx, "beach.jpg"); err != nil || !bytes.Equal(got, photo) {
 		t.Fatalf("the snapshot's file after: %v", err)

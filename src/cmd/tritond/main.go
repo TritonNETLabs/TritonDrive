@@ -31,7 +31,18 @@
 //	TD_PUBLIC_URL    how people reach the web app    (none)
 //	TD_KEK           this node's key, which opens    kek.key in TD_DATA_DIR,
 //	                 its key slots (ADR-0044):       created on first start
-//	                 local:///path or env://VAR
+//	                 local:///path or env://VAR;
+//	                 only at the automatic level
+//	TD_SECURITY_LEVEL  how it unlocks after a        chosen in the web app
+//	                 restart (ADR-0049): automatic,
+//	                 network, admin or recovery;
+//	                 the web app can't change it
+//	TD_UNLOCK_ALSO   who else may unlock it, at      neither
+//	                 network and admin: services,
+//	                 users, or both
+//	TD_TANG          Tang servers to add, for        none
+//	                 network: http://host#thumbprint,
+//	                 comma-separated
 //	TD_CACHE_SIZE    local block cache, e.g. 4GiB    2GiB; 0 disables
 //	TD_PACK          pack small blocks (ADR-0022):   on (needs the cache)
 //	                 they are acknowledged once on
@@ -146,6 +157,7 @@ type options struct {
 	tlsCert, tlsKey                             string
 	logLevel                                    slog.Level
 	oidc                                        *server.OIDCConfig
+	security                                    *server.SecurityConfig
 	database, databaseURL                       string
 	metricsToken, debugListen                   string
 	// test tuning
@@ -228,6 +240,12 @@ func loadOptions(env func(string) string) (options, error) {
 	}
 	if o.oidc, err = loadOIDC(get, o.publicURL); err != nil {
 		return o, err
+	}
+	if o.security, err = server.ParseSecurity(get("TD_SECURITY_LEVEL", ""), get("TD_UNLOCK_ALSO", ""), get("TD_TANG", "")); err != nil {
+		return o, err
+	}
+	if o.kek != "" && o.security != nil && o.security.Level != keys.LevelAutomatic {
+		return o, fmt.Errorf("TD_KEK names a key that unlocks TritonDrive by itself, so it can't go with TD_SECURITY_LEVEL=%s: remove TD_KEK, or set TD_SECURITY_LEVEL=automatic", o.security.Level)
 	}
 	return o, nil
 }
@@ -522,7 +540,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keeper: keeper, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
 		CacheBytes: o.cacheBytes, Pack: o.pack, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
-		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics,
+		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics, Security: o.security,
 	})
 	if err != nil {
 		return err

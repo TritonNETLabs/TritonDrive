@@ -1,10 +1,11 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, Sun } from "lucide-react";
+import { Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
+import { SecurityLevel } from "./Security";
 import { TangServers } from "./Tang";
 import { S3Keys } from "./S3Keys";
 
@@ -49,6 +50,8 @@ export function Settings({
   theme?: Theme;
   setTheme?: (t: Theme) => void;
 }) {
+  // A new security level changes the key slots: shown again after it.
+  const [slotsShown, setSlotsShown] = useState(0);
   return (
     <>
       <PageHeader title="Settings" subtitle={user.admin ? "Appearance, Google sign-in, the encryption keys, and your session." : "Appearance, your share password, and your session."} />
@@ -76,12 +79,17 @@ export function Settings({
         {s3 && <S3Keys endpoint={s3} />}
         {user.admin && <GoogleClient />}
         {user.admin && (
+          <Section icon={ShieldCheck} title="Security level" subtitle="How TritonDrive unlocks after a restart.">
+            <SecurityLevel signIn={signIn} onChanged={() => setSlotsShown((n) => n + 1)} />
+          </Section>
+        )}
+        {user.admin && (
           <Section
             icon={KeyRound}
             title="Encryption keys"
             subtitle="Everything in the pool is encrypted with a master key, kept here in key slots. A recovery key or passphrase opens it on a new machine if this one is lost."
           >
-            <KeySlots user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />
+            <KeySlots key={slotsShown} user={user} signIn={signIn} confirmed={query?.get("confirmed") === "1"} error={query?.get("error")} />
           </Section>
         )}
         {user.admin && (

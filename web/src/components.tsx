@@ -613,8 +613,9 @@ export function Checkbox({ label, checked, onChange, help }: { label: ReactNode;
   );
 }
 
-/** CopyField shows a value with a button that copies it. */
-export function CopyField({ value, label }: { value: string; label?: string }) {
+/** CopyField shows a value with a button that copies it; wrap shows all
+ * of a long value, for writing it down. */
+export function CopyField({ value, label, wrap }: { value: string; label?: string; wrap?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -627,7 +628,9 @@ export function CopyField({ value, label }: { value: string; label?: string }) {
   };
   return (
     <div className="copy">
-      <code title={value}>{value}</code>
+      <code title={value} className={wrap ? "wrap" : undefined}>
+        {value}
+      </code>
       <Button variant="ghost" size="sm" icon={copied ? Check : Copy} aria-label={copied ? "Copied" : `Copy ${label ?? "address"}`} onClick={copy} />
     </div>
   );

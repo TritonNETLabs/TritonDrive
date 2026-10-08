@@ -1,20 +1,46 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { Download, KeyRound, Lock, RefreshCw, Server, Trash2 } from "lucide-react";
+import { Bot, Download, KeyRound, Lock, Network, RefreshCw, Server, ShieldCheck, Trash2, UserRound } from "lucide-react";
 import { ApiError, api, browser, type KeyRotation, type KeySlot, type NewRecoveryKey, type SignIn, ssoURL, type User } from "../api";
 import { Alert, Badge, Button, Confirm, CopyField, ErrorBanner, Modal, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo } from "../format";
 
-function download(key: string) {
+/** download saves a recovery key as a text file. */
+export function download(key: string, name = "tritondrive-recovery-key.txt") {
   const url = URL.createObjectURL(new Blob([key + "\n"], { type: "text/plain" }));
   const a = document.createElement("a");
   a.href = url;
-  a.download = "tritondrive-recovery-key.txt";
+  a.download = name;
   a.click();
   URL.revokeObjectURL(url);
 }
 
-const kindName = { node: "This machine", recovery: "Recovery key", passphrase: "Passphrase" } as const;
-const kindIcon = { node: Server, recovery: KeyRound, passphrase: Lock } as const;
+const kindName = {
+  node: "This machine",
+  recovery: "Recovery key",
+  passphrase: "Passphrase",
+  admin: "Administrator",
+  service: "Service account",
+  user: "User",
+  tang: "Tang server",
+} as const;
+const kindIcon = { node: Server, recovery: KeyRound, passphrase: Lock, admin: ShieldCheck, service: Bot, user: UserRound, tang: Network } as const;
+
+/** kept says whether people keep a slot's secret: a recovery key or a
+ * passphrase. The others are this machine's, or follow the security level
+ * (ADR-0049). */
+const kept = (s: KeySlot) => s.kind === "recovery" || s.kind === "passphrase";
+
+/** slotTitle and slotText describe a slot in the table. */
+function slotTitle(s: KeySlot) {
+  if (s.kind === "node") return kindName.node;
+  if (s.kind === "tang") return kindName.tang;
+  return s.label || kindName[s.kind];
+}
+function slotText(s: KeySlot) {
+  if (s.kind === "node") return "Opens the keys when TritonDrive starts";
+  if (!kept(s)) return "Unlocks TritonDrive after a restart, as the security level says";
+  return `Added ${formatAgo(s.created)}`;
+}
 
 const stageName: Record<KeyRotation["stage"], string> = {
   saving: "Saving the new master key to the pool's clouds",
@@ -76,7 +102,7 @@ export function KeySlots({ user, signIn, confirmed, error }: { user: User; signI
   };
 
   const st = keys.data;
-  const ways = st?.slots.filter((s) => s.kind !== "node").length ?? 0;
+  const ways = st?.slots.filter(kept).length ?? 0;
   const rotation = st?.rotation;
   // While a rotation runs, follow it.
   const { reload } = keys;
@@ -126,12 +152,12 @@ export function KeySlots({ user, signIn, confirmed, error }: { user: User; signI
                     <Icon size={16} aria-hidden />
                   </td>
                   <td>
-                    <div style={{ fontWeight: 600 }}>{s.kind === "node" ? kindName.node : s.label || kindName[s.kind]}</div>
-                    <div className="faint small">{s.kind === "node" ? "Opens the keys when TritonDrive starts" : `Added ${formatAgo(s.created)}`}</div>
+                    <div style={{ fontWeight: 600 }}>{slotTitle(s)}</div>
+                    <div className="faint small">{slotText(s)}</div>
                   </td>
                   <td>{s.kind !== "node" && <Badge>{kindName[s.kind]}</Badge>}</td>
                   <td className="actions-cell">
-                    {s.kind !== "node" && (
+                    {kept(s) && (
                       <Button size="sm" variant="ghost" icon={Trash2} aria-label={`Remove ${s.label || kindName[s.kind]}`} disabled={ways <= 1} onClick={() => setRemoving(s)} />
                     )}
                   </td>

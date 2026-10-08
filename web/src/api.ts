@@ -114,6 +114,35 @@ export interface State {
   /** The S3 endpoint, where shares are buckets; absent when S3 is off (ADR-0032). */
   s3?: string;
   sign_in: SignIn;
+  /** Set while TritonDrive waits to be unlocked after a restart (ADR-0049). */
+  locked?: boolean;
+  /** The security level in force. */
+  level?: Level;
+  /** Why the storage pool didn't open once unlocked; it is tried again. */
+  unlock_error?: string;
+}
+
+/** Level is how TritonDrive unlocks after a restart (ADR-0049). */
+export type Level = "automatic" | "network" | "admin" | "recovery";
+/** Also is who else may unlock it, at the network and admin levels. */
+export type Also = "services" | "users";
+
+export interface Security {
+  /** The level in force, and who else may unlock it. */
+  level: Level;
+  also: Also[];
+  /** A level chosen but not in force yet, and why not. */
+  wanted?: { level: Level; also: Also[] };
+  pending?: string;
+  /** env: the Docker settings choose the level, so the web app can't. */
+  env: boolean;
+}
+
+export interface Unlocked {
+  locked: boolean;
+  error?: string;
+  /** An administrator who unlocked it is signed in too. */
+  user?: User;
 }
 
 /** One of a user's S3 access keys (ADR-0032): one per tool or computer.
@@ -351,10 +380,12 @@ export interface FoundPool {
 }
 
 /** KeySlot is one way into the master keys (ADR-0044): this machine's key
- * file, a recovery key, or a passphrase. */
+ * file, a recovery key, or a passphrase; and as the security level wants
+ * (ADR-0049), an administrator's, service account's or user's sign-in, or
+ * a Tang server. */
 export interface KeySlot {
   id: string;
-  kind: "node" | "recovery" | "passphrase";
+  kind: "node" | "recovery" | "passphrase" | "admin" | "service" | "user" | "tang";
   label?: string;
   created: string;
 }
@@ -639,6 +670,10 @@ export const api = {
   setup: (username: string, password: string) => request<User>("POST", "/api/setup", { username, password }),
   login: (username: string, password: string) => request<User>("POST", "/api/login", { username, password }),
   logout: () => request<void>("POST", "/api/logout"),
+  /** unlock unlocks TritonDrive after a restart: with a sign-in, or a recovery key or passphrase. */
+  unlock: (how: { username: string; password: string } | { secret: string }) => request<Unlocked>("POST", "/api/unlock", how),
+  security: () => request<Security>("GET", "/api/security"),
+  setSecurity: (level: Level, also: Also[], password?: string) => request<Security>("PUT", "/api/security", { level, also, ...proof(password) }),
 
   providers: () => request<Provider[]>("GET", "/api/providers"),
   accounts: () => request<Account[]>("GET", "/api/accounts"),

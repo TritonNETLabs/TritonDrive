@@ -103,6 +103,7 @@ func (s *Server) CreateServiceAccount(ctx context.Context, name string) (NewServ
 		return NewServiceAccount{}, err
 	}
 	s.log.Info("service account created", "account", name)
+	s.syncWays(ctx) // it may unlock the node (ADR-0049)
 	return NewServiceAccount{User: toUser(u), Token: token}, nil
 }
 
@@ -191,6 +192,8 @@ func (s *Server) serviceAccount(ctx context.Context, token string) (systemstore.
 
 // ServiceShares lists the shares the service account with token is a
 // member of -- only share if it is not "" -- with their volumes' state.
+// While the node is locked, the token unlocks it if the level lets service
+// accounts do so; else ErrLocked (ADR-0049).
 // With open, it first opens those volumes that are locked and that it
 // holds a key to; a share whose volume stays locked is then an error
 // wrapping vfs.ErrVolumeLocked: the account gets its copy of the key the
@@ -201,6 +204,12 @@ func (s *Server) ServiceShares(ctx context.Context, token string, open bool, sha
 		return nil, err
 	}
 	defer clear(priv)
+	if s.Locked() {
+		pk, _ := userKey(u.Key)
+		if !s.unlockWith(u.Name, pk.Public, func() ([]byte, error) { return slices.Clone(priv), nil }) || s.Locked() {
+			return nil, ErrLocked
+		}
+	}
 	f, err := s.FS()
 	if err != nil {
 		return nil, err

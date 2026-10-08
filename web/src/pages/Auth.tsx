@@ -1,10 +1,13 @@
-import { type FormEvent, type ReactNode, useState } from "react";
-import { Layers, Lock, LogIn, Share2 } from "lucide-react";
-import { api, type SignIn, ssoURL } from "../api";
-import { Alert, Button, ErrorBanner, LinkButton, Logo, TextField, useAction } from "../components";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { Download, Layers, Lock, LogIn, Share2 } from "lucide-react";
+import { type Also, api, type Level, type NewRecoveryKey, type SignIn, ssoURL, type State, type TangCheck } from "../api";
+import { Alert, Button, Checkbox, CopyField, ErrorBanner, LinkButton, Logo, TextField, useAction } from "../components";
+import { download } from "./KeySlots";
+import { LevelPicker, hasOptions } from "./Security";
+import { Thumbprints } from "./Tang";
 
 /** AuthLayout is the split screen used for setup and sign-in. */
-function AuthLayout({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
+function AuthLayout({ title, intro, wide, children }: { title: string; intro: string; wide?: boolean; children: ReactNode }) {
   return (
     <div className="auth">
       <aside className="auth-side">
@@ -34,7 +37,7 @@ function AuthLayout({ title, intro, children }: { title: string; intro: string; 
         <small style={{ color: "#8b97ad" }}>Open source · runs on your own hardware</small>
       </aside>
       <main className="auth-main">
-        <div className="auth-card">
+        <div className={wide ? "auth-card wide" : "auth-card"}>
           <h1>{title}</h1>
           <p>{intro}</p>
           {children}
@@ -44,10 +47,17 @@ function AuthLayout({ title, intro, children }: { title: string; intro: string; 
   );
 }
 
+/** Setup makes the first administrator, then asks how TritonDrive should
+ * unlock after a restart (ADR-0049). Above Automatic it saves a recovery
+ * key first, two at Recovery key only, and at Your network it adds the
+ * Tang server. The password just chosen proves it's them at each step. */
 export function Setup({ onDone }: { onDone: () => void }) {
+  const [step, setStep] = useState<"admin" | "level" | "keys" | "tang">("admin");
   const [name, setName] = useState("admin");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [level, setLevel] = useState<Level>("admin");
+  const [also, setAlso] = useState<Also[]>([]);
   const act = useAction();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -55,8 +65,55 @@ export function Setup({ onDone }: { onDone: () => void }) {
       act.setError("The passwords don't match.");
       return;
     }
-    if (await act.run(() => api.setup(name.trim().toLowerCase(), password))) onDone();
+    if (await act.run(() => api.setup(name.trim().toLowerCase(), password))) setStep("level");
   };
+  const finish = async () => {
+    if (await act.run(() => api.setSecurity(level, hasOptions(level) ? also : [], password))) onDone();
+  };
+  if (step === "level") {
+    return (
+      <AuthLayout
+        wide
+        title="How should TritonDrive unlock after a restart?"
+        intro="Everything TritonDrive stores is encrypted. After a restart it stays locked until something unlocks it. Pick what suits where this machine lives. You can change it later."
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (level === "automatic") finish();
+            else setStep("keys");
+          }}
+        >
+          <LevelPicker
+            level={level}
+            also={also}
+            onChange={(l, a) => {
+              setLevel(l);
+              setAlso(a);
+            }}
+          />
+          <ErrorBanner error={act.error} />
+          <Button variant="primary" className="block" loading={act.busy}>
+            Continue
+          </Button>
+        </form>
+      </AuthLayout>
+    );
+  }
+  if (step === "keys") {
+    return (
+      <SaveRecoveryKeys
+        count={level === "recovery" ? 2 : 1}
+        password={password}
+        busy={act.busy}
+        error={act.error}
+        onSaved={() => (level === "network" ? setStep("tang") : finish())}
+      />
+    );
+  }
+  if (step === "tang") {
+    return <AddTangStep password={password} busy={act.busy} error={act.error} onAdded={finish} />;
+  }
   return (
     <AuthLayout title="Welcome" intro="Create the administrator account. You'll use it to manage cloud accounts, the storage pool, volumes, and shares.">
       <form onSubmit={submit}>
@@ -112,6 +169,183 @@ export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: S
           Sign in
         </Button>
       </form>
+    </AuthLayout>
+  );
+}
+
+/** SaveRecoveryKeys makes the recovery keys setup asks for, and waits until
+ * they're saved. */
+function SaveRecoveryKeys({
+  count,
+  password,
+  busy,
+  error,
+  onSaved,
+}: {
+  count: number;
+  password: string;
+  busy: boolean;
+  error: string | null;
+  onSaved: () => void;
+}) {
+  const [made, setMade] = useState<NewRecoveryKey[]>([]);
+  const [saved, setSaved] = useState(false);
+  const act = useAction();
+  const { run } = act;
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    run(async () => {
+      const out: NewRecoveryKey[] = [];
+      for (let i = 0; i < count; i++) {
+        out.push(await api.addRecoveryKey(count > 1 ? (i === 0 ? "First key" : "Second key") : "", password));
+        setMade([...out]);
+      }
+    });
+  }, [run, count, password]);
+  const two = count > 1;
+  return (
+    <AuthLayout
+      title={two ? "Save two recovery keys" : "Save your recovery key"}
+      intro={
+        two
+          ? "If nothing else can unlock TritonDrive, these keys can. Keep them in different places. Without them, your files are gone for good."
+          : "If nothing else can unlock TritonDrive, this key can. Without it, your files are gone for good."
+      }
+    >
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSaved();
+        }}
+      >
+        <div className="stack" style={{ gap: 14, marginBottom: 14 }}>
+          {made.map((k, i) => (
+            <div key={k.slot.id} className="stack" style={{ gap: 6 }}>
+              {two && <strong>{k.slot.label}</strong>}
+              <CopyField value={k.key} label="recovery key" wrap />
+              <div>
+                <Button type="button" size="sm" icon={Download} onClick={() => download(k.key, two ? `tritondrive-recovery-key-${i + 1}.txt` : undefined)}>
+                  Download
+                </Button>
+              </div>
+            </div>
+          ))}
+        </div>
+        <Checkbox
+          label={two ? "I've saved both, in different places, away from this machine." : "I've saved it somewhere safe, away from this machine."}
+          checked={saved}
+          onChange={setSaved}
+        />
+        <ErrorBanner error={act.error ?? error} />
+        <Button variant="primary" className="block" disabled={!saved || made.length < count} loading={busy || act.busy}>
+          Continue
+        </Button>
+      </form>
+    </AuthLayout>
+  );
+}
+
+/** AddTangStep adds the Tang server Your network unlocks with, once the
+ * administrator has checked its signing key. */
+function AddTangStep({ password, busy, error, onAdded }: { password: string; busy: boolean; error: string | null; onAdded: () => void }) {
+  const [url, setURL] = useState("");
+  const [check, setCheck] = useState<TangCheck | null>(null);
+  const act = useAction();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!check) {
+      await act.run(async () => setCheck(await api.checkTang(url.trim())));
+      return;
+    }
+    if (await act.run(() => api.addTang(check.url, check.thumbprints[0], password))) onAdded();
+  };
+  return (
+    <AuthLayout title="Add your Tang server" intro="TritonDrive unlocks by itself while it can reach this server.">
+      <form onSubmit={submit}>
+        <TextField
+          label="Address"
+          value={url}
+          onChange={(v) => {
+            setURL(v);
+            setCheck(null);
+          }}
+          required
+          autoFocus
+          placeholder="http://tang.example.lan"
+          help="Add :port if it isn't 80."
+        />
+        {check && <Thumbprints check={check} />}
+        <ErrorBanner error={act.error ?? error} />
+        <Button variant="primary" className="block" loading={busy || act.busy}>
+          {check ? "It matches: add it" : "Check"}
+        </Button>
+      </form>
+    </AuthLayout>
+  );
+}
+
+/** What the locked page says, by level. */
+const lockedText: Record<Level, string> = {
+  automatic: "It can't find its key file. Enter a recovery key or passphrase to unlock it.",
+  network: "It can't reach your Tang server. An administrator can sign in to unlock it.",
+  admin: "It restarted. An administrator needs to sign in to unlock it.",
+  recovery: "Enter a recovery key or passphrase to unlock it.",
+};
+
+/** Locked is shown while TritonDrive waits to be unlocked after a restart
+ * (ADR-0049). A sign-in unlocks it where the level allows; a recovery key
+ * or passphrase always does. It looks again every few seconds, since a Tang
+ * server may unlock it meanwhile. */
+export function Locked({ state, onDone }: { state: State; onDone: () => void }) {
+  const level = state.level ?? "admin";
+  const signIn = level === "network" || level === "admin";
+  const [useKey, setUseKey] = useState(!signIn);
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [secret, setSecret] = useState("");
+  const [still, setStill] = useState<string | null>(null);
+  const act = useAction();
+  useEffect(() => {
+    const t = window.setInterval(onDone, 5000);
+    return () => window.clearInterval(t);
+  }, [onDone]);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setStill(null);
+    await act.run(async () => {
+      const r = await api.unlock(useKey ? { secret: secret.trim() } : { username: name.trim(), password });
+      if (r.locked) setStill(r.error ? `Unlocked, but the storage pool didn't open yet: ${r.error}` : "Still locked.");
+      else onDone();
+    });
+  };
+  return (
+    <AuthLayout title="TritonDrive is locked" intro={useKey && signIn ? lockedText.recovery : lockedText[level]}>
+      {state.unlock_error && (
+        <Alert tone="warn" title="Unlocked, but the storage pool didn't open yet.">
+          {state.unlock_error} TritonDrive tries again every few seconds.
+        </Alert>
+      )}
+      <form onSubmit={submit}>
+        {useKey ? (
+          <TextField label="Recovery key or passphrase" type="password" value={secret} onChange={setSecret} required autoFocus autoComplete="off" />
+        ) : (
+          <>
+            <TextField label="User name" value={name} onChange={setName} required autoFocus autoComplete="username" />
+            <TextField label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />
+          </>
+        )}
+        <ErrorBanner error={act.error ?? still} />
+        <Button variant="primary" className="block" icon={Lock} loading={act.busy}>
+          Unlock
+        </Button>
+      </form>
+      {signIn && (
+        <Button type="button" variant="ghost" className="block" style={{ marginTop: 8 }} onClick={() => setUseKey(!useKey)}>
+          {useKey ? "Sign in instead" : "Use a recovery key instead"}
+        </Button>
+      )}
     </AuthLayout>
   );
 }

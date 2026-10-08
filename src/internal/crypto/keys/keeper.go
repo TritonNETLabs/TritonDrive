@@ -2,6 +2,8 @@ package keys
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdh"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -45,15 +47,22 @@ type KeeperOptions struct {
 }
 
 // Keeper keeps a node's key slots (ADR-0044): the slot table in its data
-// directory, and the master keys this node's key opened from it, held in a
-// Ring for Layer 2. Safe for concurrent use.
+// directory, and the master keys opened from it, held in a Ring for Layer
+// 2. At the Automatic security level this node's key file opens them at
+// start; at the others the node starts locked, and a sign-in, a Tang
+// server or a recovery key unlocks it (ADR-0049). Safe for concurrent use.
 type Keeper struct {
 	mu      sync.Mutex
 	path    string
+	keyPath string
+	// own is true when the keeper makes this node's key file, keyPath;
+	// false when TD_KEK names the key, which then stays.
+	own     bool
 	table   *Table
-	masters Masters
+	masters Masters // nil while locked
 	ring    *Ring
 	now     func() time.Time
+	log     *slog.Logger
 }
 
 // SlotInfo describes a slot, without its keys.
@@ -71,13 +80,21 @@ type KeeperStatus struct {
 	Masters    []string   `json:"masters"`
 	Legacy     []string   `json:"legacy,omitempty"`
 	Slots      []SlotInfo `json:"slots"`
+	// Level is the security level, "" before one was chosen; Also, who
+	// else may unlock the node. Locked is true until it is unlocked.
+	Level  string   `json:"level"`
+	Also   []string `json:"also,omitempty"`
+	Locked bool     `json:"locked"`
 }
 
-// OpenKeeper opens a node's key slots with its key. On the first start with
-// key slots it makes them: the key file the node had becomes the master
-// key, unchanged, so everything already sealed still opens; with no key
-// file, a fresh master key is made. Either way the node slot gets a new
-// key file of its own -- unless TD_KEK names the key, which then stays.
+// OpenKeeper opens a node's key slots. This node's key -- its key file,
+// or the key TD_KEK names -- opens them at once; at a security level above
+// Automatic there is none, and the keeper starts locked (ADR-0049). On the
+// first start with key slots it makes them: the key file the node had
+// becomes the master key, unchanged, so everything already sealed still
+// opens; with no key file, a fresh master key is made. Either way the node
+// slot gets a new key file of its own -- unless TD_KEK names the key,
+// which then stays.
 func OpenKeeper(o KeeperOptions) (*Keeper, error) {
 	if o.Now == nil {
 		o.Now = time.Now
@@ -85,13 +102,13 @@ func OpenKeeper(o KeeperOptions) (*Keeper, error) {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
-	k := &Keeper{path: filepath.Join(o.Dir, TableFile), now: o.Now}
-	keyPath := filepath.Join(o.Dir, NodeKeyFile)
+	k := &Keeper{path: filepath.Join(o.Dir, TableFile), keyPath: filepath.Join(o.Dir, NodeKeyFile), own: o.KeyURI == "",
+		now: o.Now, log: o.Logger}
 	var key []byte
 	var id string
 	var err error
-	if o.KeyURI == "" {
-		key, err = readKeyFile(keyPath)
+	if k.own {
+		key, err = readKeyFile(k.keyPath)
 	} else {
 		key, id, err = ReadKey(o.KeyURI)
 	}
@@ -101,40 +118,46 @@ func OpenKeeper(o KeeperOptions) (*Keeper, error) {
 	raw, err := os.ReadFile(k.path)
 	switch {
 	case err == nil:
-		if err := k.open(raw, key, o.KeyURI == "", keyPath); err != nil {
+		if err := k.open(raw, key); err != nil {
 			return nil, err
 		}
 	case errors.Is(err, fs.ErrNotExist):
-		if err := k.create(key, id, o.KeyURI == "", keyPath, o.Logger); err != nil {
+		if err := k.create(key, id); err != nil {
 			return nil, err
 		}
 	default:
 		return nil, err
 	}
-	ring, err := k.masters.Ring(k.table.Current)
-	if err != nil {
+	if k.masters == nil {
+		if k.ring, err = NewRing(lockedKEK{}); err != nil {
+			return nil, err
+		}
+		return k, nil
+	}
+	if k.ring, err = k.masters.Ring(k.table.Current); err != nil {
 		return nil, err
 	}
-	k.ring = ring
 	return k, nil
 }
 
-func (k *Keeper) open(raw, key []byte, own bool, keyPath string) error {
+func (k *Keeper) open(raw, key []byte) error {
 	t, err := ParseTable(raw)
 	if err != nil {
 		return fmt.Errorf("%s: %w", k.path, err)
 	}
+	k.table = t
+	node := slices.ContainsFunc(t.Slots, func(s Slot) bool { return s.Kind == SlotNode })
 	var m Masters
 	err = ErrNoSlot
-	if key != nil {
+	if key != nil && node {
 		m, _, err = t.Open(key)
 	}
-	if err != nil && own {
+	if err != nil && k.own && node {
 		// A first start stopped between writing the table and putting the
 		// new key file in place.
-		if next, nerr := readKeyFile(keyPath + ".new"); nerr == nil && next != nil {
+		if next, nerr := readKeyFile(k.keyPath + ".new"); nerr == nil && next != nil {
 			if m2, _, oerr := t.Open(next); oerr == nil {
-				if err := os.Rename(keyPath+".new", keyPath); err != nil {
+				if err := os.Rename(k.keyPath+".new", k.keyPath); err != nil {
 					return err
 				}
 				m, err = m2, nil
@@ -143,19 +166,22 @@ func (k *Keeper) open(raw, key []byte, own bool, keyPath string) error {
 	}
 	switch {
 	case err == nil:
-		if err := t.Verify(m); err != nil {
+		if err := t.VerifyLocal(m); err != nil {
 			return fmt.Errorf("%s: %w", k.path, err)
 		}
+		k.masters = m
+	case !node:
+		// Locked by its level: the server says what unlocks it.
 	case key == nil:
-		return fmt.Errorf("keys: %s is missing: it is this node's key, which opens %s. Restore it, or start a new node and import the pool with its recovery key", keyPath, k.path)
+		k.log.Warn("TritonDrive is locked: this node's key file is missing. A recovery key or passphrase unlocks it, or restore the file",
+			"file", k.keyPath)
 	default:
 		return fmt.Errorf("keys: this node's key opens no slot in %s: %w", k.path, err)
 	}
-	k.table, k.masters = t, m
 	return nil
 }
 
-func (k *Keeper) create(key []byte, id string, own bool, keyPath string, log *slog.Logger) error {
+func (k *Keeper) create(key []byte, id string) error {
 	var m Masters
 	if key != nil {
 		// The KEK until now stays the master key.
@@ -173,7 +199,7 @@ func (k *Keeper) create(key []byte, id string, own bool, keyPath string, log *sl
 		return err
 	}
 	node := key
-	if own {
+	if k.own {
 		node = GenerateKey()
 	}
 	if key != nil {
@@ -192,27 +218,27 @@ func (k *Keeper) create(key []byte, id string, own bool, keyPath string, log *sl
 	}
 	// The new key file is written first and moved in place last, so a
 	// start stopped between leaves one that open finds.
-	if own {
-		if err := writeFileSync(keyPath+".new", []byte(hex.EncodeToString(node)+"\n")); err != nil {
+	if k.own {
+		if err := writeFileSync(k.keyPath+".new", []byte(hex.EncodeToString(node)+"\n")); err != nil {
 			return err
 		}
 	}
 	if err := writeFileSync(k.path, t.Marshal()); err != nil {
 		return err
 	}
-	if own {
-		if err := os.Rename(keyPath+".new", keyPath); err != nil {
+	if k.own {
+		if err := os.Rename(k.keyPath+".new", k.keyPath); err != nil {
 			return err
 		}
-		syncDir(filepath.Dir(keyPath))
+		syncDir(filepath.Dir(k.keyPath))
 	}
 	switch {
-	case key != nil && own:
-		log.Info("key slots made: the key file became the master key, kept in key slots; the node has a new key file", "slots", k.path)
+	case key != nil && k.own:
+		k.log.Info("key slots made: the key file became the master key, kept in key slots; the node has a new key file", "slots", k.path)
 	case key != nil:
-		log.Info("key slots made: the key TD_KEK names became the master key, and opens this node's slot", "slots", k.path)
+		k.log.Info("key slots made: the key TD_KEK names became the master key, and opens this node's slot", "slots", k.path)
 	default:
-		log.Warn("created a new master key; add a recovery key in Settings and keep it safe", "slots", k.path)
+		k.log.Warn("created a new master key; add a recovery key in Settings and keep it safe", "slots", k.path)
 	}
 	k.table, k.masters = t, m
 	return nil
@@ -227,7 +253,8 @@ func (k *Keeper) Status() KeeperStatus {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	st := KeeperStatus{Generation: k.table.Generation, Current: k.table.Current, Masters: slices.Clone(k.table.Masters),
-		Legacy: slices.Clone(k.table.Legacy), Slots: []SlotInfo{}}
+		Legacy: slices.Clone(k.table.Legacy), Slots: []SlotInfo{}, Level: k.table.Level, Also: slices.Clone(k.table.Also),
+		Locked: k.masters == nil}
 	for _, s := range k.table.Slots {
 		st.Slots = append(st.Slots, info(s))
 	}
@@ -275,6 +302,9 @@ func (k *Keeper) AddPassphrase(label, pass string) (SlotInfo, error) {
 func (k *Keeper) add(kind, label string, pub []byte, kdf *KDF) (SlotInfo, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.masters == nil {
+		return SlotInfo{}, ErrLocked
+	}
 	t := k.table.Clone()
 	s, err := t.AddSlot(kind, label, pub, kdf, k.masters, k.now())
 	if err != nil {
@@ -286,11 +316,15 @@ func (k *Keeper) add(kind, label string, pub []byte, kdf *KDF) (SlotInfo, error)
 	return info(s), nil
 }
 
-// Remove removes a recovery key or passphrase slot. This node's slot stays,
-// and so does the last recovery key or passphrase.
+// Remove removes a recovery key or passphrase slot. The local slots follow
+// the security level instead (SetWays), and the last recovery key or
+// passphrase stays -- the last two at LevelRecovery.
 func (k *Keeper) Remove(id string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.masters == nil {
+		return ErrLocked
+	}
 	s, ok := k.table.Slot(id)
 	if !ok {
 		return fmt.Errorf("keys: no slot %s: %w", id, fs.ErrNotExist)
@@ -298,10 +332,16 @@ func (k *Keeper) Remove(id string) error {
 	if s.Kind == SlotNode {
 		return fmt.Errorf("%w: this node's slot opens its keys at start", ErrSlotRule)
 	}
+	if LocalKind(s.Kind) {
+		return RuleError{"it follows the security level: change the level, or the account, instead"}
+	}
 	t := k.table.Clone()
 	t.Slots = slices.DeleteFunc(t.Slots, func(s Slot) bool { return s.ID == id })
-	if !slices.ContainsFunc(t.Slots, func(s Slot) bool { return s.Kind != SlotNode }) {
+	if !slices.ContainsFunc(t.Slots, func(s Slot) bool { return !LocalKind(s.Kind) }) {
 		return fmt.Errorf("%w: add another recovery key or passphrase before removing the last", ErrSlotRule)
+	}
+	if err := checkWays(t); err != nil {
+		return err
 	}
 	return k.save(t, k.masters)
 }
@@ -372,14 +412,15 @@ func Unlock(raw []byte, secret string) (*Unlocked, error) {
 }
 
 // unlocked is t's masters, m, and its recovery key and passphrase slots,
-// once t's MAC shows they are the ones its master key vouched for.
+// once t's MAC shows they are the ones its master key vouched for. Local
+// slots are never taken from a pool's copy: its MAC does not cover them.
 func unlocked(t *Table, m Masters) (*Unlocked, error) {
 	if err := t.Verify(m); err != nil {
 		return nil, err
 	}
 	u := &Unlocked{Masters: m, Current: t.Current, Legacy: t.Legacy, Generation: t.Generation}
 	for _, s := range t.Slots {
-		if s.Kind != SlotNode {
+		if !LocalKind(s.Kind) {
 			u.Slots = append(u.Slots, s)
 		}
 	}
@@ -434,6 +475,9 @@ func (k *Keeper) Hold(u *Unlocked) error {
 // node's own, the pool's current master wraps from now on, and the pool's
 // recovery keys and passphrases become slots here too.
 func (k *Keeper) Adopt(u *Unlocked) error {
+	if k.Locked() {
+		return ErrLocked
+	}
 	if err := k.Hold(u); err != nil {
 		return err
 	}
@@ -478,6 +522,9 @@ func (k *Keeper) Adopt(u *Unlocked) error {
 func (k *Keeper) AddMaster() (string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.masters == nil {
+		return "", ErrLocked
+	}
 	key := GenerateKey()
 	id := Fingerprint(key)
 	m := k.mastersWith(id, key)
@@ -509,6 +556,9 @@ func (k *Keeper) mastersWith(id string, key []byte) Masters {
 func (k *Keeper) SetCurrent(id string) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.masters == nil {
+		return ErrLocked
+	}
 	if _, ok := k.masters[id]; !ok {
 		return fmt.Errorf("%w: %s", ErrUnknownKEK, id)
 	}
@@ -531,6 +581,9 @@ func (k *Keeper) SetCurrent(id string) error {
 func (k *Keeper) Retire() ([]string, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.masters == nil {
+		return nil, ErrLocked
+	}
 	cur := k.table.Current
 	var gone []string
 	for _, id := range k.table.Masters {
@@ -618,7 +671,7 @@ func (k *Keeper) Holders() []Holder {
 	defer k.mu.Unlock()
 	var out []Holder
 	for _, s := range k.table.Slots {
-		if s.Kind != SlotNode {
+		if !LocalKind(s.Kind) {
 			out = append(out, Holder{Slot: info(s), Public: slices.Clone(s.Public)})
 		}
 	}
@@ -657,3 +710,280 @@ func (k *Keeper) SlotKey(secret string) (SlotInfo, []byte, error) {
 	}
 	return SlotInfo{}, nil, ErrNoSlot
 }
+
+// ---- Security levels (ADR-0049) ------------------------------------------------
+
+// ErrLocked means the node's master keys are not open: it waits for a
+// sign-in, a Tang server or a recovery key to unlock it (ADR-0049).
+var ErrLocked = errors.New("keys: TritonDrive is locked")
+
+// lockedID names the stand-in for the master keys in a locked node's ring.
+const lockedID = "locked"
+
+// lockedKEK stands in the ring for the master keys while the node is
+// locked: what is asked of it fails with ErrLocked.
+type lockedKEK struct{}
+
+func (lockedKEK) ID() string                                             { return lockedID }
+func (lockedKEK) Wrap(context.Context, []byte, []byte) ([]byte, error)   { return nil, ErrLocked }
+func (lockedKEK) Unwrap(context.Context, []byte, []byte) ([]byte, error) { return nil, ErrLocked }
+
+// Locked says whether the master keys are still to be unlocked.
+func (k *Keeper) Locked() bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.masters == nil
+}
+
+// Unlock opens the master keys with the private key of one of the node's
+// slots -- an administrator's, a user's or a service account's key pair, a
+// Tang server's holder key, a recovery key -- and returns the slot. The
+// table must be the one its master key vouched for. ErrNoSlot if the key
+// opens none. Unlocking an unlocked node does nothing.
+func (k *Keeper) Unlock(priv []byte) (SlotInfo, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.masters != nil {
+		return SlotInfo{}, nil
+	}
+	m, s, err := k.table.Open(priv)
+	if err != nil {
+		return SlotInfo{}, err
+	}
+	return info(s), k.unlocked(m)
+}
+
+// Opens says whether a slot is sealed for the public key pub: whether its
+// private key would unlock the node. Cheap, so a sign-in makes the key
+// from a password only when it would.
+func (k *Keeper) Opens(pub []byte) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.ContainsFunc(k.table.Slots, func(s Slot) bool { return bytes.Equal(s.Public, pub) })
+}
+
+// UnlockSecret unlocks the node with a recovery key's text or a
+// passphrase. Each passphrase slot tried costs its Argon2id.
+func (k *Keeper) UnlockSecret(secret string) (SlotInfo, error) {
+	si, priv, err := k.SlotKey(secret)
+	if err != nil {
+		return SlotInfo{}, err
+	}
+	defer clear(priv)
+	pk, err := ecdh.X25519().NewPrivateKey(priv)
+	if err != nil {
+		return SlotInfo{}, err
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.masters != nil {
+		return si, nil
+	}
+	s, ok := k.table.Slot(si.ID)
+	if !ok {
+		return SlotInfo{}, ErrNoSlot
+	}
+	m, err := k.table.open(s, pk)
+	if err != nil {
+		return SlotInfo{}, err
+	}
+	return si, k.unlocked(m)
+}
+
+// unlocked puts m in the ring in the stand-in's place, once the table shows
+// it is the one m vouched for. Called with mu held.
+func (k *Keeper) unlocked(m Masters) error {
+	if err := k.table.VerifyLocal(m); err != nil {
+		return fmt.Errorf("%s: %w", k.path, err)
+	}
+	for _, id := range m.IDs() {
+		w, err := NewLocal(id, m[id])
+		if err != nil {
+			return err
+		}
+		if err := k.ring.Add(w); err != nil {
+			return err
+		}
+	}
+	if err := k.ring.SetCurrent(k.table.Current); err != nil {
+		return err
+	}
+	if err := k.ring.Remove(lockedID); err != nil {
+		return err
+	}
+	k.masters = m
+	return nil
+}
+
+// Level returns the security level the slots are kept for -- "" for a
+// table from before levels, which unlocks as LevelAutomatic -- and who else
+// may unlock the node.
+func (k *Keeper) Level() (string, []string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.table.Level, slices.Clone(k.table.Also)
+}
+
+// Way is a local slot a security level wants: an account's or a Tang
+// server's, by kind, label and public key.
+type Way struct {
+	Kind, Label string
+	Public      []byte
+}
+
+// SetWays makes the node's local slots the ones level wants -- this node's
+// key file at LevelAutomatic, else ways -- and keeps level and also with
+// them. Slots are added and removed in one write of the table; a key file
+// that leaves is deleted after it. removed says whether a slot went:
+// whoever held it may have kept a copy of the table, so the master key
+// should be rotated. A RuleError if the level would leave too few ways in.
+func (k *Keeper) SetWays(level string, also []string, ways []Way) (removed bool, err error) {
+	if !ValidLevel(level) || !ValidAlso(also) {
+		return false, fmt.Errorf("keys: no security level %q with %v", level, also)
+	}
+	if level == LevelAutomatic || level == LevelRecovery || len(also) == 0 {
+		also = nil
+	}
+	if level == LevelAutomatic || level == LevelRecovery {
+		ways = nil
+	}
+	for _, w := range ways {
+		if !LocalKind(w.Kind) || w.Kind == SlotNode || len(w.Public) != 32 {
+			return false, fmt.Errorf("keys: no way in of kind %q", w.Kind)
+		}
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.masters == nil {
+		return false, ErrLocked
+	}
+	if !k.own && level != LevelAutomatic {
+		return false, RuleError{"TD_KEK in the Docker settings unlocks it by itself; remove TD_KEK first"}
+	}
+	// The node's slot is kept at Automatic while its key file is there: a
+	// node that started locked without it gets a new one (ADR-0049).
+	keyThere := !k.own
+	if _, err := os.Stat(k.keyPath); err == nil {
+		keyThere = true
+	}
+	name := func(kind string, pub []byte) string { return kind + "/" + hex.EncodeToString(pub) }
+	want := map[string]bool{}
+	for _, w := range ways {
+		want[name(w.Kind, w.Public)] = true
+	}
+	t := k.table.Clone()
+	have := map[string]bool{}
+	hadNode, keptNode := false, false
+	t.Slots = slices.DeleteFunc(t.Slots, func(s Slot) bool {
+		n := name(s.Kind, s.Public)
+		switch {
+		case !LocalKind(s.Kind):
+			return false
+		case s.Kind == SlotNode:
+			hadNode = true
+			if level == LevelAutomatic && keyThere {
+				keptNode = true
+				return false
+			}
+		case want[n] && !have[n]:
+			have[n] = true
+			return false
+		}
+		removed = true
+		return true
+	})
+	changed := removed || t.Level != level || !slices.Equal(t.Also, also)
+	for _, w := range ways {
+		if n := name(w.Kind, w.Public); !have[n] {
+			have[n] = true
+			if _, err := t.AddSlot(w.Kind, w.Label, w.Public, nil, k.masters, k.now()); err != nil {
+				return false, err
+			}
+			changed = true
+		}
+	}
+	var node []byte
+	if level == LevelAutomatic && !keptNode {
+		if !k.own {
+			return false, fmt.Errorf("keys: the slot of the key TD_KEK names is missing from %s", k.path)
+		}
+		node = GenerateKey()
+		defer clear(node)
+		pub, err := PublicKey(node)
+		if err != nil {
+			return false, err
+		}
+		if _, err := t.AddSlot(SlotNode, "", pub, nil, k.masters, k.now()); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	t.Level, t.Also = level, also
+	if err := checkWays(t); err != nil {
+		return false, err
+	}
+	if node != nil {
+		if err := writeFileSync(k.keyPath+".new", []byte(hex.EncodeToString(node)+"\n")); err != nil {
+			return false, err
+		}
+	}
+	if err := k.save(t, k.masters); err != nil {
+		return false, err
+	}
+	switch {
+	case node != nil:
+		if err := os.Rename(k.keyPath+".new", k.keyPath); err != nil {
+			return removed, err
+		}
+		syncDir(filepath.Dir(k.keyPath))
+	case hadNode && level != LevelAutomatic:
+		// No slot opens with the key file any more: it goes too.
+		for _, p := range []string{k.keyPath, k.keyPath + ".new"} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return removed, err
+			}
+		}
+		syncDir(filepath.Dir(k.keyPath))
+	}
+	return removed, nil
+}
+
+// checkWays refuses a table with too few ways in for its level: a Tang
+// server's slot at LevelNetwork and an administrator's at LevelAdmin, and
+// above Automatic a recovery key or passphrase -- two at LevelRecovery,
+// where they are the only way in.
+func checkWays(t *Table) error {
+	n := map[string]int{}
+	for _, s := range t.Slots {
+		n[s.Kind]++
+	}
+	saved := n[SlotRecovery] + n[SlotPassphrase]
+	switch t.Level {
+	case LevelNetwork:
+		if n[SlotTang] == 0 {
+			return RuleError{"add a Tang server first"}
+		}
+	case LevelAdmin:
+		if n[SlotAdmin] == 0 {
+			return RuleError{"no administrator has a password yet"}
+		}
+	case LevelRecovery:
+		if saved < 2 {
+			return RuleError{"save two recovery keys first"}
+		}
+	}
+	if t.Level != "" && t.Level != LevelAutomatic && saved == 0 {
+		return RuleError{"save a recovery key first"}
+	}
+	return nil
+}
+
+// RuleError is a slot change ErrSlotRule refuses, Why saying why in plain
+// words.
+type RuleError struct{ Why string }
+
+func (e RuleError) Error() string { return e.Why }
+func (e RuleError) Unwrap() error { return ErrSlotRule }

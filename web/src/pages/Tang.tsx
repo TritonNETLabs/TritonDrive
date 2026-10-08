@@ -47,7 +47,7 @@ function volumesText(t: TangServer) {
 
 /** ProofField asks for the password a change needs again, or says that the
  * identity provider will ask. */
-function ProofField({ signIn, value, onChange }: { signIn?: SignIn; value: string; onChange: (v: string) => void }) {
+export function ProofField({ signIn, value, onChange }: { signIn?: SignIn; value: string; onChange: (v: string) => void }) {
   if (signIn?.sso) {
     return (
       <p className="muted small" style={{ margin: 0 }}>
@@ -158,7 +158,7 @@ export function TangServers({ signIn }: { user: User; signIn: SignIn }) {
 
 /** Thumbprints shows a server's signing keys for the administrator to
  * compare with tang-show-keys. */
-function Thumbprints({ check }: { check: TangCheck }) {
+export function Thumbprints({ check }: { check: TangCheck }) {
   return (
     <div className="stack" style={{ gap: 6 }}>
       <div style={{ fontWeight: 550 }}>{check.thumbprints.length === 1 ? "Its signing key" : "Its signing keys"}</div>

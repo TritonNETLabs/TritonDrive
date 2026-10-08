@@ -74,8 +74,13 @@ type Config struct {
 
 	// Keeper, if set, keeps the master keys in key slots (ADR-0044):
 	// recovery keys and passphrases are added in Settings, kept with the
-	// pool, and open it on a new machine.
+	// pool, and open it on a new machine. A locked keeper (ADR-0049) makes
+	// the node start locked: it waits for a way in to unlock it.
 	Keeper *keys.Keeper
+
+	// Security, if set, is the security level the Docker settings choose
+	// (ADR-0049): it wins over the web app's, which cannot change it.
+	Security *SecurityConfig
 
 	// PublicURL is how people reach the web application, such as
 	// "https://nas.example.com". It forms the Google and OIDC sign-in
@@ -192,11 +197,13 @@ type Server struct {
 	changes notifier    // users, shares and SMB passwords
 	access  accessCache // what share requests ask, until a change
 	priv    privateVolumes
-	tang    tangState // Tang servers' answers (ADR-0048)
+	tang    tangState     // Tang servers' answers (ADR-0048)
+	sec     securityState // the security level, and unlocking (ADR-0049)
 }
 
 // Open opens a node's control plane, creating its database on first use,
-// and reopens the pool if one exists.
+// and reopens the pool if one exists. A node whose keeper is locked starts
+// locked (ADR-0049): the pool opens once something unlocks it.
 func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Keeper != nil {
 		cfg.Keys = cfg.Keeper.Ring()
@@ -256,17 +263,24 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	s.bg, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	s.startKeeper()
 	s.startTraffic(ctx)
+	if cfg.Keeper != nil && cfg.Keeper.Locked() {
+		s.startLocked()
+		return s, nil
+	}
 	if err := s.openPool(ctx); err != nil {
 		s.Close()
 		return nil, err
 	}
+	s.sec.open.Store(true)
 	s.resumeRotation(ctx)
+	s.applySecurity(ctx)
 	return s, nil
 }
 
 // Close stops maintenance and closes the pool and the databases. It takes a
 // final metadata snapshot first if a pool is open.
 func (s *Server) Close() error {
+	s.stopLocked()
 	s.stopRotation()
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()

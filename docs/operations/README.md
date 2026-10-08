@@ -14,7 +14,9 @@ Or run a published image from Docker Hub (amd64 and arm64); how images are
 built and published is in [releasing.md](releasing.md).
 
 Open `http://localhost:8080`. The first visit creates the administrator,
-unless people sign in through an identity provider such as authentik (see
+then asks how TritonDrive unlocks after a restart ([Security
+level](#security-level-unlocking-after-a-restart)), unless people sign in
+through an identity provider such as authentik (see
 [Sign in with authentik](#sign-in-with-authentik-or-another-openid-connect-provider)).
 Configuration is environment variables ([configs/tritond.env.example](../../configs/tritond.env.example));
 everything else is set up in the web application and kept in the
@@ -38,7 +40,10 @@ everything else is set up in the web application and kept in the
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
-| `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR` |
+| `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR`. Only at the Automatic security level |
+| `TD_SECURITY_LEVEL` | none: chosen in the web app | How TritonDrive unlocks after a restart: `automatic`, `network`, `admin` or `recovery` ([Security level](#security-level-unlocking-after-a-restart)). Set here, the web app can't change it |
+| `TD_UNLOCK_ALSO` | neither | Who else may unlock it, at `network` and `admin`: `services`, `users`, or both, comma-separated |
+| `TD_TANG` | none | Tang servers for `network`: `http://tang.lan#<thumbprint>`, comma-separated |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_PACK` | `on` | Pack small files together ([below](#small-files)); needs the cache |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
@@ -593,6 +598,114 @@ rotate; Settings says so.
 does after a rotation: always start with the same one. To replace it, start
 a node with a new `TD_KEK` and an empty data directory, and import the pool
 with a recovery key.
+
+## Security level: unlocking after a restart
+
+Everything TritonDrive stores is encrypted. The security level (ADR-0049)
+says what unlocks it after a restart.
+
+| Level | After a restart | If someone takes the machine or its disk |
+| --- | --- | --- |
+| 1. **Automatic** | Unlocks by itself, with the key file in the data directory. | They can read everything. |
+| 2. **Your network** | Unlocks by itself while it can reach your Tang server. If it can't, it waits for an administrator. | It stays locked once it's away from your network. |
+| 3. **Administrator** (recommended) | Waits for an administrator to sign in. | It stays locked. They would have to guess an administrator's password. |
+| 4. **Recovery key only** | Waits for a recovery key or passphrase. | It stays locked, even if they know a password. |
+
+- A recovery key or passphrase unlocks it at every level.
+- No level turns encryption off. The level only decides how well this
+  machine's own disk is protected.
+- Pick *Automatic* if the machine is in a locked room, or its disks are
+  already encrypted. Pick a higher level if the machine is shared or easy
+  to take.
+- At levels 2, 3 and 4, losing every way in means losing your files. So
+  those levels need a recovery key or passphrase first: two at level 4.
+  Keep them away from the machine.
+
+Two options, at levels 2 and 3. Both are off unless you turn them on:
+
+- **Service accounts can unlock it.** A service account's client, such as
+  the CSI driver, unlocks it when it connects. Useful when nobody is around
+  after a restart.
+- **Any user can unlock it**, not only administrators.
+
+Each option adds people who could read everything from a copy of the disk,
+with their own password or token. Once unlocked, each person still sees
+only their own shares.
+
+Sign-ins through the web app, WebDAV and SFTP can unlock it, and a service
+account's token can. SMB, NFS and S3 can't: they never send the password
+itself. With an identity provider, an administrator unlocks it with their
+share password: make one in *Settings* before choosing level 2 or 3.
+
+### Choosing it
+
+**In the web app.** First-run setup asks, with *Administrator* picked. It
+makes your recovery key before it sets the level. *Settings → Security
+level → Change* changes it later, with your password. With an identity
+provider there is no setup page: choose it in Settings.
+
+**In the Docker settings.** Set `TD_SECURITY_LEVEL`, and the web app shows
+the level but can't change it. Someone who gets into an administrator's
+account can't lower it.
+
+```yaml
+services:
+  tritondrive:
+    environment:
+      TD_SECURITY_LEVEL: network
+      TD_TANG: http://tang.lan#<thumbprint>
+      TD_UNLOCK_ALSO: services
+```
+
+- `TD_TANG` lists the Tang servers for level `network`. The thumbprint is
+  what `tang-show-keys` prints on the server. At start, TritonDrive adds
+  each one it doesn't have yet, once its key matches the thumbprint. You
+  can also add them in *Settings → Tang servers*.
+- `TD_UNLOCK_ALSO` turns the options on: `services`, `users`, or
+  `services,users`.
+- `TD_KEK` names a key that unlocks TritonDrive by itself. So it only goes
+  with level `automatic`; with any other level, TritonDrive won't start.
+- A data directory with no level, from before levels or set up without the
+  web app, stays at *Automatic* until you choose one.
+
+A new value applies at the next start, once TritonDrive is unlocked the old
+way. If it can't apply yet -- level `network` with no Tang server, say --
+TritonDrive keeps the old level, and Settings says *Waiting to switch to …*
+and why.
+
+### When it is locked
+
+After a restart at levels 2 to 4, the web app shows *TritonDrive is
+locked*, and the log says what unlocks it.
+
+- Sign in with an account the level allows, or choose *Use a recovery key
+  instead*.
+- Until it unlocks, nothing is served. NFS clients wait and carry on
+  afterwards. A new NFSv3 mount fails until then. SMB and S3 refuse.
+- Once unlocked, everything starts as usual. Private volumes still wait for
+  their own holders.
+- The container stays healthy while locked, so Docker doesn't restart it.
+
+### Changing it
+
+- **Lowering the level, or turning an option on,** only adds ways in.
+  Lowering to *Automatic* also drops the others: the key file unlocks it
+  by itself.
+- **Raising the level, or turning an option off,** removes ways in. Then
+  TritonDrive replaces its master key, as *Rotate master key* does, so an
+  old backup of the data directory can't unlock the new one. Files aren't
+  encrypted again: a backup taken before is only as safe as the old level.
+- **People** work the same way. A new administrator gets a way in, and a
+  removed one causes a new master key. The last administrator who can
+  unlock it can't be removed, and the only Tang server can't be removed at
+  `network`.
+- **A change that leaves too few ways in is refused,** and says why.
+- **On a new machine,** the level isn't copied. Import with a recovery key
+  or passphrase, then choose the new machine's level.
+
+**A lost key file at Automatic.** TritonDrive starts locked. Unlock it with
+a recovery key or passphrase. It makes a new key file and replaces the
+master key.
 
 ## Private volumes
 

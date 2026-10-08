@@ -36,6 +36,12 @@ services:
       # Prometheus scrapes /metrics with this bearer token; unset, metrics are
       # off. See docs/operations/README.md#speed-and-monitoring.
       TD_METRICS_TOKEN: ${TD_METRICS_TOKEN:-}
+      # How TritonDrive unlocks after a restart: automatic, network, admin or
+      # recovery. Left empty, first-run setup asks. See
+      # docs/operations/README.md#security-level-unlocking-after-a-restart.
+      TD_SECURITY_LEVEL: ${TD_SECURITY_LEVEL:-}
+      TD_UNLOCK_ALSO: ${TD_UNLOCK_ALSO:-}
+      TD_TANG: ${TD_TANG:-}
     volumes:
       - data:/var/lib/tritondrive
       # Local disks to register as "folder" accounts, for example:

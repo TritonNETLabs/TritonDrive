@@ -994,6 +994,22 @@ legend {
   display: block;
   margin-top: 2px;
 }
+/* The security level's meter (ADR-0049): four steps, the level's lit. */
+.level-meter {
+  display: inline-flex;
+  gap: 3px;
+  vertical-align: middle;
+  flex: none;
+}
+.level-meter span {
+  width: 14px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border-strong);
+}
+.level-meter span.on {
+  background: var(--accent);
+}
 .segmented {
   display: inline-flex;
   padding: 3px;
@@ -1292,6 +1308,10 @@ th button.sort:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.copy code.wrap {
+  white-space: normal;
+  word-break: break-all;
+}
 .copy-label {
   font-size: 11.5px;
   font-weight: 600;
@@ -1464,11 +1484,15 @@ th button.sort:hover {
 }
 .auth-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: 40px 24px;
 }
 .auth-card {
   width: min(400px, 100%);
+}
+.auth-card.wide {
+  width: min(560px, 100%);
 }
 .auth-card h1 {
   font-size: 24px;

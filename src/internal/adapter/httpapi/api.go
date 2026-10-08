@@ -66,6 +66,7 @@ func (a *API) Handler() http.Handler {
 	open("POST /api/setup", a.setup)
 	open("POST /api/login", a.login)
 	open("POST /api/logout", a.logout)
+	open("POST /api/unlock", a.unlock)
 	open("GET /api/auth/oidc/start", a.startSSO)
 	open("GET "+server.CallbackPath, a.finishSSO)
 	open("GET /api/auth/link", a.loginLink)
@@ -160,6 +161,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/keys/passphrase", a.addPassphrase)
 	auth("DELETE /api/keys/slots/{id}", a.removeKeySlot)
 	auth("POST /api/keys/rotate", a.rotateKeys)
+	auth("GET /api/security", a.security)
+	auth("PUT /api/security", a.setSecurity)
 	auth("GET /api/tang", a.tangServers)
 	auth("POST /api/tang/check", a.checkTang)
 	auth("POST /api/tang", a.addTang)
@@ -182,12 +185,18 @@ const (
 	levelAdmin        // administrators
 )
 
-// guard applies the CSRF header check and the route's access level.
+// guard applies the CSRF header check and the route's access level. While
+// the node is locked (ADR-0049) only the open routes answer: the rest need
+// what the master keys open.
 func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-TritonDrive") != "1" {
 			fail(w, http.StatusForbidden, "csrf", "missing the X-TritonDrive request header")
+			return
+		}
+		if level > levelOpen && a.S.Locked() {
+			a.fail(w, r, server.ErrLocked)
 			return
 		}
 		if level > levelOpen {
@@ -256,6 +265,8 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 // status maps an error to an HTTP status and a code for the client.
 func status(err error) (int, string) {
 	switch {
+	case errors.Is(err, server.ErrLocked):
+		return http.StatusServiceUnavailable, "node_locked"
 	case errors.Is(err, server.ErrNoPool):
 		return http.StatusConflict, "no_pool"
 	case errors.Is(err, vfs.ErrNoSpace):
@@ -349,6 +360,11 @@ type stateReply struct {
 	SMB         bool          `json:"smb"`
 	S3          string        `json:"s3,omitempty"`
 	SignIn      server.SignIn `json:"sign_in"`
+	// Locked is set while the node waits to be unlocked, at Level
+	// (ADR-0049); UnlockError says why the pool did not open once it was.
+	Locked      bool   `json:"locked"`
+	Level       string `json:"level,omitempty"`
+	UnlockError string `json:"unlock_error,omitempty"`
 }
 
 func (a *API) state(w http.ResponseWriter, r *http.Request) {
@@ -365,6 +381,7 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 	}
 	_, err = a.S.FS()
 	st.Pool = err == nil
+	st.Locked, st.Level, st.UnlockError = a.S.Locked(), a.S.Level(), a.S.UnlockError()
 	reply(w, http.StatusOK, st)
 }
 
@@ -405,12 +422,80 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, u)
 }
 
+// unlockRequest unlocks the node: with a user's password, or with a
+// recovery key or passphrase, Secret.
+type unlockRequest struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Secret   string `json:"secret"`
+}
+
+type unlockReply struct {
+	Locked bool         `json:"locked"`
+	Error  string       `json:"error,omitempty"`
+	User   *server.User `json:"user,omitempty"`
+}
+
+// unlock unlocks the node (ADR-0049). An administrator's password signs
+// them in too.
+func (a *API) unlock(w http.ResponseWriter, r *http.Request) {
+	var body unlockRequest
+	if !decode(w, r, &body) {
+		return
+	}
+	var err error
+	var out unlockReply
+	if strings.TrimSpace(body.Secret) != "" {
+		err = a.S.UnlockWithSecret(r.Context(), body.Secret)
+	} else {
+		var tok string
+		tok, out.User, err = a.S.UnlockWithPassword(r.Context(), body.Username, body.Password)
+		if tok != "" {
+			a.setCookie(w, tok, 0)
+		}
+	}
+	switch {
+	case err == server.ErrDenied:
+		time.Sleep(200 * time.Millisecond) // as for signing in
+		fail(w, http.StatusUnauthorized, "denied", "wrong user name or password")
+		return
+	case errors.Is(err, server.ErrDenied):
+		time.Sleep(200 * time.Millisecond)
+	}
+	out.Locked, out.Error = a.S.Locked(), a.S.UnlockError()
+	a.respond(w, r, http.StatusOK, out, err)
+}
+
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
 		a.S.Logout(r.Context(), c.Value)
 	}
 	a.setCookie(w, "", -1)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- Security level (ADR-0049) -------------------------------------------------------
+
+func (a *API) security(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.SecurityStatus(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+// securityRequest changes the level, with the proof key slot changes ask
+// for.
+type securityRequest struct {
+	Password string   `json:"password"`
+	Level    string   `json:"level"`
+	Also     []string `json:"also"`
+}
+
+func (a *API) setSecurity(w http.ResponseWriter, r *http.Request) {
+	var body securityRequest
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		v, err := a.S.SetSecurity(r.Context(), c.Value, body.Password, server.SecurityChoice{Level: body.Level, Also: body.Also})
+		a.respond(w, r, http.StatusOK, v, err)
+	}
 }
 
 // ---- Key slots (ADR-0044) ---------------------------------------------------------------

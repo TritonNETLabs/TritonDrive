@@ -23,6 +23,7 @@ describe("App", () => {
         state = signedIn;
         return admin;
       },
+      "PUT /api/security": { level: "automatic", also: [], env: false },
       ...emptyNAS,
     });
     render(<App />);
@@ -36,8 +37,31 @@ describe("App", () => {
     await user.clear(screen.getByLabelText(/Password again/));
     await user.type(screen.getByLabelText(/Password again/), "correct horse");
     await user.click(screen.getByRole("button", { name: /Create administrator/ }));
+    expect(await screen.findByRole("heading", { name: "How should TritonDrive unlock after a restart?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: /^Automatic/ }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByText("Getting started")).toBeInTheDocument();
     expect(calls.find((c) => c.path === "/api/setup")?.body).toEqual({ username: "admin", password: "correct horse" });
+    expect(calls.find((c) => c.path === "/api/security")?.body).toEqual({ level: "automatic", also: [], password: "correct horse" });
+  });
+
+  it("shows the locked page, not setup or sign-in, while TritonDrive is locked", async () => {
+    let state: object = { ...signedIn, user: null, locked: true, level: "admin" };
+    fakeServer({
+      "GET /api/state": () => state,
+      "POST /api/unlock": () => {
+        state = signedIn;
+        return { locked: false };
+      },
+      ...emptyNAS,
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { name: "TritonDrive is locked" })).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/User name/), "admin");
+    await user.type(screen.getByLabelText(/^Password/), "pw");
+    await user.click(screen.getByRole("button", { name: "Unlock" }));
+    expect(await screen.findByText("Getting started")).toBeInTheDocument();
   });
 
   it("signs in and shows server errors", async () => {

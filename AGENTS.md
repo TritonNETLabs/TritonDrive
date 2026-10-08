@@ -269,10 +269,32 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `/api/tang` and `PUT /api/volumes/{name}/tang`, each change with
   `confirm`. Off unless an administrator adds a server and chooses a
   volume. The bench's recovery suite runs Debian's tang (`test/e2e/tang`).
+- **Security levels** (ADR-0049): how the node unlocks after a restart.
+  `keys.Keeper.SetWays(level, also, ways)` makes the node's own slots --
+  kinds `admin`, `service`, `user`, `tang` (`LocalKind`), each sealed for
+  an X25519 public key -- what the level wants, or the key file's slot at
+  Automatic, in one write; `RuleError` says why one is refused.
+  `Table.Level`, `Also` and `LocalMAC` (`VerifyLocal`) stay on the node;
+  `Offline` and an import keep only recovery keys and passphrases. With no
+  slot it can open at start the keeper is `Locked()` (its ring refuses
+  with `ErrLocked`) until `Unlock` or `UnlockSecret`. `server/security.go`:
+  the level comes from `Config.Security` (`ParseSecurity`:
+  `TD_SECURITY_LEVEL`, `TD_UNLOCK_ALSO`, `TD_TANG`) or the
+  `security_level` setting; `syncWays` runs after people, service accounts
+  or Tang servers change; `setWays` asks for a rotation when ways go
+  (`key_rotation_wanted`, so a stop finishes it at the next start). Locked:
+  `sec.open` false, `lockedLoop` asks the Tang servers every 10 s and
+  retries the pool; `afterUnlock` opens the pool and starts what `Open`
+  would have. `signedIn` (web, WebDAV, SFTP) unlocks through `unlockAs`,
+  and a service account's token in `ServiceShares`; `lockedGrants` gives
+  NFS `EAGAIN`, `SMBUsers` none. httpapi: the guard's 503 `node_locked`,
+  `POST /api/unlock`, `GET/PUT /api/security`. Web: `pages/Security.tsx`,
+  and `Setup`'s level, recovery key and Tang steps and `Locked` in
+  `pages/Auth.tsx`.
 - Not done yet, in rough priority order:
-  - **Key slots, what is left** (ADR-0044): a TPM or a Tang server opening
-    the node's slot, a start that waits for a passphrase, disk encryption
-    for the data directory.
+  - **Key slots, what is left** (ADR-0044, ADR-0049): a TPM, two secrets
+    needed together (Shamir), a *Lock now* button, disk encryption for the
+    data directory.
   - **Kubernetes, what is left** (ADR-0047): volumes a StorageClass makes,
     which needs an administrator's credential in the cluster.
   - **Private volumes, what is left** (ADR-0045): making a volume private,

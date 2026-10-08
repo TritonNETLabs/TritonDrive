@@ -32,14 +32,72 @@ import (
 
 // Slot kinds.
 const (
-	// SlotNode is this node's key file, opened unattended at start. It is
-	// kept on the node only, never with the pool in the clouds.
+	// SlotNode is this node's key file, opened unattended at start: the
+	// Automatic security level (ADR-0049). It is kept on the node only,
+	// never with the pool in the clouds.
 	SlotNode = "node"
 	// SlotRecovery is a recovery key, kept offline.
 	SlotRecovery = "recovery"
 	// SlotPassphrase is a passphrase, made into a key by Argon2id.
 	SlotPassphrase = "passphrase"
+	// SlotAdmin, SlotService and SlotUser are an administrator's, a service
+	// account's and a user's key pair (users.key: ADR-0045, ADR-0046), so
+	// their sign-in unlocks the node; SlotTang is a Tang server's holder
+	// key (ADR-0048), so the server does (ADR-0049). Their labels name the
+	// account or the server. Like the node's slot, they stay on the node.
+	SlotAdmin   = "admin"
+	SlotService = "service"
+	SlotUser    = "user"
+	SlotTang    = "tang"
 )
+
+// LocalKind says whether slots of kind stay on this node: every kind but
+// recovery keys and passphrases, which the pool's copy in the clouds keeps
+// too.
+func LocalKind(kind string) bool { return kind != SlotRecovery && kind != SlotPassphrase }
+
+func validKind(kind string) bool {
+	switch kind {
+	case SlotNode, SlotRecovery, SlotPassphrase, SlotAdmin, SlotService, SlotUser, SlotTang:
+		return true
+	}
+	return false
+}
+
+// Security levels (ADR-0049): how the node unlocks after a restart.
+const (
+	// LevelAutomatic: by itself, with this node's key file.
+	LevelAutomatic = "automatic"
+	// LevelNetwork: by itself while a Tang server answers; otherwise as
+	// LevelAdmin.
+	LevelNetwork = "network"
+	// LevelAdmin: when an administrator signs in.
+	LevelAdmin = "admin"
+	// LevelRecovery: only with a recovery key or passphrase.
+	LevelRecovery = "recovery"
+)
+
+// Who else may unlock the node, at LevelNetwork and LevelAdmin.
+const (
+	AlsoServices = "services"
+	AlsoUsers    = "users"
+)
+
+// ValidLevel says whether level is a security level.
+func ValidLevel(level string) bool {
+	switch level {
+	case LevelAutomatic, LevelNetwork, LevelAdmin, LevelRecovery:
+		return true
+	}
+	return false
+}
+
+// ValidAlso says whether also lists only AlsoServices and AlsoUsers, each
+// once, in that order.
+func ValidAlso(also []string) bool {
+	return slices.IsSorted(also) && len(slices.Compact(slices.Clone(also))) == len(also) &&
+		!slices.ContainsFunc(also, func(a string) bool { return a != AlsoServices && a != AlsoUsers })
+}
 
 // tableFormat versions the slot table.
 const tableFormat = 1
@@ -77,12 +135,23 @@ type Table struct {
 	// recovery file downloaded then is that key itself, and opens
 	// everything while the key stays a master.
 	Legacy []string `json:"legacy,omitempty"`
-	Slots  []Slot   `json:"slots"`
-	// MAC vouches, under the current master, for what the table holds and
-	// for its recovery key and passphrase slots: a node adopting a pool's
-	// slots from the clouds checks it, so nobody who can only write there
-	// can slip in a slot of their own to be given the master keys.
+	// Level is the security level the slots are kept for (ADR-0049); ""
+	// for a table from before levels, which unlocks as LevelAutomatic.
+	// Also lists who else may unlock the node, at LevelNetwork and
+	// LevelAdmin.
+	Level string   `json:"level,omitempty"`
+	Also  []string `json:"also,omitempty"`
+	Slots []Slot   `json:"slots"`
+	// MAC vouches, under the current master, for what the table holds, its
+	// level, and its recovery key and passphrase slots: a node adopting a
+	// pool's slots from the clouds checks it, so nobody who can only write
+	// there can slip in a slot of their own to be given the master keys.
 	MAC []byte `json:"mac"`
+	// LocalMAC vouches for every slot, local ones too: someone who can
+	// write to the data directory cannot add a slot of their own for the
+	// master keys to be sealed into at the next change (ADR-0049). The
+	// pool's copy has none.
+	LocalMAC []byte `json:"local_mac,omitempty"`
 }
 
 // Slot is the master keys sealed for one unlocker.
@@ -182,7 +251,7 @@ func ParseTable(raw []byte) (*Table, error) {
 		switch {
 		case s.ID == "" || seen[s.ID]:
 			return nil, fmt.Errorf("%w: slot id %q", ErrSlotTable, s.ID)
-		case s.Kind != SlotNode && s.Kind != SlotRecovery && s.Kind != SlotPassphrase:
+		case !validKind(s.Kind):
 			return nil, fmt.Errorf("%w: slot %s: kind %q", ErrSlotTable, s.ID, s.Kind)
 		case len(s.Public) != 32 || len(s.Ephemeral) != 32:
 			return nil, fmt.Errorf("%w: slot %s: keys", ErrSlotTable, s.ID)
@@ -190,6 +259,9 @@ func ParseTable(raw []byte) (*Table, error) {
 			return nil, fmt.Errorf("%w: slot %s: kdf", ErrSlotTable, s.ID)
 		}
 		seen[s.ID] = true
+	}
+	if (t.Level != "" && !ValidLevel(t.Level)) || !ValidAlso(t.Also) {
+		return nil, fmt.Errorf("%w: level %q, also %v", ErrSlotTable, t.Level, t.Also)
 	}
 	return &t, nil
 }
@@ -205,16 +277,19 @@ func (t *Table) Clone() *Table {
 	c := *t
 	c.Masters = slices.Clone(t.Masters)
 	c.Legacy = slices.Clone(t.Legacy)
+	c.Also = slices.Clone(t.Also)
 	c.Slots = slices.Clone(t.Slots)
 	c.MAC = slices.Clone(t.MAC)
+	c.LocalMAC = slices.Clone(t.LocalMAC)
 	return &c
 }
 
-// Offline returns the table without node slots: the copy kept with the
-// pool in the clouds, which only a recovery key or a passphrase opens.
+// Offline returns the table without its local slots: the copy kept with
+// the pool in the clouds, which only a recovery key or a passphrase opens.
 func (t *Table) Offline() *Table {
 	c := t.Clone()
-	c.Slots = slices.DeleteFunc(c.Slots, func(s Slot) bool { return s.Kind == SlotNode })
+	c.Slots = slices.DeleteFunc(c.Slots, func(s Slot) bool { return LocalKind(s.Kind) })
+	c.LocalMAC = nil
 	return c
 }
 
@@ -294,26 +369,52 @@ func (t *Table) OpenPassphrase(pass string) (Masters, Slot, error) {
 	return nil, Slot{}, ErrNoSlot
 }
 
-// mac is the table's MAC under the current master, current. Node slots are
-// left out: they stay on the node, which is trusted with its own files.
+// slotFact is what a MAC says of a slot.
+type slotFact struct {
+	ID, Kind, Label, Created string
+	Public                   []byte
+	KDF                      *KDF
+}
+
+func factOf(s Slot) slotFact {
+	return slotFact{s.ID, s.Kind, s.Label, s.Created.UTC().Format(time.RFC3339Nano), s.Public, s.KDF}
+}
+
+// mac is the table's MAC under the current master, current. Local slots
+// are left out: they stay on the node, and LocalMAC covers them.
 func (t *Table) mac(current []byte) []byte {
-	type fact struct {
-		ID, Kind, Label, Created string
-		Public                   []byte
-		KDF                      *KDF
-	}
-	var facts []fact
+	var facts []slotFact
 	for _, s := range t.Slots {
-		if s.Kind != SlotNode {
-			facts = append(facts, fact{s.ID, s.Kind, s.Label, s.Created.UTC().Format(time.RFC3339Nano), s.Public, s.KDF})
+		if !LocalKind(s.Kind) {
+			facts = append(facts, factOf(s))
 		}
 	}
 	var legacy []string
 	if len(t.Legacy) > 0 {
 		legacy = t.Legacy
 	}
-	raw, _ := json.Marshal([]any{"TD-KEYSLOT-TABLE-v1", t.Format, t.Current, t.Masters, legacy, facts})
-	key, _ := hkdf.Key(sha256.New, current, nil, "TD-KEYSLOT-TABLE-v1", 32)
+	parts := []any{"TD-KEYSLOT-TABLE-v1", t.Format, t.Current, t.Masters, legacy, facts}
+	if t.Level != "" || len(t.Also) > 0 {
+		// Since security levels: the level, so nobody lowers it unseen.
+		parts = append(parts, t.Level, append([]string{}, t.Also...))
+	}
+	return tableMAC(current, "TD-KEYSLOT-TABLE-v1", parts)
+}
+
+// localMAC is the MAC of everything the table holds, every slot included,
+// under the current master, current.
+func (t *Table) localMAC(current []byte) []byte {
+	facts := []slotFact{}
+	for _, s := range t.Slots {
+		facts = append(facts, factOf(s))
+	}
+	return tableMAC(current, "TD-KEYSLOT-LOCAL-v1", []any{"TD-KEYSLOT-LOCAL-v1", t.Format, t.Current, t.Masters,
+		append([]string{}, t.Legacy...), t.Level, append([]string{}, t.Also...), facts})
+}
+
+func tableMAC(current []byte, info string, parts []any) []byte {
+	raw, _ := json.Marshal(parts)
+	key, _ := hkdf.Key(sha256.New, current, nil, info, 32)
 	defer clear(key)
 	h := hmac.New(sha256.New, key)
 	h.Write(raw)
@@ -327,6 +428,7 @@ func (t *Table) Sign(m Masters) error {
 		return fmt.Errorf("%w: %q", ErrUnknownKEK, t.Current)
 	}
 	t.MAC = t.mac(key)
+	t.LocalMAC = t.localMAC(key)
 	return nil
 }
 
@@ -337,6 +439,25 @@ func (t *Table) Verify(m Masters) error {
 		return fmt.Errorf("%w: %q", ErrUnknownKEK, t.Current)
 	}
 	if !hmac.Equal(t.MAC, t.mac(key)) {
+		return ErrTampered
+	}
+	return nil
+}
+
+// VerifyLocal checks both of the node's own table's MACs. A table from
+// before security levels has no LocalMAC: it is taken as it is only at the
+// Automatic level, where the node's key file lies beside it anyway.
+func (t *Table) VerifyLocal(m Masters) error {
+	if err := t.Verify(m); err != nil {
+		return err
+	}
+	if len(t.LocalMAC) == 0 {
+		if t.Level == "" || t.Level == LevelAutomatic {
+			return nil
+		}
+		return ErrTampered
+	}
+	if !hmac.Equal(t.LocalMAC, t.localMAC(m[t.Current])) {
 		return ErrTampered
 	}
 	return nil

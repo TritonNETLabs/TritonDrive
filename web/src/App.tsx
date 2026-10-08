@@ -5,7 +5,7 @@ import { Alert, Avatar, Button, Logo, healthToneOf, message } from "./components
 import { formatAgo } from "./format";
 import { useRoute } from "./router";
 import { type Theme, useTheme } from "./theme";
-import { Login, Setup } from "./pages/Auth";
+import { Locked, Login, Setup } from "./pages/Auth";
 import { Dashboard } from "./pages/Dashboard";
 import { Accounts } from "./pages/Accounts";
 import { Pool } from "./pages/Pool";
@@ -74,6 +74,9 @@ export function App() {
         <Logo />
       </main>
     );
+  }
+  if (state.locked) {
+    return <Locked state={state} onDone={refresh} />;
   }
   if (state.setup_needed) {
     return <Setup onDone={refresh} />;

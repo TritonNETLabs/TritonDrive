@@ -71,6 +71,10 @@ func TestOptions(t *testing.T) {
 		"delegations?": {"TD_NFS_DELEGATIONS": "1"},
 		"sqlite url":   {"TD_DATABASE_URL": "postgres://db/tritondrive"},
 		"bad s3 url":   {"TD_S3_PUBLIC_URL": "s3.example.com"},
+		"bad security": {"TD_SECURITY_LEVEL": "high"},
+		"kek, admin":   {"TD_KEK": "env://KEK", "TD_SECURITY_LEVEL": "admin"},
+		"also alone":   {"TD_UNLOCK_ALSO": "users"},
+		"tang, no thp": {"TD_SECURITY_LEVEL": "network", "TD_TANG": "http://tang.lan"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -86,6 +90,14 @@ func TestOptions(t *testing.T) {
 	}
 	if err := run(context.Background(), env(map[string]string{"TD_LOG_LEVEL": "nope"}), io.Discard, nil); err == nil {
 		t.Error("run with bad options")
+	}
+	// The security level (ADR-0049); TD_KEK only at automatic.
+	o, err = loadOptions(env(map[string]string{"TD_SECURITY_LEVEL": "network", "TD_UNLOCK_ALSO": "services", "TD_TANG": "http://tang.lan#abc"}))
+	if err != nil || o.security == nil || o.security.Level != "network" || len(o.security.Also) != 1 || len(o.security.Tang) != 1 {
+		t.Fatalf("a security level: %+v, %v", o.security, err)
+	}
+	if o, err := loadOptions(env(map[string]string{"TD_KEK": "env://KEK", "TD_SECURITY_LEVEL": "automatic"})); err != nil || o.security.Level != "automatic" {
+		t.Fatalf("TD_KEK at automatic: %v", err)
 	}
 }
 
@@ -172,7 +184,8 @@ func TestLoginLinkCommand(t *testing.T) {
 
 // TestKeys: the daemon opens its key slots (ADR-0044) with kek.key in the
 // data directory, made on first start, or with the key TD_KEK names; a key
-// that opens none of them, or none at all, stops the start.
+// that opens none of them stops the start. Without its key file it starts
+// locked (ADR-0049): a recovery key unlocks it.
 func TestKeys(t *testing.T) {
 	// start runs the daemon until it listens, and stops it.
 	start := func(dir string, tweak ...func(*options)) error {
@@ -198,8 +211,11 @@ func TestKeys(t *testing.T) {
 		t.Fatal("the node's key changed on restart")
 	}
 	os.Rename(filepath.Join(dir, keys.NodeKeyFile), filepath.Join(dir, "elsewhere"))
-	if err := start(dir); err == nil || !strings.Contains(err.Error(), "missing") {
-		t.Fatalf("started without its key: %v", err)
+	if err := start(dir); err != nil {
+		t.Fatalf("starting locked, without its key: %v", err)
+	}
+	if k, err := keys.OpenKeeper(keys.KeeperOptions{Dir: dir}); err != nil || !k.Locked() {
+		t.Fatalf("without its key: %v", err)
 	}
 
 	// A key from the environment opens the slots it made, and no file is

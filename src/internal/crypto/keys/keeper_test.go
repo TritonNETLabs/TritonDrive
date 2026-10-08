@@ -163,13 +163,27 @@ func TestKeeperInterrupted(t *testing.T) {
 			t.Errorf("migrating %v: the new key file stayed aside", migrating)
 		}
 	}
-	// Without its key file the node does not start, and says why.
+	// Without its key file the node starts locked (ADR-0049), and a
+	// recovery key unlocks it.
 	dir := t.TempDir()
-	openKeeper(t, dir, "")
+	k := openKeeper(t, dir, "")
+	check := sealWith(t, k.Ring())
+	text, _, err := k.AddRecovery("")
+	if err != nil {
+		t.Fatal(err)
+	}
 	os.Remove(filepath.Join(dir, NodeKeyFile))
-	if _, err := OpenKeeper(KeeperOptions{Dir: dir}); err == nil || !strings.Contains(err.Error(), "recovery key") {
+	k, err = OpenKeeper(KeeperOptions{Dir: dir})
+	if err != nil || !k.Locked() || !k.Status().Locked {
 		t.Fatalf("without the key file: %v", err)
 	}
+	if _, _, err := k.Ring().Wrap(context.Background(), []byte("x"), nil); !errors.Is(err, ErrLocked) {
+		t.Fatalf("wrapping while locked: %v", err)
+	}
+	if _, err := k.UnlockSecret(text); err != nil || k.Locked() {
+		t.Fatalf("unlocking with the recovery key: %v", err)
+	}
+	check(t, k.Ring())
 }
 
 // TestKeeperSlots: recovery keys and passphrases are added and removed,
