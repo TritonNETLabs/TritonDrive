@@ -18,6 +18,12 @@ type Security struct {
 	} `json:"wanted"`
 	Pending string `json:"pending"`
 	Env     bool   `json:"env"`
+	// Imported is the level of the machine an imported pool came from,
+	// until an administrator chooses.
+	Imported *struct {
+		Level string   `json:"level"`
+		Also  []string `json:"also"`
+	} `json:"imported"`
 }
 
 // NodeState is what GET /api/state says of a locked node.

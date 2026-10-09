@@ -674,7 +674,8 @@ func TestStatusMapping(t *testing.T) {
 }
 
 // TestSecurityRoutes (ADR-0049): an administrator chooses the level, and
-// the web app shows a refusal as it is. After a restart the node is
+// the web app shows a refusal as it is, or keeps this node's level over an
+// imported pool's old one (none here). After a restart the node is
 // locked: only the open routes answer, and /api/unlock unlocks it -- with
 // a user's password if the level lets them, an administrator's, which
 // signs them in too, or a recovery key.
@@ -685,12 +686,14 @@ func TestSecurityRoutes(t *testing.T) {
 		e.s.Close()
 		e = newEnv(t, func(c *server.Config) { c.DataDir = dir })
 	}
+	e.call("DELETE", "/api/security/imported", nil, http.StatusUnauthorized, nil)
 	e.signIn()
 	var sec server.Security
 	e.call("GET", "/api/security", nil, http.StatusOK, &sec)
-	if sec.Level != keys.LevelAutomatic || sec.Env || sec.Wanted != nil {
+	if sec.Level != keys.LevelAutomatic || sec.Env || sec.Wanted != nil || sec.Imported != nil {
 		t.Fatalf("security = %+v", sec)
 	}
+	e.call("DELETE", "/api/security/imported", nil, http.StatusNoContent, nil)
 	var p problem
 	e.call("PUT", "/api/security", map[string]any{"level": "admin", "password": "correct horse"}, http.StatusConflict, &p)
 	if p.Error != "Can't switch to Administrator: save a recovery key first." {

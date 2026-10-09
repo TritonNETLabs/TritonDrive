@@ -168,11 +168,61 @@ export function SecurityLevel({ signIn, onChanged }: { signIn: SignIn; onChanged
   );
 }
 
+/** ImportedLevel is the warning at the top of every page when the machine
+ * an imported pool came from used another level: an administrator switches
+ * to it, or keeps this machine's. onChanged is told after either. */
+export function ImportedLevel({ sec, signIn, onChanged }: { sec: Security; signIn: SignIn; onChanged: () => void }) {
+  const [switching, setSwitching] = useState(false);
+  const act = useAction();
+  const old = sec.imported;
+  if (!old) return null;
+  const was = levelOf(old.level);
+  const now = levelOf(sec.level);
+  const keep = async () => {
+    if (await act.run(() => api.keepSecurity())) onChanged();
+  };
+  return (
+    <>
+      <Alert
+        tone="warn"
+        title={`Your old machine used ${was.name}.`}
+        action={
+          <div className="row" style={{ gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            <Button size="sm" variant="primary" icon={ShieldCheck} onClick={() => setSwitching(true)}>
+              Switch to {was.name}
+            </Button>
+            <Button size="sm" loading={act.busy} onClick={keep}>
+              Keep {now.name}
+            </Button>
+          </div>
+        }
+      >
+        {sec.level === "automatic" ? "This machine unlocks by itself until you choose." : `This machine uses ${now.name}.`}
+      </Alert>
+      <ErrorBanner error={act.error} />
+      {switching && <ChangeLevel current={sec} initial={old} signIn={signIn} onClose={() => setSwitching(false)} onDone={onChanged} />}
+    </>
+  );
+}
+
 /** ChangeLevel raises or lowers the level, saying what happens, after the
- * password again. */
-function ChangeLevel({ current, signIn, onClose, onDone }: { current: Security; signIn: SignIn; onClose: () => void; onDone: () => void }) {
-  const [level, setLevel] = useState<Level>(current.level);
-  const [also, setAlso] = useState<Also[]>(current.also);
+ * password again. initial is the choice it opens with: the current one
+ * unless given. */
+export function ChangeLevel({
+  current,
+  initial,
+  signIn,
+  onClose,
+  onDone,
+}: {
+  current: Security;
+  initial?: { level: Level; also: Also[] };
+  signIn: SignIn;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [level, setLevel] = useState<Level>(initial?.level ?? current.level);
+  const [also, setAlso] = useState<Also[]>(initial?.also ?? current.also);
   const [password, setPassword] = useState("");
   const act = useAction();
   const from = levelOf(current.level);

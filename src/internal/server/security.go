@@ -41,7 +41,15 @@ const (
 	// rotationWanted is the setting recording that a way in went, so the
 	// master key is to be rotated, after the rotation under way if any.
 	rotationWanted = "key_rotation_wanted"
+	// importedKey is the setting holding the level the machine a pool was
+	// imported from had chosen, when it is another level than this one's:
+	// shown to administrators until one of them chooses.
+	importedKey = "security_level_imported"
 )
+
+// ownSettings are the settings that are this node's own: an import does
+// not take the old machine's (ADR-0049).
+var ownSettings = []string{securityKey, rotationWanted, importedKey}
 
 // lockedEvery is how often a locked node asks its Tang servers. Tests
 // shorten it.
@@ -137,6 +145,10 @@ type Security struct {
 	// Env is set when the Docker settings choose the level: the web app
 	// cannot change it.
 	Env bool `json:"env"`
+	// Imported is the level the machine this pool was imported from had
+	// chosen, while it differs from this one's and no administrator has
+	// chosen since.
+	Imported *SecurityChoice `json:"imported,omitempty"`
 }
 
 // securityState is what the server holds of its level and its unlocking.
@@ -651,7 +663,97 @@ func (s *Server) SecurityStatus(ctx context.Context) (Security, error) {
 		out.Pending = s.sec.pending
 		s.sec.stateMu.Unlock()
 	}
+	if !out.Env {
+		raw, ok, err := s.setting(ctx, importedKey)
+		if err != nil {
+			return Security{}, err
+		}
+		var imp SecurityChoice
+		if ok && json.Unmarshal(raw, &imp) == nil {
+			imp = imp.normal()
+			out.Imported = &imp
+		}
+	}
 	return out, nil
+}
+
+// KeepSecurity keeps this node's level rather than the one the machine the
+// pool came from had: the choice is no longer shown.
+func (s *Server) KeepSecurity(ctx context.Context) error {
+	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSetting(importedKey) })
+}
+
+// mergeSystem merges an imported pool's records (ADR-0016) but keeps this
+// node's own settings (ownSettings): how the old machine unlocked is not
+// how this one must (ADR-0049). The old machine's level, when it chose one
+// above Automatic other than this node's, is kept as importedKey
+// for an administrator to choose -- unless the Docker settings choose this
+// node's level. sec.mu is held throughout, so no change of the ways in
+// sees the old machine's settings in between; were the node to stop there,
+// it would bring the old machine's level into force at its next start.
+func (s *Server) mergeSystem(ctx context.Context, path string) (users, shares int, err error) {
+	s.sec.mu.Lock()
+	defer s.sec.mu.Unlock()
+	own := map[string][]byte{}
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		for _, k := range ownSettings {
+			v, ok, err := tx.Setting(k)
+			if err != nil {
+				return err
+			}
+			if ok {
+				own[k] = v
+			}
+			if err := tx.DeleteSetting(k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	users, shares, err = s.sys.Merge(ctx, path)
+	var theirs SecurityChoice
+	chosen := false
+	back := s.update(ctx, func(tx systemstore.Tx) error {
+		if raw, ok, err := tx.Setting(securityKey); err != nil {
+			return err
+		} else if ok && json.Unmarshal(raw, &theirs) == nil {
+			theirs, chosen = theirs.normal(), true
+		}
+		for _, k := range ownSettings {
+			if err := tx.DeleteSetting(k); err != nil {
+				return err
+			}
+			if v, ok := own[k]; ok {
+				if err := tx.SetSetting(k, v); err != nil {
+					return err
+				}
+			}
+		}
+		mine := SecurityChoice{Level: keys.LevelAutomatic}
+		if raw, ok := own[securityKey]; ok && json.Unmarshal(raw, &mine) != nil {
+			mine = SecurityChoice{Level: keys.LevelAutomatic}
+		}
+		mine = mine.normal()
+		// The same level is not asked about, whoever else may unlock it at
+		// each: the web app names levels.
+		if !chosen || s.cfg.Security != nil || theirs.Level == keys.LevelAutomatic || theirs.Level == mine.Level {
+			return nil
+		}
+		raw, _ := json.Marshal(theirs)
+		return tx.SetSetting(importedKey, raw)
+	})
+	if back != nil {
+		s.log.Error("putting this node's own security level back after the import failed", "err", back)
+		return users, shares, errors.Join(err, back)
+	}
+	if chosen && theirs.Level != keys.LevelAutomatic {
+		s.log.Info("the pool's old machine had another security level; this node keeps its own until an administrator chooses",
+			"old", theirs.Level, "also", theirs.Also)
+	}
+	return users, shares, err
 }
 
 // SetSecurity changes the security level, after proof as for key slot
@@ -684,7 +786,12 @@ func (s *Server) SetSecurity(ctx context.Context, token, password string, c Secu
 	}
 	if err == nil {
 		raw, _ := json.Marshal(c)
-		err = s.setSetting(ctx, securityKey, raw)
+		err = s.update(ctx, func(tx systemstore.Tx) error {
+			if err := tx.SetSetting(securityKey, raw); err != nil {
+				return err
+			}
+			return tx.DeleteSetting(importedKey) // chosen: the old machine's no longer asks
+		})
 	}
 	s.sec.mu.Unlock()
 	if err != nil {

@@ -136,6 +136,9 @@ export interface Security {
   pending?: string;
   /** env: the Docker settings choose the level, so the web app can't. */
   env: boolean;
+  /** The level of the machine an imported pool came from, until an
+   * administrator switches to it or keeps this one. */
+  imported?: { level: Level; also: Also[] };
 }
 
 export interface Unlocked {
@@ -674,6 +677,7 @@ export const api = {
   unlock: (how: { username: string; password: string } | { secret: string }) => request<Unlocked>("POST", "/api/unlock", how),
   security: () => request<Security>("GET", "/api/security"),
   setSecurity: (level: Level, also: Also[], password?: string) => request<Security>("PUT", "/api/security", { level, also, ...proof(password) }),
+  keepSecurity: () => request<void>("DELETE", "/api/security/imported"),
 
   providers: () => request<Provider[]>("GET", "/api/providers"),
   accounts: () => request<Account[]>("GET", "/api/accounts"),

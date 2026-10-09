@@ -38,6 +38,7 @@ export function Settings({
   s3,
   query,
   onSignOut,
+  onSecurity,
   theme,
   setTheme,
 }: {
@@ -47,6 +48,8 @@ export function Settings({
   s3?: string;
   query?: URLSearchParams;
   onSignOut: () => void;
+  /** onSecurity is told after a change of the security level. */
+  onSecurity?: () => void;
   theme?: Theme;
   setTheme?: (t: Theme) => void;
 }) {
@@ -80,7 +83,13 @@ export function Settings({
         {user.admin && <GoogleClient />}
         {user.admin && (
           <Section icon={ShieldCheck} title="Security level" subtitle="How TritonDrive unlocks after a restart.">
-            <SecurityLevel signIn={signIn} onChanged={() => setSlotsShown((n) => n + 1)} />
+            <SecurityLevel
+              signIn={signIn}
+              onChanged={() => {
+                setSlotsShown((n) => n + 1);
+                onSecurity?.();
+              }}
+            />
           </Section>
         )}
         {user.admin && (

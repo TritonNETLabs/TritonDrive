@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Cloud, Database, FolderOpen, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
-import { api, type PoolStatus, type State } from "./api";
+import { api, type PoolStatus, type Security, type State } from "./api";
 import { Alert, Avatar, Button, Logo, healthToneOf, message } from "./components";
 import { formatAgo } from "./format";
 import { useRoute } from "./router";
@@ -14,6 +14,7 @@ import { Files } from "./pages/Files";
 import { Shares } from "./pages/Shares";
 import { MyShares } from "./pages/MyShares";
 import { Settings } from "./pages/Settings";
+import { ImportedLevel } from "./pages/Security";
 
 const nav: { group: string; items: { page: string; label: string; icon: LucideIcon }[] }[] = [
   {
@@ -90,20 +91,30 @@ export function App() {
 function Shell({ state, route, onChange, theme, setTheme }: { state: State; route: ReturnType<typeof useRoute>; onChange: () => void; theme: Theme; setTheme: (t: Theme) => void }) {
   const [open, setOpen] = useState(false);
   const [pool, setPool] = useState<PoolStatus | null>(null);
+  const [sec, setSec] = useState<Security | null>(null);
+  // shown counts security level changes: the page shows the new level.
+  const [shown, setShown] = useState(0);
   const routeKey = route.page + "/" + route.args.join("/");
 
-  // The pool status in the sidebar follows navigation, and closes the drawer.
+  const loadSecurity = useCallback(() => {
+    if (state.user?.admin) api.security().then(setSec, () => setSec(null));
+  }, [state.user?.admin]);
+  // The pool status in the sidebar, and an imported pool's old security
+  // level, follow navigation; navigating closes the drawer.
   useEffect(() => {
     setOpen(false);
     if (state.user?.admin) api.pool().then(setPool, () => setPool(null));
-  }, [routeKey, state.user?.admin]);
+    loadSecurity();
+  }, [routeKey, state.user?.admin, loadSecurity]);
 
   const user = state.user!;
   const smb = state.smb ?? false;
   const nfsPort = state.nfs_port ?? 0;
   const nfsLocks = state.nfs_locks ?? false;
   const s3 = state.s3 || undefined;
-  const settings = <Settings user={user} signIn={state.sign_in} smb={smb} s3={s3} query={route.query} onSignOut={onChange} theme={theme} setTheme={setTheme} />;
+  const settings = (
+    <Settings user={user} signIn={state.sign_in} smb={smb} s3={s3} query={route.query} onSignOut={onChange} onSecurity={loadSecurity} theme={theme} setTheme={setTheme} />
+  );
   let page;
   if (!user.admin) {
     page = route.page === "settings" ? settings : <MyShares user={user} sftpPort={state.sftp_port} smb={smb} s3={s3} nfsLocks={nfsLocks} ssoName={state.sign_in.sso} />;
@@ -198,7 +209,19 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
           <span className="brand-name">TritonDrive</span>
         </header>
         <main className="content">
-          <div className="content-inner">{page}</div>
+          <div className="content-inner">
+            {user.admin && sec?.imported && (
+              <ImportedLevel
+                sec={sec}
+                signIn={state.sign_in}
+                onChanged={() => {
+                  loadSecurity();
+                  setShown((n) => n + 1);
+                }}
+              />
+            )}
+            <Fragment key={shown}>{page}</Fragment>
+          </div>
         </main>
       </div>
     </div>

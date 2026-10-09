@@ -1303,6 +1303,17 @@ type ImportReport struct {
 // one of its recovery keys or passphrases (ADR-0044); none is needed when
 // this node holds its keys.
 func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []string, secret string) (ImportReport, error) {
+	rep, err := s.importPool(ctx, poolID, accounts, secret)
+	if err == nil {
+		// The pool's people may hold private volumes' keys and, at this
+		// node's own level, unlock it (ADR-0049).
+		s.privateChanged(ctx)
+	}
+	return rep, err
+}
+
+// importPool is ImportPool, under poolMu.
+func (s *Server) importPool(ctx context.Context, poolID string, accounts []string, secret string) (ImportReport, error) {
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
 	var rep ImportReport
@@ -1410,7 +1421,7 @@ func (s *Server) ImportPool(ctx context.Context, poolID string, accounts []strin
 		rep.Volumes = len(vols)
 	}
 	if gotSystem {
-		rep.Users, rep.Shares, err = s.sys.Merge(ctx, sysPath)
+		rep.Users, rep.Shares, err = s.mergeSystem(ctx, sysPath)
 		s.access.changed()
 		if err != nil {
 			s.log.Warn("restoring shares from the imported pool failed", "err", err)

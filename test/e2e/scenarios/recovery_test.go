@@ -536,15 +536,18 @@ func TestRecoveryLevels(t *testing.T) {
 
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot
 // taken. A recovery key is added (ADR-0044), then the master key rotated:
-// every file key re-wrapped, fresh snapshots, the old key retired. A few
-// more files are written. TritonDrive's data volume -- its databases,
+// every file key re-wrapped, fresh snapshots, the old key retired. The
+// level is raised to Administrator (ADR-0049). A few more files are
+// written. TritonDrive's data volume -- its databases,
 // cache, key slots and key file -- is destroyed, and it starts again with
 // nothing. An administrator registers the accounts under their old names,
 // looks for pools and imports this one with the recovery key made before
 // the rotation. Every file the snapshots saw reads back right;
 // those written after it are gone, as the guide says, and their blocks are
 // cleaned up in the clouds. The shares and their user came across; with a
-// new SMB password and S3 key the clients work.
+// new SMB password and S3 key the clients work. The new machine, set up
+// through the API, stays at Automatic and shows the old machine's level
+// until its administrator keeps its own.
 func TestRecoveryFromTheClouds(t *testing.T) {
 	r := bench.Start(t, "recovery", "clouds", "a new machine")
 	ctx := r.Ctx
@@ -574,6 +577,12 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	if rot.Rewrapped < len(set.Files) || rot.Retired != 1 {
 		r.Errorf("the rotation re-wrapped %d file versions and retired %d master keys; want every one of the %d files', and one", rot.Rewrapped, rot.Retired, len(set.Files))
 	}
+	// Raised before the files written later: the master key's replacement
+	// takes fresh snapshots.
+	r.Measure("raise the level to Administrator, the master key replaced", 0, 0, func() (runner.Ops, error) {
+		_, err := r.B.SetSecurity(ctx, "admin")
+		return nil, err
+	})
 	later, err := writeSet(r, "recovery/later", numbered("later", 5, 2<<20))
 	if err != nil {
 		r.Fatalf("the files after the snapshot: %v", err)
@@ -596,6 +605,12 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	if rep.Orphans < 1 {
 		r.Errorf("the import deleted %d blocks; want those of the files written after the snapshot", rep.Orphans)
 	}
+	sec, err := r.B.SecurityLevel(ctx)
+	if err != nil || sec.Level != "automatic" || sec.Imported == nil || sec.Imported.Level != "admin" {
+		r.Errorf("the level after the import: %+v, %v; want Automatic, with the old machine's Administrator shown", sec, err)
+	} else {
+		r.Record(runner.Measure{What: "after the import: this machine at Automatic, the old machine's Administrator shown to choose"})
+	}
 
 	o := readCold(r, set, "recovery/data", "read every file the snapshot saw", true)
 	if len(o.Right) != len(set.Files) {
@@ -617,6 +632,13 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	}
 	if _, _, err := r.B.WaitHealthy(ctx, 20*time.Minute); err != nil {
 		r.Errorf("after the import: %v", err)
+	}
+	// The administrator keeps this machine's level.
+	if err := r.B.API(ctx, "DELETE", "/api/security/imported", nil, nil); err != nil {
+		r.Errorf("keeping this machine's level: %v", err)
+	}
+	if sec, err := r.B.SecurityLevel(ctx); err != nil || sec.Level != "automatic" || sec.Imported != nil {
+		r.Errorf("after keeping this machine's level: %+v, %v", sec, err)
 	}
 }
 

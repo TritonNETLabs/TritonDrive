@@ -161,9 +161,18 @@ checking that the server's signing key has that thumbprint.
    - *add a Tang server first* (level 2)
    - *TD_KEK in the Docker settings unlocks it by itself; remove TD_KEK
      first*
-7. **On a new machine,** the level isn't copied from the clouds. You import
-   with a recovery key or passphrase, as now. Then the new machine uses its
+7. **On a new machine,** the old machine's level isn't used. You import
+   with a recovery key or passphrase, as now, and the new machine keeps its
    own level.
+   - If the old machine used another level, not *Automatic*,
+     administrators see it at the top of every page until one of them
+     chooses: switch to it, with their password as for any change, or keep
+     the new machine's.
+   - Nothing is shown when `TD_SECURITY_LEVEL` sets the new machine's
+     level, or when the two are at the same level, whatever their
+     options.
+   - A master key replacement the old machine still had to do doesn't come
+     with the pool either.
 8. **A lost key file at Automatic** no longer stops the start. TritonDrive
    starts locked. A recovery key or passphrase unlocks it. Then it makes a
    new key file and replaces the master key, as the old file may be in
@@ -278,6 +287,17 @@ Waiting: **Waiting to switch to Your network.** Add a Tang server first.
   unlock TritonDrive. Give another administrator a password first, or
   change the security level.*
 
+### After an import
+
+At the top of every page, for administrators:
+
+**Your old machine used Administrator.** This machine unlocks by itself
+until you choose. · **Switch to Administrator** · **Keep Automatic**
+
+When the new machine isn't at *Automatic*: *This machine uses Your
+network.* **Switch** opens *Changing it* with the old level and its options
+picked.
+
 ## What the docs say
 
 The operations guide gets a section for people who set TritonDrive up with
@@ -326,8 +346,15 @@ services:
     `TestSecurityPeople`, `TestSecurityLockedProtocols`,
     `TestParseSecurity`, `TestLockedHow`; `httpapi.TestSecurityRoutes`;
     the daemon's `TestOptions`, `TestKeys`).
+  - An import: the new machine keeps its own level, at *Automatic* or
+    *Administrator*; the old one is shown unless it was *Automatic*, the
+    same level (with other options here), or `TD_SECURITY_LEVEL` sets the
+    new one's; keeping or switching
+    ends it; the old machine's wish for a new master key stays behind
+    (`server.TestImportKeepsOwnLevel`).
   - The web app: setup at each level, the locked page, Settings and its
-    changes (`security.test.tsx`, `App.test.tsx`).
+    changes, the warning after an import (`security.test.tsx`,
+    `App.test.tsx`).
   - The bench: see [Measured](#measured).
 
 ## What changed while building it
@@ -348,25 +375,35 @@ services:
   answers: one that is down still unlocks it once it is back.
 - The last administrator who can unlock it, and the only Tang server at
   *Your network*, can't be removed.
+- An import copied the old machine's level, but only into a machine that
+  had none recorded: one set up through the API. One set up in the web
+  app kept its own, without a word. Now a new machine always keeps its
+  own, and administrators are shown the old one to choose (rule 7).
 
 ## Measured
 
-The bench's recovery suite, `20261204-222455-recovery`: 5 of 5 passed.
+The bench's recovery suite, `20261205-031340-recovery`: 5 of 5 passed.
 
 - Raising a node set up through the API from Automatic to *Your network*
   took 0.88 s, the master key replaced with it (10 file keys wrapped
   again, 10 secrets sealed again). The key slots then: an administrator's,
   the recovery key's and the Tang server's. No key file.
-- Killed and started again, TritonDrive unlocked through Tang 53 ms after
-  it started, 5.7 s after the kill with the container's own start. NFS 4.2
-  read all 10 files.
+- Killed and started again, TritonDrive was unlocked through Tang by the
+  time it first answered, 5.7 s after the kill with the container's own
+  start. NFS 4.2 read all 10 files.
 - With the Tang server stopped, killed and started again: still locked 30 s
   on, and the API answered `503 node_locked`. An NFS 4.2 read started then
   was still waiting 20 s later. The administrator's sign-in unlocked it,
-  and the read finished 6.2 s after it with all 10 files right: the gap is
+  and the read finished 6.4 s after it with all 10 files right: the gap is
   the client's own wait between tries.
 - Lowered to *Automatic* in 0.08 s, with no new master key. The key slots:
   this machine's and the recovery key's. Killed and started again, it
   unlocked by itself, and NFS 4.2 read all 10 files.
+- A new machine (rule 7): the old one raised to *Administrator* in
+  1.49 s, its master key replaced, then its data volume destroyed. Set up
+  again through the API, the new machine imported the pool in 1.16 s. It
+  stayed at *Automatic* and showed the old machine's *Administrator* to
+  choose. Every file the snapshots saw read back right, 322 of them, and
+  *Keep* ended the choice.
 - The other recovery scenarios passed as before. Tang opened a private
   volume 5.7 s after a restart, as in the run before levels.

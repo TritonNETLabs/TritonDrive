@@ -1588,4 +1588,14 @@ th button.sort:hover {
   .stats {
     grid-template-columns: minmax(0, 1fr);
   }
+  /* An alert's buttons go under its text, not beside it in a thin column. */
+  .alert {
+    flex-wrap: wrap;
+  }
+  .alert .grow {
+    flex-basis: calc(100% - 27px);
+  }
+  .alert-action {
+    margin-left: 27px;
+  }
 }

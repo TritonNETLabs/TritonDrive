@@ -700,8 +700,10 @@ locked*, and the log says what unlocks it.
   unlock it can't be removed, and the only Tang server can't be removed at
   `network`.
 - **A change that leaves too few ways in is refused,** and says why.
-- **On a new machine,** the level isn't copied. Import with a recovery key
-  or passphrase, then choose the new machine's level.
+- **On a new machine,** the old machine's level isn't used: the new one
+  keeps its own. If the old machine used another level, not *Automatic*,
+  administrators see it at the top of every page and choose: *Switch to …*
+  or *Keep …*. Not when `TD_SECURITY_LEVEL` sets the new machine's level.
 
 **A lost key file at Automatic.** TritonDrive starts locked. Unlock it with
 a recovery key or passphrase. It makes a new key file and replaces the
@@ -862,6 +864,12 @@ removed until no volume uses it.
    newest metadata snapshot (taken every 15 minutes and at shutdown):
    volumes and their snapshots, files, shares and share users. Changes
    after that snapshot are lost; blocks written after it are cleaned up.
+4. The new machine keeps its own [security
+   level](#security-level-unlocking-after-a-restart). If the old machine
+   used another one, a warning at the top of every page says which.
+   *Switch to …* uses it, with your password. *Keep …* keeps the new
+   machine's. Until you choose, the new machine stays at its own level: at
+   *Automatic*, it unlocks by itself.
 
 ## Day to day
 

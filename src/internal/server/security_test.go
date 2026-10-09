@@ -494,3 +494,130 @@ func TestLockedHow(t *testing.T) {
 		}
 	}
 }
+
+// levelPool is a pool whose machine chose c and, as it stopped, wanted a
+// new master key: its records in the clouds hold both. It returns the
+// pool's folders and a recovery key.
+func levelPool(t *testing.T, c SecurityChoice) (dirs []string, recovery string) {
+	t.Helper()
+	x := newFixture(t, withKeeper(t))
+	tok := x.admin()
+	for _, n := range accounts3 {
+		dirs = append(dirs, x.folder(n))
+	}
+	if err := x.s.CreatePool(ctx, "family", accounts3); err != nil {
+		t.Fatal(err)
+	}
+	rk, err := x.s.AddRecoveryKey(ctx, tok, "correct horse", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.s.SetSecurity(ctx, tok, "correct horse", c); err != nil {
+		t.Fatal(err)
+	}
+	if c.Level != keys.LevelAutomatic {
+		waitRotation(t, x.s)
+	}
+	if err := x.s.setSetting(ctx, rotationWanted, []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := x.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return dirs, rk.Key
+}
+
+// importAs imports the pool of dirs into a new machine, and signs its
+// administrator in.
+func importAs(t *testing.T, dirs []string, recovery string, tweak ...func(*Config)) (*fixture, string) {
+	t.Helper()
+	x := newMachine(t, dirs, tweak...)
+	if _, err := x.s.ImportPool(ctx, "", accounts3, recovery); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := x.s.Login(ctx, "admin", "correct horse")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return x, tok
+}
+
+// TestImportKeepsOwnLevel (ADR-0049): a new machine that imports a pool
+// keeps its own security level. The old machine's, when it chose one above
+// Automatic that is not this one's, is shown to administrators until one
+// of them chooses: to keep this node's, or to switch. The same level with
+// other options is not asked about. Nor does the import bring the old
+// machine's wish for a new master key.
+func TestImportKeepsOwnLevel(t *testing.T) {
+	admin := SecurityChoice{Level: keys.LevelAdmin, Also: []string{keys.AlsoServices}}
+	dirs, recovery := levelPool(t, admin)
+
+	// At Automatic: it stays there, and is told.
+	b, _ := importAs(t, dirs, recovery)
+	sec := b.level()
+	if sec.Level != keys.LevelAutomatic || sec.Wanted != nil || sec.Imported == nil ||
+		sec.Imported.Level != keys.LevelAdmin || !slices.Equal(sec.Imported.Also, admin.Also) || b.s.Locked() {
+		t.Fatalf("after the import: %+v", sec)
+	}
+	if got := b.slotKinds(); !slices.Equal(got, []string{keys.SlotNode, keys.SlotRecovery}) {
+		t.Fatalf("slots after the import: %v", got)
+	}
+	if _, ok, _ := b.s.setting(ctx, rotationWanted); ok {
+		t.Fatal("the old machine's wish for a new master key came with the pool")
+	}
+	b.restart()
+	if sec := b.level(); sec.Level != keys.LevelAutomatic || sec.Imported == nil || b.s.Locked() {
+		t.Fatalf("after a restart: %+v", sec)
+	}
+	if err := b.s.KeepSecurity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if sec := b.level(); sec.Level != keys.LevelAutomatic || sec.Imported != nil {
+		t.Fatalf("kept: %+v", sec)
+	}
+	b.s.Close()
+
+	// An administrator switches to it: no longer asked.
+	c, tok := importAs(t, dirs, recovery)
+	if sec, err := c.s.SetSecurity(ctx, tok, "correct horse", admin); err != nil || sec.Level != keys.LevelAdmin ||
+		!slices.Equal(sec.Also, admin.Also) || sec.Imported != nil {
+		t.Fatalf("switched: %+v, %v", sec, err)
+	}
+	waitRotation(t, c.s)
+	c.s.Close()
+
+	// Already at that level, without the option: nothing to ask.
+	d := newMachine(t, dirs)
+	tok, _, _ = d.s.Login(ctx, "admin", "correct horse")
+	if _, err := d.s.AddRecoveryKey(ctx, tok, "correct horse", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.s.SetSecurity(ctx, tok, "correct horse", SecurityChoice{Level: keys.LevelAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	waitRotation(t, d.s)
+	if _, err := d.s.ImportPool(ctx, "", accounts3, recovery); err != nil {
+		t.Fatal(err)
+	}
+	if sec := d.level(); sec.Level != keys.LevelAdmin || len(sec.Also) != 0 || sec.Imported != nil || sec.Wanted != nil {
+		t.Fatalf("at the same level: %+v", sec)
+	}
+	if got := d.slotKinds(); !slices.Equal(got, []string{keys.SlotAdmin, keys.SlotRecovery, keys.SlotRecovery}) {
+		t.Fatalf("slots at Administrator after the import: %v", got)
+	}
+	d.s.Close()
+
+	// The Docker settings choose this node's level: nothing to ask.
+	e, _ := importAs(t, dirs, recovery, func(c *Config) { c.Security = &SecurityConfig{Level: keys.LevelAutomatic} })
+	if sec := e.level(); sec.Level != keys.LevelAutomatic || !sec.Env || sec.Imported != nil {
+		t.Fatalf("with the Docker settings: %+v", sec)
+	}
+	e.s.Close()
+
+	// The old machine at Automatic: nothing to ask either.
+	dirs, recovery = levelPool(t, SecurityChoice{Level: keys.LevelAutomatic})
+	f, _ := importAs(t, dirs, recovery)
+	if sec := f.level(); sec.Level != keys.LevelAutomatic || sec.Imported != nil {
+		t.Fatalf("from Automatic: %+v", sec)
+	}
+}

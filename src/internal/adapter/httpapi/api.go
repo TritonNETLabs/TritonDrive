@@ -163,6 +163,7 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/keys/rotate", a.rotateKeys)
 	auth("GET /api/security", a.security)
 	auth("PUT /api/security", a.setSecurity)
+	auth("DELETE /api/security/imported", a.keepSecurity)
 	auth("GET /api/tang", a.tangServers)
 	auth("POST /api/tang/check", a.checkTang)
 	auth("POST /api/tang", a.addTang)
@@ -496,6 +497,12 @@ func (a *API) setSecurity(w http.ResponseWriter, r *http.Request) {
 		v, err := a.S.SetSecurity(r.Context(), c.Value, body.Password, server.SecurityChoice{Level: body.Level, Also: body.Also})
 		a.respond(w, r, http.StatusOK, v, err)
 	}
+}
+
+// keepSecurity keeps this node's level, not the one the machine the pool
+// came from had (ADR-0049).
+func (a *API) keepSecurity(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, http.StatusNoContent, nil, a.S.KeepSecurity(r.Context()))
 }
 
 // ---- Key slots (ADR-0044) ---------------------------------------------------------------

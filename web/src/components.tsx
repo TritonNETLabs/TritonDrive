@@ -321,7 +321,7 @@ export function Alert({ tone = "info", title, children, action }: { tone?: "info
         {title && <strong>{title} </strong>}
         {children}
       </div>
-      {action}
+      {action && <div className="alert-action">{action}</div>}
     </div>
   );
 }

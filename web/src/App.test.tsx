@@ -196,5 +196,87 @@ describe("App", () => {
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
     expect(screen.getByRole("dialog", { name: "Connect to photos" })).toBeInTheDocument();
     expect(calls.some((c) => c.path.startsWith("/api/pool"))).toBe(false);
+    expect(calls.some((c) => c.path.startsWith("/api/security"))).toBe(false);
+  });
+});
+
+describe("An imported pool's old security level (ADR-0049)", () => {
+  it("warns administrators at the top of every page, until they keep this machine's level", async () => {
+    window.location.hash = "#/";
+    let sec: object = { level: "automatic", also: [], env: false, imported: { level: "admin", also: [] } };
+    const calls = fakeServer({
+      "GET /api/state": signedIn,
+      ...emptyNAS,
+      "GET /api/security": () => sec,
+      "DELETE /api/security/imported": () => {
+        sec = { level: "automatic", also: [], env: false };
+      },
+    });
+    render(<App />);
+    expect(await screen.findByText("Your old machine used Administrator.")).toBeInTheDocument();
+    expect(screen.getByText("This machine unlocks by itself until you choose.")).toBeInTheDocument();
+    window.location.hash = "#/volumes";
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1, name: "Volumes" })).toBeInTheDocument());
+    expect(screen.getByText("Your old machine used Administrator.")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Keep Automatic" }));
+    await waitFor(() => expect(screen.queryByText(/Your old machine used/)).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual(["/api/security/imported"]);
+  });
+
+  it("switches to the old machine's level, its options picked, after the password", async () => {
+    window.location.hash = "#/";
+    let sec: object = { level: "network", also: [], env: false, imported: { level: "admin", also: ["services"] } };
+    const calls = fakeServer({
+      "GET /api/state": signedIn,
+      ...emptyNAS,
+      "GET /api/security": () => sec,
+      "PUT /api/security": (b: unknown) => {
+        const { level, also } = b as { level: string; also: string[] };
+        sec = { level, also, env: false };
+        return sec;
+      },
+    });
+    render(<App />);
+    expect(await screen.findByText("This machine uses Your network.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Switch to Administrator" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("heading", { name: "Raise to Administrator?" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("radio", { name: /^Administrator/ })).toBeChecked();
+    expect(within(dialog).getByLabelText(/Service accounts can unlock it/)).toBeChecked();
+    await user.type(within(dialog).getByLabelText(/Your password/), "pw");
+    await user.click(within(dialog).getByRole("button", { name: "Raise level" }));
+    await waitFor(() => expect(screen.queryByText(/Your old machine used/)).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([{ level: "admin", also: ["services"], password: "pw" }]);
+  });
+
+  it("goes once the level is chosen in Settings", async () => {
+    window.location.hash = "#/settings";
+    let sec: object = { level: "automatic", also: [], env: false, imported: { level: "recovery", also: [] } };
+    fakeServer({
+      "GET /api/state": signedIn,
+      ...emptyNAS,
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/tang": [],
+      "GET /api/keys": { current: "m", older: [], legacy: false, slots: [], saved: true },
+      "GET /api/security": () => sec,
+      "PUT /api/security": (b: unknown) => {
+        const { level, also } = b as { level: string; also: string[] };
+        sec = { level, also, env: false };
+        return sec;
+      },
+    });
+    render(<App />);
+    expect(await screen.findByText("Your old machine used Recovery key only.")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change" }));
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("radio", { name: /^Administrator/ }));
+    await user.type(within(dialog).getByLabelText(/Your password/), "pw");
+    await user.click(within(dialog).getByRole("button", { name: "Raise level" }));
+    await waitFor(() => expect(screen.queryByText(/Your old machine used/)).not.toBeInTheDocument());
   });
 });
