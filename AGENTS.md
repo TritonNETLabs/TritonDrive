@@ -291,6 +291,25 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `POST /api/unlock`, `GET/PUT /api/security`. Web: `pages/Security.tsx`,
   and `Setup`'s level, recovery key and Tang steps and `Locked` in
   `pages/Auth.tsx`.
+- **Alerts** (ADR-0050): `internal/alert` sends a `Message` to a
+  `Channel` -- email over SMTP (STARTTLS, TLS or none; PLAIN or LOGIN),
+  ntfy, or a webhook as JSON, Discord or Slack -- and checks channels in
+  plain words (`CheckError`). `server/alerts.go`: channels in the
+  `alert_channels` setting, which travels with the pool, kept unsealed so a
+  locked node still sends; `alert_state` (problems known, the outbox) and
+  `alert_log` (the last 50) are `ownSettings`. A loop checks every minute,
+  and at once when `alertsNow` is called: after the locked loop's first
+  round (`sec.asked`), after an unlock, and after an account's new
+  credentials (`recredential`). `alertConditions` finds what is
+  wrong; `problemsNow` sends new problems once they last their wait,
+  urgent ones again daily, and "Fixed:"; `deliver` tries each message for
+  30 checks. Problems known from before the pool opened and not found
+  since are kept for `alertSettle`. Maintenance tasks report through
+  `Maintenance.OnRun`. Removing or re-pointing a channel sends it a last
+  message (`tellLeaving`). Metrics `node_locked`, `pool_lost_blocks`,
+  `account_problem`, `alerts_total`. Routes under `/api/alerts`. Web:
+  `pages/Alerts.tsx`, in Settings. The bench's `runner.AlertHook` is a
+  webhook in the client container, used by the recovery and losses suites.
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044, ADR-0049): a TPM, two secrets
     needed together (Shamir), a *Lock now* button, disk encryption for the
@@ -435,6 +454,9 @@ Tooling notes:
 12. **Secrets are sealed before they are stored** (ADR-0012). Never log or
     return provider credentials; account details show only non-secret
     fields. Mutating API requests require the `X-TritonDrive: 1` header.
+    The one exception is alert destinations' secrets (ADR-0050), kept
+    unsealed so a locked node can still say so; they are never returned
+    either.
 13. **File content is never compressed** (ADR-0019). Providers see object
     sizes; compressed sizes would reveal the plaintext's compressibility.
     Frames and blocks keep fixed sizes. Revisit only through a new ADR.

@@ -730,6 +730,7 @@ func (s *Server) recredential(ctx context.Context, name, domain string, settings
 		if err := s.reload(ctx); err != nil {
 			return Account{}, err
 		}
+		s.alertsNow() // a refusal ended is told fixed now (ADR-0050)
 	}
 	return s.Account(ctx, name)
 }

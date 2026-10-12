@@ -199,6 +199,7 @@ type Server struct {
 	priv    privateVolumes
 	tang    tangState     // Tang servers' answers (ADR-0048)
 	sec     securityState // the security level, and unlocking (ADR-0049)
+	alerts  alertsRun     // alerts to administrators (ADR-0050)
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -261,10 +262,12 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		s.providers[p.ID] = p
 	}
 	s.bg, s.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	s.alerts.kick = make(chan struct{}, 1)
 	s.startKeeper()
 	s.startTraffic(ctx)
 	if cfg.Keeper != nil && cfg.Keeper.Locked() {
 		s.startLocked()
+		s.startAlerts()
 		return s, nil
 	}
 	if err := s.openPool(ctx); err != nil {
@@ -272,14 +275,17 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, err
 	}
 	s.sec.open.Store(true)
+	s.poolOpened()
 	s.resumeRotation(ctx)
 	s.applySecurity(ctx)
+	s.startAlerts()
 	return s, nil
 }
 
 // Close stops maintenance and closes the pool and the databases. It takes a
 // final metadata snapshot first if a pool is open.
 func (s *Server) Close() error {
+	s.stopAlerts()
 	s.stopLocked()
 	s.stopRotation()
 	s.poolMu.Lock()

@@ -390,6 +390,11 @@ func TestRecoveryTangAfterARestart(t *testing.T) {
 // started meanwhile waits. The administrator's sign-in unlocks it, as the
 // locked page does: the read finishes, every file right, measured from the
 // sign-in. Back at Automatic, a restart unlocks by itself again.
+//
+// Alerts go to the bench's webhook (ADR-0050): none for the restart Tang
+// unlocked; "TritonDrive is locked" for the one it couldn't, once the Tang
+// server was asked, measured from the restart; and "Fixed:" once the
+// administrator signed in, measured from the sign-in.
 func TestRecoveryLevels(t *testing.T) {
 	r := bench.Start(t, "recovery", "security level", "restarts")
 	ctx := r.Ctx
@@ -449,6 +454,7 @@ func TestRecoveryLevels(t *testing.T) {
 		r.Fatalf("after raising it: %+v, %v", sec, err)
 	}
 	slots("at Your network", "admin", "recovery", "tang")
+	hook := alertHook(r)
 
 	restarted := time.Now()
 	if err := r.B.KillAndStart(ctx); err != nil {
@@ -461,12 +467,19 @@ func TestRecoveryLevels(t *testing.T) {
 			time.Since(restarted).Seconds(), took.Seconds())})
 	}
 	reads("NFS 4.2 reads every file, unlocked through Tang", r.B.NFSKernel(t, "4.2"))
+	// Nobody needed to do anything: nobody was told.
+	got := hook.Titles(restarted)
+	r.Record(runner.Measure{What: fmt.Sprintf("alerts after the restart the Tang server unlocked: %d %q", len(got), got)})
+	if slices.Contains(got, "TritonDrive is locked") {
+		r.Errorf("the restart the Tang server unlocked was alerted: %q", got)
+	}
 
 	// The Tang server stopped: locked until the administrator signs in. An
 	// NFS client waits meanwhile.
 	if err := r.B.StopTang(ctx); err != nil {
 		r.Fatalf("stopping the Tang server: %v", err)
 	}
+	restarted = time.Now()
 	if err := r.B.KillAndStart(ctx); err != nil {
 		r.Fatalf("killing TritonDrive and starting it again, the Tang server stopped: %v", err)
 	}
@@ -479,6 +492,10 @@ func TestRecoveryLevels(t *testing.T) {
 	var apiErr *runner.APIError
 	if err := r.B.API(ctx, "GET", "/api/volumes", nil, nil); !errors.As(err, &apiErr) || apiErr.Status != 503 || !strings.Contains(apiErr.Body, "node_locked") {
 		r.Errorf("the API while locked: %v", err)
+	}
+	if a := alerted(r, hook, "TritonDrive is locked", restarted, "the restart, the Tang server stopped", time.Minute); a.Title != "" &&
+		(!a.Urgent || !strings.Contains(a.Text, "when a Tang server answers")) {
+		r.Errorf("the locked alert: %+v", a)
 	}
 	type result struct {
 		o   runner.Outcome
@@ -514,6 +531,7 @@ func TestRecoveryLevels(t *testing.T) {
 	case <-readCtx.Done():
 		r.Errorf("the NFS 4.2 read that waited did not finish after the sign-in")
 	}
+	alerted(r, hook, "Fixed: TritonDrive is unlocked", unlocked, "the administrator signed in", time.Minute)
 	if err := r.B.StartTang(ctx); err != nil {
 		r.Fatalf("starting the Tang server again: %v", err)
 	}

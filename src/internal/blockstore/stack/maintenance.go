@@ -45,6 +45,9 @@ type MaintenanceOptions struct {
 
 	// OnError, if set, is told about every failed task run.
 	OnError func(task string, err error)
+	// OnRun, if set, is told about every task run: err is nil for one that
+	// succeeded. Runs cut short by ctx are not told.
+	OnRun func(task string, err error)
 }
 
 func pick(d, def time.Duration) time.Duration {
@@ -58,8 +61,14 @@ func pick(d, def time.Duration) time.Duration {
 // is done, then returns ctx.Err(). Each task runs at most once at a time.
 func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) error {
 	report := func(task string, err error) {
-		if err != nil && ctx.Err() == nil && opts.OnError != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && opts.OnError != nil {
 			opts.OnError(task, err)
+		}
+		if opts.OnRun != nil {
+			opts.OnRun(task, err)
 		}
 	}
 	tasks := []struct {

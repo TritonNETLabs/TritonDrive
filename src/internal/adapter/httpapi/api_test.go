@@ -747,3 +747,57 @@ func TestSecurityRoutes(t *testing.T) {
 		t.Fatalf("state once unlocked = %+v", st)
 	}
 }
+
+// TestAlertRoutes (ADR-0050): administrators add, test, change and remove
+// alert channels; Settings never gets their secrets back.
+func TestAlertRoutes(t *testing.T) {
+	var got []string
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m struct{ Title, Text string } // JSON's title, or Slack's text
+		json.NewDecoder(r.Body).Decode(&m)
+		if m.Title == "" {
+			m.Title, _, _ = strings.Cut(m.Text, "\n")
+		}
+		got = append(got, r.URL.Path+" "+m.Title)
+	}))
+	defer hook.Close()
+	e := newEnv(t)
+	e.call("GET", "/api/alerts", nil, http.StatusUnauthorized, nil)
+	e.signIn()
+	var p problem
+	e.call("POST", "/api/alerts", map[string]any{"kind": "ntfy", "topic": "no spaces please"}, http.StatusBadRequest, &p)
+	if p.Error != "A topic is up to 64 letters, digits, - and _." {
+		t.Fatalf("refused = %+v", p)
+	}
+	e.call("POST", "/api/alerts/test", map[string]any{"kind": "webhook", "url": hook.URL + "/new/s3cret"}, http.StatusNoContent, nil)
+	var c server.AlertChannel
+	e.call("POST", "/api/alerts", map[string]any{"kind": "webhook", "url": hook.URL + "/hook/s3cret", "format": "json", "urgent_only": true}, http.StatusCreated, &c)
+	if c.ID == "" || !c.UrgentOnly || c.Format != "json" || strings.Contains(c.URL, "s3cret") {
+		t.Fatalf("added = %+v", c)
+	}
+	var raw []byte
+	e.call("GET", "/api/alerts", nil, http.StatusOK, &raw)
+	if strings.Contains(string(raw), "s3cret") || !strings.Contains(string(raw), `"label"`) {
+		t.Fatalf("listed: %s", raw)
+	}
+	e.call("POST", "/api/alerts/test", map[string]any{"id": c.ID, "kind": "webhook", "url": c.URL}, http.StatusNoContent, nil)
+	var ch server.AlertChannel
+	e.call("PUT", "/api/alerts/"+c.ID, map[string]any{"kind": "webhook", "url": c.URL, "format": "slack"}, http.StatusOK, &ch)
+	if ch.Format != "slack" || ch.UrgentOnly || ch.ID != c.ID {
+		t.Fatalf("changed = %+v", ch)
+	}
+	e.call("PUT", "/api/alerts/nope", map[string]any{"kind": "webhook", "url": c.URL}, http.StatusNotFound, nil)
+	e.call("POST", "/api/alerts/test", map[string]any{"kind": "webhook", "url": "http://127.0.0.1:1/x"}, http.StatusBadGateway, &p)
+	if p.Code != "unavailable" || strings.Contains(p.Error, "/x") {
+		t.Fatalf("a webhook that doesn't answer = %+v", p)
+	}
+	e.call("DELETE", "/api/alerts/"+c.ID, nil, http.StatusNoContent, nil)
+	var al server.Alerts
+	e.call("GET", "/api/alerts", nil, http.StatusOK, &al)
+	if len(al.Channels) != 0 || len(al.Log) != 4 || al.Log[0].Title != "Alerts stopped here" {
+		t.Fatalf("after removing = %+v", al)
+	}
+	if want := "/new/s3cret Test alert,/hook/s3cret Test alert,/hook/s3cret *Alerts stopped here*"; strings.Join(got, ",") != want {
+		t.Fatalf("the webhook got %q; want %q", got, want)
+	}
+}

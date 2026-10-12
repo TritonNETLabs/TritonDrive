@@ -1080,6 +1080,9 @@ td.actions-cell {
   width: 1%;
   white-space: nowrap;
 }
+table.destinations td:first-child {
+  width: 28px;
+}
 th button.sort {
   all: unset;
   cursor: pointer;
@@ -1597,5 +1600,32 @@ th button.sort:hover {
   }
   .alert-action {
     margin-left: 27px;
+  }
+  /* So do an alert destination's, in Settings → Alerts. */
+  table.destinations tr {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+  }
+  table.destinations tr:last-child {
+    border-bottom: none;
+  }
+  table.destinations td {
+    border-bottom: none;
+  }
+  table.destinations td:first-child {
+    flex: none;
+    width: auto;
+  }
+  table.destinations td:nth-child(2) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  table.destinations td.actions-cell {
+    flex-basis: 100%;
+    width: auto;
+    padding-top: 0;
+    padding-left: 52px;
+    text-align: left;
   }
 }

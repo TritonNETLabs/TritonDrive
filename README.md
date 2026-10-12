@@ -33,7 +33,8 @@ how to use.
 - **No single point of failure.** Pick the protection per volume: a mirror
   across two accounts (like RAID 1), parity across three (like RAID 5), or
   double parity across six (like RAID 6). Missing or damaged copies are found
-  by regular checks and repaired automatically.
+  by regular checks and repaired automatically. When something needs you,
+  TritonDrive tells you by email, on your phone, or through a webhook.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write
   shares. Map a share as a network drive on Windows, macOS or Linux over SMB
   or WebDAV, mount it over NFS (4.2, 4.1 or 3) from the machines on your

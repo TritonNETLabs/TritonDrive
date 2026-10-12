@@ -549,6 +549,7 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 				OnError: func(task string, err error) {
 					s.log.Warn("pool maintenance failed", "task", task, "err", err)
 				},
+				OnRun: s.taskRan,
 			})
 		}()
 		go func() {

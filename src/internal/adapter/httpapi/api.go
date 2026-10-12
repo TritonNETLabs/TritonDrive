@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/alert"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
@@ -170,6 +171,11 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/tang/{id}/trust", a.trustTang)
 	auth("DELETE /api/tang/{id}", a.removeTang)
 	auth("PUT /api/volumes/{name}/tang", a.setVolumeTang)
+	auth("GET /api/alerts", a.alerts)
+	auth("POST /api/alerts", a.addAlertChannel)
+	auth("POST /api/alerts/test", a.testAlertChannel)
+	auth("PUT /api/alerts/{id}", a.changeAlertChannel)
+	auth("DELETE /api/alerts/{id}", a.removeAlertChannel)
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
@@ -613,6 +619,44 @@ func (a *API) setVolumeTang(w http.ResponseWriter, r *http.Request) {
 		c, _ := r.Cookie(CookieName)
 		a.respond(w, r, 0, nil, a.S.SetVolumeTang(r.Context(), c.Value, body.Password, r.PathValue("name"), body.Servers))
 	}
+}
+
+// ---- Alerts (ADR-0050) -------------------------------------------------------------------
+
+func (a *API) alerts(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Alerts(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) addAlertChannel(w http.ResponseWriter, r *http.Request) {
+	var body alert.Channel
+	if decode(w, r, &body) {
+		v, err := a.S.AddAlertChannel(r.Context(), body)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+// testAlertChannel sends a test message to a channel, saved (with its id)
+// or not.
+func (a *API) testAlertChannel(w http.ResponseWriter, r *http.Request) {
+	var body alert.Channel
+	if decode(w, r, &body) {
+		a.respond(w, r, http.StatusNoContent, nil, a.S.TestAlertChannel(r.Context(), body))
+	}
+}
+
+func (a *API) changeAlertChannel(w http.ResponseWriter, r *http.Request) {
+	var body alert.Channel
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		v, err := a.S.ChangeAlertChannel(r.Context(), c.Value, r.PathValue("id"), body)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) removeAlertChannel(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(CookieName)
+	a.respond(w, r, http.StatusNoContent, nil, a.S.RemoveAlertChannel(r.Context(), c.Value, r.PathValue("id")))
 }
 
 // ---- Sign-in through an identity provider -------------------------------------------

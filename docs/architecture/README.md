@@ -170,7 +170,8 @@ Bottom up, and resist adding adapters early:
    (ADR-0044); private volumes ✅ (ADR-0045); service accounts and NFS
    clients that wait ✅ (ADR-0046); a CSI driver for Kubernetes ✅
    (ADR-0047); Tang servers that open private volumes ✅ (ADR-0048);
-   security levels: how TritonDrive unlocks after a restart ✅ (ADR-0049).
+   security levels: how TritonDrive unlocks after a restart ✅ (ADR-0049);
+   alerts by email, ntfy and webhook ✅ (ADR-0050).
    Next: a server database driver.
 
 The milestone that proves the foundation: write a file, destroy a backend, read

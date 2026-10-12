@@ -372,7 +372,8 @@ func TestLossAccountFull(t *testing.T) {
 // refusal, and signing it in again as another Google account is refused
 // and changes nothing. Signed in again as itself, the Google account
 // TritonDrive suggests, it is healthy at once, the files written meanwhile
-// read, and it takes new data again (ADR-0042).
+// read, and it takes new data again (ADR-0042). The administrators are told
+// it refuses its sign-in, then "Fixed:", each measured (ADR-0050).
 func TestLossDriveCredentialsRevoked(t *testing.T) {
 	r, set := lossStart(t, "drive-2 revoked")
 	const name = "drive-2"
@@ -384,6 +385,8 @@ func TestLossDriveCredentialsRevoked(t *testing.T) {
 	if err != nil {
 		r.Fatalf("drive-1: %v", err)
 	}
+	hook := alertHook(r)
+	revoked := time.Now()
 	if err := r.B.Revoke(r.Ctx, name, true); err != nil {
 		r.Fatalf("revoking %s: %v", name, err)
 	}
@@ -393,6 +396,7 @@ func TestLossDriveCredentialsRevoked(t *testing.T) {
 		}
 	})
 	written := refused(r, set, name)
+	refusedAlert(r, hook, name, revoked, "Google refuses TritonDrive's access to it.")
 
 	hint, err := r.B.SignInDriveAgain(r.Ctx, name, other.Email)
 	if hint != own.Email {
@@ -403,10 +407,12 @@ func TestLossDriveCredentialsRevoked(t *testing.T) {
 	}
 	stillRefused(r, name, "signed in again as another Google account")
 
+	back := time.Now()
 	if _, err := r.B.SignInDriveAgain(r.Ctx, name, ""); err != nil {
 		r.Fatalf("signing %s in again: %v", name, err)
 	}
 	renewed(r, name, written)
+	alerted(r, hook, "Fixed: Account "+name+" works again", back, name+" was signed in again", 2*time.Minute)
 }
 
 // TestLossS3CredentialsRevoked: an S3 account's key is replaced at the
@@ -415,10 +421,12 @@ func TestLossDriveCredentialsRevoked(t *testing.T) {
 // it, and refreshing the account does not end that. The new key mistyped
 // is refused and changes nothing; the new key given, the account is
 // healthy at once, the files written meanwhile read, and it takes new data
-// again (ADR-0042).
+// again (ADR-0042). As for Drive, the administrators are told (ADR-0050).
 func TestLossS3CredentialsRevoked(t *testing.T) {
 	r, set := lossStart(t, "s3-1 revoked")
 	const name = "s3-1"
+	hook := alertHook(r)
+	revoked := time.Now()
 	key, err := r.B.NewS3Key(r.Ctx, name)
 	if err != nil {
 		r.Fatalf("a new key for %s: %v", name, err)
@@ -430,6 +438,7 @@ func TestLossS3CredentialsRevoked(t *testing.T) {
 		}
 	})
 	written := refused(r, set, name)
+	refusedAlert(r, hook, name, revoked, "Its storage refuses TritonDrive's key.")
 
 	mistyped := map[string]string{"access_key": key.AccessKey, "secret_key": key.SecretKey[1:] + "x"}
 	if err := r.B.ChangeCredentials(r.Ctx, name, mistyped); err == nil {
@@ -437,10 +446,12 @@ func TestLossS3CredentialsRevoked(t *testing.T) {
 	}
 	stillRefused(r, name, "given the new key mistyped")
 
+	back := time.Now()
 	if err := r.B.ChangeCredentials(r.Ctx, name, newKey); err != nil {
 		r.Fatalf("giving %s its new key: %v", name, err)
 	}
 	renewed(r, name, written)
+	alerted(r, hook, "Fixed: Account "+name+" works again", back, name+" was given its new key", 2*time.Minute)
 }
 
 // refused checks TritonDrive works on without an account the provider
@@ -475,6 +486,17 @@ func stillRefused(r *runner.Run, name, when string) {
 	h := health(r)
 	if a, _ := h.Account(name); a.Healthy || a.Problem == nil || a.Problem.Kind != "refused" {
 		r.Errorf("%s, %s is not shown refused: %s", when, name, h)
+	}
+}
+
+// refusedAlert checks the administrators were told an account refuses its
+// sign-in, and how soon after since (ADR-0050). how is what the alert says
+// of the provider.
+func refusedAlert(r *runner.Run, hook *runner.AlertHook, name string, since time.Time, how string) {
+	r.T.Helper()
+	a := alerted(r, hook, "Account "+name+" refuses its sign-in", since, name+" was revoked", 3*time.Minute)
+	if a.Title != "" && (!a.Urgent || a.Subject != name || !strings.HasPrefix(a.Text, how) || a.Link != r.B.URL+"/#/accounts") {
+		r.Errorf("the alert: %+v", a)
 	}
 }
 
@@ -674,9 +696,12 @@ func waitFor(r *runner.Run, what string, within time.Duration, ok func() bool) {
 // shard on each. Read over every protocol, every file is right or fails
 // with an error, never wrong, each protocol failing the same files; and the
 // pool page says blocks are lost, not being repaired, and lists exactly the
-// files that failed (ADR-0040). The files stay lost: it runs last.
+// files that failed (ADR-0040). The administrators are told files can't be
+// read, measured from the damage (ADR-0050). The files stay lost: it runs
+// last.
 func TestLossBeyondTolerance(t *testing.T) {
 	r, _ := lossStart(t, "s3-1 and drive-2 lose the same window")
+	hook := alertHook(r)
 	since := time.Now().Add(-time.Second)
 	set, err := writeSet(r, "losses/beyond", func() map[string]int64 {
 		m := numbered("block", 60, 2<<20)
@@ -692,6 +717,7 @@ func TestLossBeyondTolerance(t *testing.T) {
 	sel := runner.Selection{Prefix: shards(r), Since: since, Until: until}
 	damage(r, "s3-1", runner.FaultDelete, sel)
 	damage(r, "drive-2", runner.FaultDelete, sel)
+	damaged := time.Now()
 
 	web := readCold(r, set, "losses/beyond", "read every file, two accounts' shards gone", false)
 	if len(web.Failed) == 0 {
@@ -712,6 +738,10 @@ func TestLossBeyondTolerance(t *testing.T) {
 	r.Record(runner.Measure{What: "the pool page: " + h.String()})
 	if h.Health != "lost" || h.LostBlocks == 0 {
 		r.Errorf("with blocks lost for good the pool page says %q, not lost: %s", h.Health, h)
+	}
+	if a := alerted(r, hook, "Some files can't be read", damaged, "the shards were deleted", 3*time.Minute); a.Title != "" &&
+		(!a.Urgent || a.Pool == "" || a.Link != r.B.URL+"/#/pool") {
+		r.Errorf("the alert: %+v", a)
 	}
 	// The pool page lists exactly the files that failed (ADR-0040).
 	lost, err := r.B.LostFiles(r.Ctx)

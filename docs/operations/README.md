@@ -685,6 +685,8 @@ locked*, and the log says what unlocks it.
 - Once unlocked, everything starts as usual. Private volumes still wait for
   their own holders.
 - The container stays healthy while locked, so Docker doesn't restart it.
+- To hear about it when it happens, add an alert destination
+  ([Alerts](#alerts)).
 
 ### Changing it
 
@@ -904,6 +906,95 @@ removed until no volume uses it.
   intervals (ADR-0013), then deleted -- or, if a volume snapshot saw them,
   until the last such snapshot is deleted.
 
+## Alerts
+
+TritonDrive can tell you when something needs you: by email, on your phone
+with ntfy, or through a webhook (ADR-0050). An administrator sets it up in
+*Settings → Alerts*. There are no Docker settings for it yet.
+
+### What it tells you
+
+TritonDrive checks every minute. Urgent alerts go out within a minute of
+it noticing the problem, and again each day until fixed:
+
+- **TritonDrive is locked** after a restart. At *Your network*, only once
+  it has asked the Tang servers and they couldn't unlock it.
+- **Some files can't be read**: too few copies of their data are left.
+- **An account refuses its sign-in**: Google ended TritonDrive's access, or
+  an S3 key was replaced.
+- **The pool's records aren't being saved**: no metadata snapshot reached
+  the accounts for 2 hours. Those records are what bring the pool back on
+  a new machine.
+
+Warnings go out once:
+
+- An account hasn't answered for 15 minutes, or is full.
+- The pool, or a volume, is 90% full.
+- Some data has had fewer copies than it should for an hour.
+- A Tang server hasn't answered for 15 minutes, or its keys changed.
+- A check, repair or clean-up has kept failing for an hour.
+
+When a problem goes, you get "Fixed: …". For 10 minutes after a restart,
+problems from before it that haven't shown again stay as they are: an
+account shows it refuses its sign-in only once it's used again.
+
+Each message names the pool and links to the page to look at, if
+`TD_PUBLIC_URL` is set.
+
+### Where it goes
+
+| Destination | What to fill in | Good to know |
+| --- | --- | --- |
+| Email | Who to send to, the From address, your mail server, its encryption (STARTTLS on 587, TLS on 465, or none on 25), and a user name and password if it asks | Use an app password if your mail provider has them. Many servers want From to be one of your own addresses |
+| ntfy | A topic, and a server if not ntfy.sh | Install the ntfy app and subscribe to the topic. Anyone who knows a topic on ntfy.sh can read it: keep the hard-to-guess one TritonDrive suggests, or run your own server with an access token. Urgent alerts ring at the top priority |
+| Webhook | The address, and a format: JSON, Discord or Slack | JSON suits Home Assistant, n8n and the like. Slack's format also works for Mattermost |
+
+- Up to 10 destinations. Tick *Urgent alerts only* for one that shouldn't
+  hear about warnings.
+- *Send a test* checks a destination before you add it. *Test* in the list
+  checks a saved one.
+- A message that can't be sent is tried again each minute for half an hour.
+  *Sent lately* in Settings shows what went where, and what failed.
+- Removing a destination, or pointing it somewhere else, sends one last
+  message to the old one first. So nobody can quietly turn alerts off.
+- The destinations go with the pool to a new machine. What was sent stays
+  with the old one.
+
+The mail password, the ntfy token and the webhook address are kept on this
+machine **without encryption**, so a locked TritonDrive can still send.
+Anyone with a copy of the disk could read them. Use an app password made
+just for this, and a topic or webhook you can replace.
+
+### The JSON format
+
+A webhook set to JSON gets each message as it is:
+
+```json
+{
+  "kind": "account-refused",
+  "subject": "drive-2",
+  "title": "Account drive-2 refuses its sign-in",
+  "text": "Google refuses TritonDrive's access to it. Sign in to it again on the Accounts page. Until then, the pool works without it.",
+  "urgent": true,
+  "fixed": false,
+  "pool": "family",
+  "link": "https://nas.example.com/#/accounts",
+  "time": "2026-12-05T10:00:00Z"
+}
+```
+
+- `kind` is one of `locked`, `files-lost`, `records`, `account-refused`,
+  `account-unreachable`, `account-full`, `pool-full`, `volume-full`,
+  `unprotected`, `tang` and `task`. A test is `test`, and the last message
+  to a removed destination `channel-removed`.
+- `subject` is the account, volume, Tang server or task, if any.
+- A "Fixed:" message has the same `kind` and `subject`, and `fixed` true.
+
+In Home Assistant, make an automation with a *Webhook* trigger, and give
+TritonDrive its address, such as
+`http://homeassistant.local:8123/api/webhook/<webhook id>`. The automation
+reads `{{ trigger.json.title }}` and `{{ trigger.json.text }}`.
+
 ## Rebalancing and daily limits
 
 The *Space* card on *Storage pool* shows your data, the room for more, and
@@ -1007,28 +1098,45 @@ start with `tritondrive_`:
 | `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); first reads that fetched only their range (`range_fetched`, ADR-0034); blocks a sync stored that never went up, nothing referring to them any more (`upload_canceled`), and held ones that went up after all (`held_uploaded`, ADR-0035); used, dirty, waiting, held and maximum bytes; bytes read from disk to answer hits |
 | `file_commits_total`, `file_blocks_committed_total`, `file_blocks_read_back_total` | `cause`, `kind` | Commits of files' writes by cause -- close, sync, a full buffer, and the protocols' syncs (`nfs-commit`, `nfs-stable`, `flush`, `fsync`, `pause`, `s3-part`) -- the blocks they stored, whole (`full`), a file's last (`tail`) or with bytes never written (`partial`), and blocks read back to change part of them (ADR-0035) |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
+| `node_locked` | | 1 while TritonDrive waits to be unlocked (ADR-0049) |
+| `pool_lost_blocks` | | Blocks that can't be rebuilt, which a file or snapshot still uses (ADR-0040) |
+| `account_problem` | `account`, `kind` (refused, unreachable) | 1 while an account refuses its sign-in or doesn't answer (ADR-0041) |
+| `alerts_total` | `result` (sent, failed) | Alerts sent to a destination, and given up, since start (ADR-0050) |
 | `share_requests_total`, `share_bytes_total` | `share`, `protocol`, `op`, `outcome`, `direction` | WebDAV and SFTP traffic per share (bytes are file content) |
 | `http_request_seconds` | `route`, `method`, `code` | Web application API |
 | `db_operation_seconds` | `store` (system, namespace, placements), `op` | Database time |
 
-Plus Go's and the process's own (`go_*`, `process_*`). Alerts worth having:
+Plus Go's and the process's own (`go_*`, `process_*`). TritonDrive sends
+its own [alerts](#alerts); if you use Prometheus's instead, these match
+them:
 
 ```yaml
 groups:
   - name: tritondrive
     rules:
+      - alert: TritonDriveLocked
+        expr: tritondrive_node_locked == 1
+        for: 1m
+        labels: {severity: critical}
+      - alert: TritonDriveFilesLost
+        expr: tritondrive_pool_lost_blocks > 0
+        labels: {severity: critical}
+      - alert: TritonDriveAccountRefused
+        expr: tritondrive_account_problem{kind="refused"} == 1
+        labels: {severity: critical}
+      - alert: TritonDriveNoSnapshot
+        expr: time() - tritondrive_pool_last_snapshot_timestamp_seconds > 2 * 3600
+        labels: {severity: critical}
+      - alert: TritonDriveAccountUnreachable
+        expr: tritondrive_account_problem{kind="unreachable"} == 1
+        for: 15m
       - alert: TritonDrivePoolDegraded
         expr: tritondrive_pool_degraded_blocks > 0
-        for: 30m
-      - alert: TritonDriveAccountUnhealthy
-        expr: tritondrive_account_healthy == 0
-        for: 15m
-      - alert: TritonDriveBlocksLost
-        expr: increase(tritondrive_pool_events_total{event="unrecoverable"}[1h]) > 0
+        for: 1h
       - alert: TritonDriveWriteBackLost
         expr: increase(tritondrive_cache_events_total{event="lost_dirty"}[1h]) > 0
-      - alert: TritonDriveNoSnapshot
-        expr: time() - tritondrive_pool_last_snapshot_timestamp_seconds > 2 * 86400
+      - alert: TritonDriveAlertsFailing
+        expr: increase(tritondrive_alerts_total{result="failed"}[1h]) > 0
 ```
 
 ### Profiling

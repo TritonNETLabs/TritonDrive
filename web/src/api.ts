@@ -462,6 +462,80 @@ export interface TangCheck {
   thumbprints: string[];
 }
 
+/** AlertKind is where alerts go (ADR-0050). */
+export type AlertKind = "email" | "ntfy" | "webhook";
+
+/** AlertInput is a channel as Settings sends it: secrets left empty keep
+ * the saved ones. */
+export interface AlertInput {
+  id?: string;
+  kind: AlertKind;
+  urgent_only?: boolean;
+  host?: string;
+  port?: number;
+  security?: "starttls" | "tls" | "none";
+  username?: string;
+  password?: string;
+  from?: string;
+  to?: string[];
+  server?: string;
+  topic?: string;
+  token?: string;
+  url?: string;
+  format?: "json" | "discord" | "slack";
+}
+
+/** AlertChannel is a channel as the server shows it: without its secrets,
+ * and a webhook's address cut after its host. */
+export interface AlertChannel extends Omit<AlertInput, "password" | "token"> {
+  id: string;
+  added: string;
+  label: string;
+  password_set?: boolean;
+  token_set?: boolean;
+}
+
+/** AlertResult is how a message went to one channel. */
+export interface AlertResult {
+  channel: string;
+  kind: AlertKind;
+  label: string;
+  sent?: string;
+  error?: string;
+  /** trying: it is tried again each minute. */
+  trying?: boolean;
+}
+
+/** AlertRecord is a message sent. */
+export interface AlertRecord {
+  id: string;
+  kind: string;
+  subject?: string;
+  title: string;
+  text: string;
+  urgent: boolean;
+  fixed: boolean;
+  time: string;
+  test?: boolean;
+  results: AlertResult[];
+}
+
+/** AlertProblem is a problem known: sent, or waiting its time. */
+export interface AlertProblem {
+  kind: string;
+  subject?: string;
+  title: string;
+  urgent: boolean;
+  since: string;
+  sent?: string;
+}
+
+export interface Alerts {
+  channels: AlertChannel[];
+  problems: AlertProblem[];
+  log: AlertRecord[];
+}
+
 export interface ImportReport {
   name: string;
   id: string;
@@ -806,6 +880,12 @@ export const api = {
   removeTang: (id: string, password?: string) => request<void>("DELETE", `/api/tang/${enc(id)}`, proof(password)),
   setVolumeTang: (volume: string, servers: string[], password?: string) =>
     request<void>("PUT", `/api/volumes/${enc(volume)}/tang`, { servers, ...proof(password) }),
+
+  alerts: () => request<Alerts>("GET", "/api/alerts"),
+  addAlert: (c: AlertInput) => request<AlertChannel>("POST", "/api/alerts", c),
+  changeAlert: (id: string, c: AlertInput) => request<AlertChannel>("PUT", `/api/alerts/${enc(id)}`, c),
+  removeAlert: (id: string) => request<void>("DELETE", `/api/alerts/${enc(id)}`),
+  testAlert: (c: AlertInput) => request<void>("POST", "/api/alerts/test", c),
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),

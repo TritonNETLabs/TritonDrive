@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
 	"github.com/TritonNET/TritonDrive/src/internal/observability"
 )
@@ -228,6 +229,7 @@ type poolCollector struct {
 	mu   sync.Mutex
 	at   time.Time
 	st   *stack.Status
+	lost int64 // lost blocks a file or snapshot still uses
 	vols []volumeGauge
 	err  error
 }
@@ -245,6 +247,10 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 
 var (
 	poolUpDesc          = desc("pool_up", "1 when a storage pool is open.")
+	nodeLockedDesc      = desc("node_locked", "1 while TritonDrive waits to be unlocked (ADR-0049).")
+	poolLostDesc        = desc("pool_lost_blocks", "Blocks too few of whose shards are left to rebuild them, that a file or a snapshot still uses (ADR-0040).")
+	accountProblemDesc  = desc("account_problem", "1 while an account refuses its credentials or does not answer, by kind (refused, unreachable) (ADR-0041).", "account", "kind")
+	alertsDesc          = desc("alerts_total", "Alerts sent to a channel, and given up, since start-up, by result (sent, failed) (ADR-0050).", "result")
 	poolBlocksDesc      = desc("pool_blocks", "Blocks stored in the pool.")
 	poolLogicalDesc     = desc("pool_logical_bytes", "Bytes of encrypted blocks in the pool, before redundancy.")
 	poolDegradedDesc    = desc("pool_degraded_blocks", "Blocks missing at least one copy or shard.")
@@ -271,7 +277,7 @@ var (
 )
 
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{poolUpDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
+	for _, d := range []*prometheus.Desc{poolUpDesc, nodeLockedDesc, poolLostDesc, accountProblemDesc, alertsDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
 		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc,
 		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc} {
@@ -301,18 +307,23 @@ func (c *poolCollector) collectWrites(ch chan<- prometheus.Metric) {
 	cnt(fileReadBackDesc, ws.ReadBack)
 }
 
-func (c *poolCollector) refresh() (*stack.Status, []volumeGauge) {
+func (c *poolCollector) refresh() (*stack.Status, int64, []volumeGauge) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if time.Since(c.at) < poolStatusTTL {
-		return c.st, c.vols
+		return c.st, c.lost, c.vols
 	}
-	c.at, c.st, c.vols = time.Now(), nil, nil
+	c.at, c.st, c.lost, c.vols = time.Now(), nil, 0, nil
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if st := c.s.store.current(); st != nil {
 		if full, err := st.Status(ctx); err == nil {
 			c.st = &full
+			if full.LostBlocks > 0 {
+				if c.lost, err = c.s.lostInUse(ctx, st); err != nil {
+					c.lost = full.LostBlocks
+				}
+			}
 		}
 	}
 	if f, err := c.s.FS(); err == nil {
@@ -322,7 +333,7 @@ func (c *poolCollector) refresh() (*stack.Status, []volumeGauge) {
 			}
 		}
 	}
-	return c.st, c.vols
+	return c.st, c.lost, c.vols
 }
 
 func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
@@ -333,12 +344,16 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(d, prometheus.CounterValue, float64(v), labels...)
 	}
 	c.collectWrites(ch)
-	st, vols := c.refresh()
+	g(nodeLockedDesc, boolf(c.s.Locked()))
+	cnt(alertsDesc, c.s.alerts.sent.Load(), "sent")
+	cnt(alertsDesc, c.s.alerts.failed.Load(), "failed")
+	st, lost, vols := c.refresh()
 	if st == nil {
 		g(poolUpDesc, 0)
 		return
 	}
 	g(poolUpDesc, 1)
+	g(poolLostDesc, float64(lost))
 	g(poolBlocksDesc, float64(st.Blocks))
 	g(poolLogicalDesc, float64(st.LogicalBytes))
 	g(poolDegradedDesc, float64(st.DegradedBlocks))
@@ -372,6 +387,9 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		g(accountAvailDesc, float64(b.Available), b.Name)
 		g(accountHealthyDesc, boolf(b.Healthy), b.Name)
 		g(accountDrainingDesc, boolf(b.Draining), b.Name)
+		for _, kind := range []string{redundancy.ProblemRefused, redundancy.ProblemUnreachable} {
+			g(accountProblemDesc, boolf(b.Problem != nil && b.Problem.Kind == kind), b.Name, kind)
+		}
 	}
 	if cs := st.Cache; cs != nil {
 		for ev, v := range map[string]uint64{

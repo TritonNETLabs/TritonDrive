@@ -48,8 +48,9 @@ const (
 )
 
 // ownSettings are the settings that are this node's own: an import does
-// not take the old machine's (ADR-0049).
-var ownSettings = []string{securityKey, rotationWanted, importedKey}
+// not take the old machine's level (ADR-0049), nor what it alerted about
+// (ADR-0050).
+var ownSettings = []string{securityKey, rotationWanted, importedKey, alertStateKey, alertLogKey}
 
 // lockedEvery is how often a locked node asks its Tang servers. Tests
 // shorten it.
@@ -165,6 +166,9 @@ type securityState struct {
 	// stop stops the loop that asks the Tang servers while locked.
 	stop context.CancelFunc
 	wg   sync.WaitGroup
+	// asked is set once that loop has asked them, and opened the pool if
+	// they unlocked it: a lock is not alerted about before (ADR-0050).
+	asked atomic.Bool
 }
 
 // plainError is an error said in plain words, for the web app to show as
@@ -275,6 +279,9 @@ func (s *Server) lockedLoop(ctx context.Context) {
 		} else if !s.cfg.Keeper.Locked() {
 			s.afterUnlock("") // unlocked, but the pool did not open
 		}
+		if !s.sec.asked.Swap(true) {
+			s.alertsNow() // a lock is told now, not at the next tick
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -349,12 +356,14 @@ func (s *Server) afterUnlock(by string) {
 		return
 	}
 	s.sec.open.Store(true)
+	s.poolOpened()
 	s.access.changed()
 	s.changes.notify() // SMB's users, refused while locked
 	s.resumeRotation(ctx)
 	s.applySecurity(ctx)
 	s.repairAutomatic(ctx)
 	s.privateChanged(ctx)
+	s.alertsNow() // "Fixed:", if a lock was told
 }
 
 // repairAutomatic gives a node at Automatic that started locked -- its key

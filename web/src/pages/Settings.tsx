@@ -1,8 +1,9 @@
 import { type FormEvent, type ReactNode, useState } from "react";
-import { Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
+import { Bell, Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
+import { AlertSettings } from "./Alerts";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
 import { SecurityLevel } from "./Security";
@@ -57,7 +58,7 @@ export function Settings({
   const [slotsShown, setSlotsShown] = useState(0);
   return (
     <>
-      <PageHeader title="Settings" subtitle={user.admin ? "Appearance, Google sign-in, the encryption keys, and your session." : "Appearance, your share password, and your session."} />
+      <PageHeader title="Settings" subtitle={user.admin ? "Appearance, Google sign-in, alerts, the encryption keys, and your session." : "Appearance, your share password, and your session."} />
       <div className="stack" style={{ maxWidth: 820 }}>
         {theme && setTheme && (
           <Section icon={Palette} title="Appearance" subtitle="Follow your system, or choose light or dark.">
@@ -81,6 +82,11 @@ export function Settings({
         {smb && <SMBPassword user={user} />}
         {s3 && <S3Keys endpoint={s3} />}
         {user.admin && <GoogleClient />}
+        {user.admin && (
+          <Section icon={Bell} title="Alerts" subtitle="TritonDrive tells you when something needs you: by email, on your phone with ntfy, or through a webhook.">
+            <AlertSettings />
+          </Section>
+        )}
         {user.admin && (
           <Section icon={ShieldCheck} title="Security level" subtitle="How TritonDrive unlocks after a restart.">
             <SecurityLevel

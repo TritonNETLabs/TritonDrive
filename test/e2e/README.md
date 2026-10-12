@@ -211,6 +211,14 @@ and the recovery suite empties its whole data directory, as on a new
 machine. It touches only the bench
 project's containers and volumes.
 
+Some scenarios check TritonDrive's alerts (ADR-0050). The runner starts a
+webhook inside the client container, on its address on the bench network,
+and adds it through the API as an alert destination in the JSON format. A
+scenario waits for the alerts it expects and records how long each took to
+arrive, from the moment it caused the problem. It first sends a test alert,
+to record the delivery time on its own. The destination is removed at the
+scenario's end, after its last message.
+
 ## The scenarios
 
 `scenarios/` holds them, as Go tests with literal names.
@@ -309,9 +317,9 @@ scenario did to the clouds without waiting; the next scenario waits.
 | `TestLossAccountDownDuringUploads` | `s3-2` takes requests and answers nothing while 40 files are written: the writes take at most a no-answer wait (20 s, ADR-0041) longer, and the pool page says within a minute that it does not answer. Back, nothing is left degraded |
 | `TestLossThrottlingStorm` | Half of every account's requests throttled, Retry-After 1 s, while files are written and the data set read: no client sees an error. Measured: how much slower |
 | `TestLossAccountFull` | `s3-3` refuses writes as full: files go to the others, and the pool page says `s3-3` is full |
-| `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant revoked, or `s3-1`'s key replaced: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials; refreshing it does not end that. Signed in again as another Google account, or given the new key mistyped: refused, nothing changed. Signed in again as itself, or given the new key (ADR-0042): healthy at once, the files written meanwhile read, and it takes new data |
+| `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant revoked, or `s3-1`'s key replaced: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials; refreshing it does not end that. Signed in again as another Google account, or given the new key mistyped: refused, nothing changed. Signed in again as itself, or given the new key (ADR-0042): healthy at once, the files written meanwhile read, and it takes new data. The webhook gets "Account … refuses its sign-in", urgent, measured from the revocation, then "Fixed: Account … works again", measured from the new credentials (ADR-0050) |
 | `TestLossKilledMidUpload` | TritonDrive killed while WebDAV, S3 and NFS 4.2 write, with an NFS client holding a lock: every acknowledged file reads right after the restart, the SMB mount works again, and the NFS client has its lock back after the grace period |
-| `TestLossBeyondTolerance` (runs last) | `s3-1` and `drive-2` lose the shards of 90 files written in one window: every protocol fails the same files with an error and reads the rest, none wrong; the pool page says "lost" and lists exactly the files that failed (ADR-0040) |
+| `TestLossBeyondTolerance` (runs last) | `s3-1` and `drive-2` lose the shards of 90 files written in one window: every protocol fails the same files with an error and reads the rest, none wrong; the pool page says "lost" and lists exactly the files that failed (ADR-0040). The alert "Some files can't be read" reaches the webhook, urgent, linking to the pool page, measured from the damage (ADR-0050) |
 
 **Recovery** (`recovery_test.go`, topology `recovery.yaml`, as the losses
 one).
@@ -321,7 +329,7 @@ one).
 | `TestRecoveryPrivateVolumeAfterARestart` | A private volume (ADR-0045) with a share the bench user may write, from NFS clients too; ten files written through the web app, then TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked`, NFS 4.2 and 3 are refused their mounts, and SMB's finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB, NFS 4.2 and NFS 3 then read every file. Locked from the web app, NFS 4.2 is refused again; the administrator's password opens it, and NFS 4.2 reads every file |
 | `TestRecoveryServiceAccountAfterARestart` | A private volume whose share's NFS clients act as a service account and wait while it is locked (ADR-0046); ten files written through the web app, and NFS 4.2 and NFS 3 clients mount the share; then TritonDrive killed and started again. While the volume is locked both read through their mounts, and another NFS 4.2 client mounts the share and reads it: half a minute later all three are still waiting, and the volume still locked. A new NFS 3 mount is recorded (Linux does not wait at one). The service account's token opens the volume with nobody signing in, and all three go on to read every file right |
 | `TestRecoveryTangAfterARestart` | A private volume a Tang server opens (ADR-0048): the bench's `tang`, added after comparing its thumbprint with `tang-show-keys` on it; ten files written through the web app, then TritonDrive killed and started again. The server's answer opens the volume with nobody signing in, measured from the restart, and NFS 4.2 reads every file. The Tang server stopped, and TritonDrive restarted: a minute and a half on the volume is still locked and Settings says the server does not answer; the server started again, the volume opens, measured, and NFS 4.2 reads every file. The server's keys rotated with `tangd-rotate-keys`: TritonDrive trusts the new signing key, measured; the old keys deleted and TritonDrive restarted, the volume opens again and NFS 4.2 reads every file |
-| `TestRecoveryLevels` | The security level (ADR-0049). Ten files written to the bench's share, set up through the API and so at Automatic. *Your network* refused with no recovery key; one added, the level raised, the key file's slot gone and the master key replaced. TritonDrive killed and started again: it unlocks through the bench's `tang` with nobody signing in, measured from the restart, and NFS 4.2 reads every file. The Tang server stopped and TritonDrive restarted: 30 s on it is still locked and the API answers 503 `node_locked`; an NFS 4.2 read started then still waits 20 s on. The administrator's sign-in unlocks it, as the locked page does, and the read finishes with every file right, measured from the sign-in. Back at Automatic, a restart unlocks by itself and NFS 4.2 reads every file |
+| `TestRecoveryLevels` | The security level (ADR-0049). Ten files written to the bench's share, set up through the API and so at Automatic. *Your network* refused with no recovery key; one added, the level raised, the key file's slot gone and the master key replaced. TritonDrive killed and started again: it unlocks through the bench's `tang` with nobody signing in, measured from the restart, and NFS 4.2 reads every file. The Tang server stopped and TritonDrive restarted: 30 s on it is still locked and the API answers 503 `node_locked`; an NFS 4.2 read started then still waits 20 s on. The administrator's sign-in unlocks it, as the locked page does, and the read finishes with every file right, measured from the sign-in. Back at Automatic, a restart unlocks by itself and NFS 4.2 reads every file. Alerts (ADR-0050): none for the restart Tang unlocked; "TritonDrive is locked" for the one it couldn't, measured from the restart; "Fixed: TritonDrive is unlocked", measured from the sign-in |
 | `TestRecoveryFromTheClouds` | The losses data set written and a metadata snapshot taken. A recovery key added (ADR-0044), then the master key rotated: every file version re-wrapped, the old master key retired, the pool's copy of the slots saved. The level raised to *Administrator* (ADR-0049). Five more files written. TritonDrive killed and its data directory emptied: set up again, its accounts added under the same names, the pool found and imported with the recovery key from before the rotation. The volume, both shares and the share user come back, every file the snapshots saw reads right, the five written after them are gone and their blocks deleted, SMB, NFS 4.2, S3 and WebDAV read with a new SMB password and S3 key, and the pool is healthy. The new machine, set up through the API, stays at *Automatic* and shows the old machine's *Administrator* until its administrator keeps its own |
 
 **Kubernetes** (`k8s_test.go`, topology `smoke.yaml`): the CSI driver in a
@@ -357,7 +365,8 @@ test/e2e/
   cmd/cloudsim/      its server and command
   client/            the client image
   tang/              the Tang server's image
-  runner/            bootstrap, client drivers, measures, restarts, the report
+  runner/            bootstrap, client drivers, measures, restarts, the alert
+                     webhook, the report
   scenarios/         the scenarios
   baselines/         committed speed baselines
   reports/           run output (not committed)
