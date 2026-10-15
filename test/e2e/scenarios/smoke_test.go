@@ -15,6 +15,10 @@ import (
 
 func TestSmokeWebApp(t *testing.T) { bench.Smoke(t, bench.WebApp()) }
 
+// TestSmokeWebAppUser: the share user, signed in to the web app with their
+// own password, through its file browser (ADR-0051).
+func TestSmokeWebAppUser(t *testing.T) { bench.Smoke(t, bench.WebAppUser(t)) }
+
 func TestSmokeWebDAVCurl(t *testing.T) { bench.Smoke(t, bench.WebDAVCurl(t)) }
 
 func TestSmokeSFTPOpenSSH(t *testing.T) { bench.Smoke(t, bench.SFTP(t)) }

@@ -137,15 +137,20 @@ func listDir(dir string) ([]string, error) {
 	return names, nil
 }
 
-// WebApp is the web app's own API, as the file browser uses it.
+// WebApp is the web app's own API, as the file browser uses it: the
+// administrator's, on the bench's volume.
 func (b *Bench) WebApp() Client {
-	content := func(p string) string {
-		return b.URL + "/api/files/" + url.PathEscape(b.Creds.Volume) + "/content?path=" + url.QueryEscape(p)
-	}
-	return Client{Protocol: "webapp", Name: "api",
+	return b.webApp("api", b.api, "/api/files/"+url.PathEscape(b.Creds.Volume), b.Creds.Folder)
+}
+
+// webApp is a client of the web app's file API, as its file browser uses
+// it: the files under base, such as /api/files/bench or
+// /api/me/files/bench, from folder there, with c's session.
+func (b *Bench) webApp(name string, c *http.Client, base, folder string) Client {
+	return Client{Protocol: "webapp", Name: name,
 		Put: func(ctx context.Context, j Job) (Ops, error) {
-			dir := path.Join(b.Creds.Folder, j.Remote)
-			if err := b.API(ctx, "POST", "/api/files/"+b.Creds.Volume+"/mkdir", map[string]string{"path": dir}, nil); err != nil {
+			dir := path.Join(folder, j.Remote)
+			if err := call(ctx, c, b.URL, "POST", base+"/mkdir", map[string]string{"path": dir}, nil, true); err != nil {
 				return nil, err
 			}
 			return each(j.Names, j.Streams, func(n string) error {
@@ -155,10 +160,11 @@ func (b *Bench) WebApp() Client {
 				}
 				defer f.Close()
 				fi, _ := f.Stat()
-				req, _ := http.NewRequestWithContext(ctx, "PUT", content(path.Join(dir, n)), f)
+				u := b.URL + base + "/content?path=" + url.QueryEscape(path.Join(dir, n))
+				req, _ := http.NewRequestWithContext(ctx, "PUT", u, f)
 				req.ContentLength = fi.Size()
 				req.Header.Set("X-TritonDrive", "1")
-				resp, err := b.api.Do(req)
+				resp, err := c.Do(req)
 				if err != nil {
 					return err
 				}
@@ -172,15 +178,15 @@ func (b *Bench) WebApp() Client {
 		},
 		Get: func(ctx context.Context, j Job) (Ops, error) {
 			return each(j.Names, j.Streams, func(n string) error {
-				return b.fetch(ctx, path.Join(b.Creds.Folder, j.Remote, n), filepath.Join(j.Local, n), 0)
+				return b.fetch(ctx, c, base, path.Join(folder, j.Remote, n), filepath.Join(j.Local, n), 0)
 			})
 		},
 		List: func(ctx context.Context, remote string) ([]string, error) {
 			var entries []struct {
 				Name string `json:"name"`
 			}
-			q := "?path=" + url.QueryEscape(path.Join(b.Creds.Folder, remote))
-			if err := b.API(ctx, "GET", "/api/files/"+url.PathEscape(b.Creds.Volume)+q, nil, &entries); err != nil {
+			q := "?path=" + url.QueryEscape(path.Join(folder, remote))
+			if err := call(ctx, c, b.URL, "GET", base+q, nil, &entries, true); err != nil {
 				return nil, err
 			}
 			names := make([]string, len(entries))
@@ -191,22 +197,22 @@ func (b *Bench) WebApp() Client {
 		},
 		Head: func(ctx context.Context, j Job, n int64) (Ops, error) {
 			return each(j.Names, j.Streams, func(name string) error {
-				return b.fetch(ctx, path.Join(b.Creds.Folder, j.Remote, name), filepath.Join(j.Local, name), n)
+				return b.fetch(ctx, c, base, path.Join(folder, j.Remote, name), filepath.Join(j.Local, name), n)
 			})
 		},
 	}
 }
 
-// fetch reads a file of the volume through the web app's API into a local
-// file: the first n bytes, or all of it if n is 0.
-func (b *Bench) fetch(ctx context.Context, p, local string, n int64) error {
-	u := b.URL + "/api/files/" + url.PathEscape(b.Creds.Volume) + "/content?path=" + url.QueryEscape(p)
+// fetch reads a file p under a web app file API's base, with c's session,
+// into a local file: the first n bytes, or all of it if n is 0.
+func (b *Bench) fetch(ctx context.Context, c *http.Client, base, p, local string, n int64) error {
+	u := b.URL + base + "/content?path=" + url.QueryEscape(p)
 	req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 	req.Header.Set("X-TritonDrive", "1")
 	if n > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", n-1))
 	}
-	resp, err := b.api.Do(req)
+	resp, err := c.Do(req)
 	if err != nil {
 		return err
 	}

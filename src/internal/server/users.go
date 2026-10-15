@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,12 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 )
 
@@ -39,8 +42,9 @@ const (
 	kindLink     = "link"
 )
 
-// User is a person who signs in: administrators use the web application,
-// and anyone may be given access to shares.
+// User is a person who signs in: administrators manage the node in the
+// web application, and other users find their shares and files there
+// (ADR-0051). Anyone may be given access to shares.
 type User struct {
 	Name    string    `json:"name"`
 	Admin   bool      `json:"admin"`
@@ -235,7 +239,7 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 			if err := s.keepsAdminWay(tx, name); err != nil {
 				return err
 			}
-			// Share users do not sign in to the web application.
+			// The new role takes effect at their next sign-in.
 			if err := tx.DeleteSessions(systemstore.SessionFilter{UserID: cur.ID}); err != nil {
 				return err
 			}
@@ -321,9 +325,10 @@ func newToken() (string, []byte, error) {
 	return tok, sum[:], nil
 }
 
-// Login signs an administrator in to the web application with a password
-// and returns a session token. Share-only users sign in to shares, not
-// here. With an identity provider, password sign-in is off.
+// Login signs a user in to the web application with a password and
+// returns a session token. Administrators manage the node; other users see
+// their shares and their files (ADR-0051). Service accounts have no
+// password. With an identity provider, password sign-in is off.
 func (s *Server) Login(ctx context.Context, name, password string) (string, User, error) {
 	if s.oidc != nil {
 		return "", User{}, fmt.Errorf("%w: password sign-in is off; sign in with %s", ErrDenied, s.cfg.OIDC.Name)
@@ -331,9 +336,6 @@ func (s *Server) Login(ctx context.Context, name, password string) (string, User
 	id, u, err := s.check(ctx, strings.ToLower(name), password)
 	if err != nil {
 		return "", User{}, err
-	}
-	if !u.Admin {
-		return "", User{}, fmt.Errorf("%w: %s is not an administrator", ErrDenied, name)
 	}
 	tok, err := s.newSession(ctx, id, kindPassword, s.now())
 	if err != nil {
@@ -389,11 +391,120 @@ func (s *Server) session(ctx context.Context, token string) (User, string, time.
 }
 
 // Session returns the user a session token belongs to. Administrators
-// manage the node; other users (signed in through the identity provider)
-// see only their own shares.
+// manage the node; other users see only their own shares.
 func (s *Server) Session(ctx context.Context, token string) (User, error) {
 	u, _, _, err := s.session(ctx, token)
 	return u, err
+}
+
+// ChangePassword changes the signed-in user's own password, which they
+// prove with their current one (ADR-0051). Their copies of private
+// volumes' keys are sealed again for the new password, so the volumes
+// still open with it -- those locked now too. Every session of theirs that
+// a password made ends, this one too; the token returned is a new one for
+// this browser. With an identity provider, passwords are changed there.
+func (s *Server) ChangePassword(ctx context.Context, token, current, password string) (string, User, error) {
+	if s.oidc != nil {
+		return "", User{}, plainError{"You sign in with " + s.cfg.OIDC.Name + ": change your password there. Your share password is made under Share password.", ErrConflict}
+	}
+	me, _, _, err := s.session(ctx, token)
+	if err != nil {
+		return "", User{}, err
+	}
+	if current == password {
+		return "", User{}, plainError{"The new password is the one you have now. Choose another.", ErrInvalid}
+	}
+	h, err := s.hash(password)
+	if err != nil {
+		return "", User{}, err
+	}
+	id, _, err := s.check(ctx, me.Name, current)
+	if errors.Is(err, ErrDenied) {
+		return "", User{}, plainError{"Your current password is wrong.", ErrDenied}
+	}
+	if err != nil {
+		return "", User{}, err
+	}
+	var was systemstore.User
+	if err := s.view(ctx, func(tx systemstore.Tx) (err error) { was, err = tx.UserByID(id); return err }); err != nil {
+		return "", User{}, err
+	}
+	// The old key pair opens this user's copies; the new one is what they
+	// are sealed for from now on.
+	old, hadKey := userKey(was.Key)
+	var oldPriv []byte
+	if hadKey {
+		s.kdfRun(func() []byte { oldPriv, err = old.Private(current); return nil })
+		if err != nil {
+			return "", User{}, err
+		}
+		defer clear(oldPriv)
+	}
+	raw := s.kdfRun(func() []byte { return newUserKey(password) })
+	nk, _ := userKey(raw)
+	holder := userHolder(me.Name)
+	sum := sha256.Sum256([]byte(token))
+	resealed := 0
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		resealed = 0
+		cur, err := tx.UserByID(id)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(cur.Hash, was.Hash) {
+			return plainError{"Your password was changed a moment ago. Sign in again.", ErrConflict}
+		}
+		if err := tx.SetUserHash(id, h); err != nil {
+			return err
+		}
+		if err := tx.SetUserKey(id, raw); err != nil {
+			return err
+		}
+		if hadKey {
+			copies, err := tx.VolumeKeys("")
+			if err != nil {
+				return err
+			}
+			for _, c := range copies {
+				if c.Holder != holder || !bytes.Equal(c.Public, old.Public) {
+					continue
+				}
+				key, err := keys.OpenSealed(oldPriv, c.Sealed, volumeKeyAAD(c.Volume, c.Key, c.Holder))
+				if err != nil {
+					// Left for syncVolume to drop, as a copy for an old
+					// key pair is.
+					s.log.Warn("a copy of a private volume's key does not open", "volume", c.Volume, "key", c.Key, "holder", c.Holder, "err", err)
+					continue
+				}
+				c.Sealed, err = keys.SealFor(nk.Public, key, volumeKeyAAD(c.Volume, c.Key, c.Holder))
+				clear(key)
+				if err != nil {
+					return fmt.Errorf("sealing %s's key for %s: %w", c.Volume, holder, err)
+				}
+				c.Public, c.Created = slices.Clone(nk.Public), s.now()
+				if err := tx.PutVolumeKey(c); err != nil {
+					return err
+				}
+				resealed++
+			}
+		}
+		if err := tx.DeleteSession(sum[:]); err != nil {
+			return err
+		}
+		return tx.DeleteSessions(systemstore.SessionFilter{UserID: id, Kind: kindPassword})
+	})
+	if err != nil {
+		return "", User{}, err
+	}
+	s.forget(me.Name)
+	s.privateChanged(ctx)
+	s.log.Info("a user changed their password", "user", me.Name, "private_volume_keys", resealed)
+	tok, err := s.newSession(ctx, id, kindPassword, s.now())
+	if err != nil {
+		return "", User{}, err
+	}
+	u, _, _, err := s.session(ctx, tok)
+	return tok, u, err
 }
 
 // Logout ends a session.

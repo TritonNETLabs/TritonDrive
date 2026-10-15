@@ -18,6 +18,7 @@ func listings(t *testing.T, c runner.Client) {
 }
 
 func TestBrowseListingsWebApp(t *testing.T)       { listings(t, bench.WebApp()) }
+func TestBrowseListingsWebAppUser(t *testing.T)   { listings(t, bench.WebAppUser(t)) }
 func TestBrowseListingsWebDAVCurl(t *testing.T)   { listings(t, bench.WebDAVCurl(t)) }
 func TestBrowseListingsWebDAVDavfs2(t *testing.T) { listings(t, bench.WebDAVDavfs2(t)) }
 func TestBrowseListingsWebDAVRclone(t *testing.T) { listings(t, bench.WebDAVRclone(t)) }

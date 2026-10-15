@@ -74,9 +74,11 @@ func TestSetupAndSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Users who are not administrators sign in too, to see their shares
+	// (ADR-0051).
 	s.CreateUser(ctx, "share-only", "password1", false)
-	if _, _, err := s.Login(ctx, "share-only", "password1"); !errors.Is(err, ErrDenied) {
-		t.Fatalf("share user signed in to the web application: %v", err)
+	if _, u, err := s.Login(ctx, "share-only", "password1"); err != nil || u.Name != "share-only" || u.Admin {
+		t.Fatalf("a user who is not an administrator: %+v, %v", u, err)
 	}
 	if err := s.Logout(ctx, tok2); err != nil {
 		t.Fatal(err)

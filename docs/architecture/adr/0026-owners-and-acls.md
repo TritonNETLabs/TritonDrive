@@ -72,6 +72,7 @@ entries for everyone let in, so a forgotten actor can only refuse.
 | SMB (the FUSE mount), SFTP, WebDAV | The signed-in user, with their groups (`Grant.Actor`) |
 | NFS | The user the client's network names on the share, or nobody; never the ids the client sends |
 | The web application | Administrators, as `vfs.System` with their own id: what they make is theirs, and no ACL keeps them out |
+| The web application's *My shares* (ADR-0051) | Everyone else: the signed-in user, with their groups, inside their share's folder, as over WebDAV |
 | Snapshots, restores, the server's own work | `vfs.System`; only it restores |
 
 ### What each operation needs
@@ -140,6 +141,7 @@ the member's next connection.
 | SFTP | Owner and group ids; chown by the rules | Checked |
 | WebDAV | -- | Checked; refusals are x/net/webdav's 403, 404 (PUT) or 405 (DELETE, MKCOL) |
 | Web application | Owners in listings; set any | A Permissions dialog; groups; the user NFS clients act as |
+| Web application, *My shares* (ADR-0051) | -- | Checked; refusals are `403 denied` |
 
 ### Speed
 

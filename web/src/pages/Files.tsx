@@ -27,12 +27,17 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { api, ApiError, type Entry } from "../api";
-import { Alert, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
+import { api, ApiError, type Entry, type Place } from "../api";
+import { Alert, Badge, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
 import { PermissionsDialog } from "./Permissions";
-import { filesHref as href, RestoreDialog, snapshotLabel } from "./Snapshots";
+import { filesHref, RestoreDialog, snapshotLabel } from "./Snapshots";
 import { OpenVolume } from "./Volumes";
+
+/** myFilesHref links to a folder of one of the signed-in user's shares. */
+export function myFilesHref(share: string, path: string) {
+  return `#/my/${encodeURIComponent(share)}?path=${encodeURIComponent(path)}`;
+}
 
 const kinds: [RegExp, LucideIcon][] = [
   [/\.(jpe?g|png|gif|webp|heic|bmp|svg|tiff?|raw|cr2|nef)$/i, FileImage],
@@ -60,22 +65,32 @@ type SortKey = "name" | "size" | "modified";
 
 /** Files browses a volume: list, upload (button or drag and drop),
  * download, new folder, rename and delete. Given a snapshot, it browses
- * that snapshot read-only, and restores from it. */
-export function Files({ volume, path, snapshot }: { volume: string; path: string; snapshot?: number }) {
+ * that snapshot read-only, and restores from it. Given a share instead,
+ * it browses that share of the signed-in user's, as them (ADR-0051): no
+ * snapshots, owners or permissions, and no changes where they may only
+ * read. */
+export function Files({ volume = "", share, path, snapshot }: { volume?: string; share?: string; path: string; snapshot?: number }) {
+  const mine = share !== undefined;
+  const place: Place = mine ? { share } : volume;
+  const name = mine ? share : volume;
+  const href = (p: string, snap?: number) => (mine ? myFilesHref(share, p) : filesHref(volume, p, snap));
   // A private volume that is locked refuses its files (ADR-0045).
   const [locked, setLocked] = useState(false);
   const [opening, setOpening] = useState(false);
   const list = useLoad(async () => {
     try {
-      const out = await api.list(volume, path, snapshot);
+      const out = await api.list(place, path, snapshot);
       setLocked(false);
       return out;
     } catch (e) {
       setLocked(e instanceof ApiError && e.code === "volume_locked");
       throw e;
     }
-  }, [volume, path, snapshot]);
-  const snaps = useLoad(() => api.snapshots(volume), [volume]);
+  }, [volume, share, path, snapshot]);
+  const snaps = useLoad(async () => (mine ? null : await api.snapshots(volume)), [volume, mine]);
+  // The share's access says whether its user may change it.
+  const mineShare = useLoad(async () => (mine ? ((await api.myShares()).find((s) => s.name === share) ?? null) : null), [share]);
+  const writable = !mine || (mineShare.data?.access[0]?.writable ?? false);
   const act = useAction();
   const toast = useToast();
   const [uploads, setUploads] = useState<{ name: string; progress: number }[]>([]);
@@ -89,12 +104,14 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
   const picker = useRef<HTMLInputElement>(null);
 
   const parts = path.split("/").filter(Boolean);
-  const here = parts.length ? parts[parts.length - 1] : volume;
+  const here = parts.length ? parts[parts.length - 1] : name;
   const snap = snapshot ? snaps.data?.snapshots.find((s) => s.id === snapshot) : undefined;
   const versions = snaps.data?.snapshots ?? [];
 
+  // A failed load shows no listing: not the last folder's, kept from before.
+  const shown = list.error ? null : list.data;
   const entries = useMemo(() => {
-    const items = [...(list.data ?? [])];
+    const items = [...(shown ?? [])];
     const dir = sort.desc ? -1 : 1;
     items.sort((a, b) => {
       if (opensAsFolder(a) !== opensAsFolder(b)) return opensAsFolder(a) ? -1 : 1; // folders first
@@ -103,14 +120,14 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
       return c * dir;
     });
     return items;
-  }, [list.data, sort]);
+  }, [shown, sort]);
 
   const uploadFiles = async (files: File[]) => {
     let ok = 0;
     for (const file of files) {
       setUploads((u) => [...u, { name: file.name, progress: 0 }]);
       const done = await act.run(() =>
-        api.upload(volume, joinPath(path, file.name), file, (p) => setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, progress: p } : x)))),
+        api.upload(place, joinPath(path, file.name), file, (p) => setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, progress: p } : x)))),
       );
       if (done) ok++;
       setUploads((u) => u.filter((x) => x.name !== file.name));
@@ -131,7 +148,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
   };
   const download = (e: Entry) => {
     const a = document.createElement("a");
-    a.href = api.downloadURL(volume, joinPath(path, e.name), snapshot);
+    a.href = api.downloadURL(place, joinPath(path, e.name), snapshot);
     a.download = e.name;
     a.click();
   };
@@ -150,16 +167,16 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
       <PageHeader
         eyebrow={
           <nav className="crumbs" aria-label="Breadcrumb">
-            <a href="#/volumes">Volumes</a>
+            {mine ? <a href="#/">My shares</a> : <a href="#/volumes">Volumes</a>}
             <ChevronRight size={14} aria-hidden />
-            <a href={href(volume, "/", snapshot)} aria-current={parts.length === 0 ? "page" : undefined} className="row" style={{ gap: 5, display: "inline-flex" }}>
-              <Database size={13} aria-hidden />
-              {volume}
+            <a href={href("/", snapshot)} aria-current={parts.length === 0 ? "page" : undefined} className="row" style={{ gap: 5, display: "inline-flex" }}>
+              {mine ? <FolderOpen size={13} aria-hidden /> : <Database size={13} aria-hidden />}
+              {name}
             </a>
             {parts.map((p, i) => (
               <span key={i} className="row" style={{ gap: 4, display: "inline-flex" }}>
                 <ChevronRight size={14} aria-hidden />
-                <a href={href(volume, "/" + parts.slice(0, i + 1).join("/"), snapshot)} aria-current={i === parts.length - 1 ? "page" : undefined}>
+                <a href={href("/" + parts.slice(0, i + 1).join("/"), snapshot)} aria-current={i === parts.length - 1 ? "page" : undefined}>
                   {p}
                 </a>
               </span>
@@ -176,7 +193,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                 style={{ width: "auto", maxWidth: 260 }}
                 value={snapshot ?? ""}
                 onChange={(e) => {
-                  window.location.hash = href(volume, path, Number(e.target.value) || undefined);
+                  window.location.hash = href(path, Number(e.target.value) || undefined);
                 }}
               >
                 <option value="">Current files</option>
@@ -191,7 +208,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
               <Button variant="primary" icon={RotateCcw} disabled={!snap} onClick={() => setRestoring({ path, dir: true })}>
                 {parts.length === 0 ? "Restore volume" : "Restore folder"}
               </Button>
-            ) : (
+            ) : writable ? (
               <>
                 <Button icon={FolderPlus} onClick={() => setMkdir(true)} disabled={locked}>
                   New folder
@@ -201,6 +218,8 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                 </Button>
                 <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
               </>
+            ) : (
+              mineShare.data && <Badge tone="neutral">Read only</Badge>
             )}
           </>
         }
@@ -210,7 +229,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
           tone="info"
           title={snap ? `Snapshot of ${formatTime(snap.created)}` : "Snapshot"}
           action={
-            <a href={href(volume, path)} className="btn sm">
+            <a href={href(path)} className="btn sm">
               Back to current files
             </a>
           }
@@ -221,14 +240,16 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
       {locked && (
         <Alert
           tone="warn"
-          title="This volume is locked"
+          title={mine ? "This share is locked" : "This volume is locked"}
           action={
             <Button size="sm" icon={KeyRound} onClick={() => setOpening(true)}>
               Open
             </Button>
           }
         >
-          It is private: its files are refused until one of its members or an administrator opens it.
+          {mine
+            ? "Its files are private: they're refused until you, or someone else who uses them, opens them with a password."
+            : "It is private: its files are refused until one of its members or an administrator opens it."}
         </Alert>
       )}
       <ErrorBanner error={act.error ?? (locked ? null : list.error)} />
@@ -236,14 +257,14 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
         className={`dropzone${over ? " over" : ""}`}
         data-drop={`Drop to upload to ${here}`}
         onDragOver={(e) => {
-          if (snapshot) return;
+          if (snapshot || !writable) return;
           e.preventDefault();
           setOver(true);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false);
         }}
-        onDrop={snapshot ? undefined : onDrop}
+        onDrop={snapshot || !writable ? undefined : onDrop}
       >
         <Card>
           {!list.data && !list.error && (
@@ -253,13 +274,13 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
               ))}
             </div>
           )}
-          {list.data && list.data.length === 0 && (
+          {shown && shown.length === 0 && (
             <div className="empty">
               <div className="tile-icon">
                 <FolderOpen size={22} aria-hidden />
               </div>
               <h3>{snapshot ? "This folder was empty." : "This folder is empty."}</h3>
-              {!snapshot && (
+              {!snapshot && writable && (
                 <>
                   <p>Drop files here, or upload them.</p>
                   <div className="actions">
@@ -283,7 +304,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                     <SortHead k="modified" className="hide-sm">
                       Modified
                     </SortHead>
-                    <th className="hide-sm">Owner</th>
+                    {!mine && <th className="hide-sm">Owner</th>}
                     <th />
                   </tr>
                 </thead>
@@ -300,12 +321,12 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                               <span className="truncate">{e.name}</span>
                             </span>
                           ) : opensAsFolder(e) ? (
-                            <a className="file-name dir" href={href(volume, joinPath(path, e.name), snapshot)}>
+                            <a className="file-name dir" href={href(joinPath(path, e.name), snapshot)}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
                           ) : (
-                            <a className="file-name" href={api.downloadURL(volume, joinPath(path, e.name), snapshot)} download={e.name}>
+                            <a className="file-name" href={api.downloadURL(place, joinPath(path, e.name), snapshot)} download={e.name}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
@@ -320,28 +341,32 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
                         <td className="muted nowrap hide-sm" title={formatTime(e.modified)}>
                           {formatAgo(e.modified)}
                         </td>
-                        <td className="muted nowrap hide-sm" title={e.group ? `Group ${e.group}` : undefined}>
-                          {e.owner ?? "—"}
-                          {e.acl && <Lock size={12} aria-label="Has permissions of its own" style={{ marginLeft: 6, verticalAlign: "-1px" }} />}
-                        </td>
+                        {!mine && (
+                          <td className="muted nowrap hide-sm" title={e.group ? `Group ${e.group}` : undefined}>
+                            {e.owner ?? "—"}
+                            {e.acl && <Lock size={12} aria-label="Has permissions of its own" style={{ marginLeft: 6, verticalAlign: "-1px" }} />}
+                          </td>
+                        )}
                         <td className="actions-cell">
-                          <Menu
-                            label={`Actions for ${e.name}`}
-                            items={
-                              snapshot
-                                ? [
-                                    !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
-                                    !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
-                                    { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
-                                  ]
-                                : [
-                                    !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
-                                    { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
-                                    { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
-                                    { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
-                                  ]
-                            }
-                          />
+                          {(!mine || writable || (!opensAsFolder(e) && !e.link_broken)) && (
+                            <Menu
+                              label={`Actions for ${e.name}`}
+                              items={
+                                snapshot
+                                  ? [
+                                      !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                      !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
+                                      { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
+                                    ]
+                                  : [
+                                      !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                      writable && { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+                                      !mine && { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
+                                      writable && { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
+                                    ]
+                              }
+                            />
+                          )}
                         </td>
                       </tr>
                     );
@@ -381,7 +406,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
           initial=""
           onClose={() => setMkdir(false)}
           onSave={async (name) => {
-            await api.mkdir(volume, joinPath(path, name));
+            await api.mkdir(place, joinPath(path, name));
             toast("ok", `Folder “${name}” created`);
             list.reload();
           }}
@@ -395,7 +420,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
           initial={renaming.name}
           onClose={() => setRenaming(null)}
           onSave={async (name) => {
-            await api.move(volume, joinPath(path, renaming.name), joinPath(path, name));
+            await api.move(place, joinPath(path, renaming.name), joinPath(path, name));
             toast("ok", `Renamed to ${name}`);
             list.reload();
           }}
@@ -407,7 +432,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
           confirmLabel="Delete"
           onClose={() => setDeleting(null)}
           onConfirm={async () => {
-            await api.remove(volume, joinPath(path, deleting.name));
+            await api.remove(place, joinPath(path, deleting.name));
             toast("ok", `Deleted ${deleting.name}`);
             list.reload();
           }}
@@ -436,7 +461,7 @@ export function Files({ volume, path, snapshot }: { volume: string; path: string
       {restoring && snap && <RestoreDialog volume={volume} snapshot={snap} path={restoring.path} dir={restoring.dir} onClose={() => setRestoring(null)} />}
       {opening && (
         <OpenVolume
-          volume={volume}
+          {...(mine ? { share } : { volume })}
           onClose={() => setOpening(false)}
           onOpened={() => {
             list.reload();

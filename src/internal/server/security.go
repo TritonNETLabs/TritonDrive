@@ -426,7 +426,7 @@ func (s *Server) unlockAs(ctx context.Context, name, password string) bool {
 // UnlockWithPassword unlocks the node with a user's password, if the level
 // lets them: an administrator at Your network and Administrator, and with
 // those options a service account or any user. With password sign-in on,
-// an administrator is signed in too: token is their session.
+// the user is signed in too (ADR-0051): token is their session.
 func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) (token string, u *User, err error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	_, who, err := s.check(ctx, name, password)
@@ -436,7 +436,7 @@ func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) 
 	if s.Locked() && !s.unlockAs(ctx, name, password) {
 		return "", nil, plainError{name + " can't unlock TritonDrive. Ask an administrator.", ErrDenied}
 	}
-	if !who.Admin || s.oidc != nil {
+	if s.oidc != nil {
 		return "", nil, nil
 	}
 	token, who, err = s.Login(ctx, name, password)

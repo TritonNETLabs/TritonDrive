@@ -132,7 +132,13 @@ func TestSSOPasswordsAndRolesAreOff(t *testing.T) {
 	if err := x.s.Authenticate(ctx, "scanner", "password1"); err != nil {
 		t.Fatal(err)
 	}
-	x.sso(p, false, alice)
+	res, err := x.sso(p, false, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := x.s.ChangePassword(ctx, res.Token, "whatever1", "whatever2"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("a password changed with a provider: %v", err)
+	}
 	yes, no := true, false
 	if err := x.s.UpdateUser(ctx, "scanner", UserUpdate{Admin: &yes}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("promote with a provider: %v", err)

@@ -154,7 +154,7 @@ func TestSecurityAdmin(t *testing.T) {
 	}
 
 	// With the option, a user's password unlocks it -- over WebDAV too --
-	// without signing them in to the web.
+	// and signs them in to the web (ADR-0051).
 	tok, _, _ = x.s.Login(ctx, "admin", "correct horse")
 	sec, err = x.s.SetSecurity(ctx, tok, "correct horse", SecurityChoice{Level: keys.LevelAdmin, Also: []string{keys.AlsoUsers}})
 	if err != nil || !slices.Equal(sec.Also, []string{keys.AlsoUsers}) {
@@ -164,7 +164,7 @@ func TestSecurityAdmin(t *testing.T) {
 		t.Fatalf("slots with users: %v", got)
 	}
 	x.restart()
-	if token, u, err := x.s.UnlockWithPassword(ctx, "pat", "pat's password"); err != nil || token != "" || u != nil || x.s.Locked() {
+	if token, u, err := x.s.UnlockWithPassword(ctx, "pat", "pat's password"); err != nil || token == "" || u == nil || u.Name != "pat" || u.Admin || x.s.Locked() {
 		t.Fatalf("a user, with the option: %q %+v, %v", token, u, err)
 	}
 	x.restart()

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/alert"
 	"github.com/TritonNET/TritonDrive/src/internal/server"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
@@ -80,6 +81,15 @@ func (a *API) Handler() http.Handler {
 	user("GET /api/me/s3-keys", a.myS3Keys)
 	user("POST /api/me/s3-keys", a.createMyS3Key)
 	user("DELETE /api/me/s3-keys/{key}", a.deleteMyS3Key)
+	user("POST /api/me/password", a.changePassword)
+	// A share's files, as its user sees them (ADR-0051).
+	user("GET /api/me/files/{share}", a.inShare(a.list))
+	user("DELETE /api/me/files/{share}", a.inShare(a.remove))
+	user("GET /api/me/files/{share}/content", a.inShare(a.download))
+	user("PUT /api/me/files/{share}/content", a.inShare(a.upload))
+	user("POST /api/me/files/{share}/mkdir", a.inShare(a.mkdir))
+	user("POST /api/me/files/{share}/move", a.inShare(a.move))
+	user("POST /api/me/files/{share}/open", a.inShare(a.openShare))
 
 	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
 	auth("GET /api/accounts", a.accounts)
@@ -143,12 +153,12 @@ func (a *API) Handler() http.Handler {
 	auth("PUT /api/shares/{name}", a.updateShare)
 	auth("DELETE /api/shares/{name}", a.deleteShare)
 
-	auth("GET /api/files/{volume}", a.list)
-	auth("DELETE /api/files/{volume}", a.remove)
-	auth("GET /api/files/{volume}/content", a.download)
-	auth("PUT /api/files/{volume}/content", a.upload)
-	auth("POST /api/files/{volume}/mkdir", a.mkdir)
-	auth("POST /api/files/{volume}/move", a.move)
+	auth("GET /api/files/{volume}", a.inVolume(a.list))
+	auth("DELETE /api/files/{volume}", a.inVolume(a.remove))
+	auth("GET /api/files/{volume}/content", a.inVolume(a.download))
+	auth("PUT /api/files/{volume}/content", a.inVolume(a.upload))
+	auth("POST /api/files/{volume}/mkdir", a.inVolume(a.mkdir))
+	auth("POST /api/files/{volume}/move", a.inVolume(a.move))
 	auth("POST /api/files/{volume}/restore", a.restore)
 	auth("GET /api/files/{volume}/permissions", a.permissions)
 	auth("PUT /api/files/{volume}/permissions", a.setPermissions)
@@ -757,6 +767,30 @@ func (a *API) loginLink(w http.ResponseWriter, r *http.Request) {
 
 // ---- The signed-in user's own shares ------------------------------------------------
 
+// changePassword changes the signed-in user's own password (ADR-0051).
+// This browser stays signed in, with a new session; others the old
+// password signed in are signed out.
+func (a *API) changePassword(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Current  string `json:"current"`
+		Password string `json:"password"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	c, _ := r.Cookie(CookieName) // present: guard checked the session
+	tok, u, err := a.S.ChangePassword(r.Context(), c.Value, body.Current, body.Password)
+	if errors.Is(err, server.ErrDenied) {
+		time.Sleep(200 * time.Millisecond) // as for signing in
+	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	a.setCookie(w, tok, 0)
+	reply(w, http.StatusOK, u)
+}
+
 func (a *API) myShares(w http.ResponseWriter, r *http.Request) {
 	v, err := a.S.SharesFor(r.Context(), userOf(r).Name)
 	a.respond(w, r, http.StatusOK, v, err)
@@ -1130,6 +1164,21 @@ func (a *API) openVolume(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// openShare opens the locked private volume a share of the user's is on,
+// with their password (ADR-0045). Its users needn't know which volume
+// that is, so the answer is empty and errors give the share's name
+// (ADR-0051).
+func (a *API) openShare(w http.ResponseWriter, r *http.Request, pl place) {
+	var body struct {
+		Password string `json:"password"`
+	}
+	if decode(w, r, &body) {
+		c, _ := r.Cookie(CookieName) // present: guard checked the session
+		_, err := a.S.OpenVolume(r.Context(), c.Value, pl.v.Name(), body.Password)
+		a.respond(w, r, http.StatusNoContent, nil, pl.unnamed(err))
+	}
+}
+
 func (a *API) lockVolume(w http.ResponseWriter, r *http.Request) {
 	c, _ := r.Cookie(CookieName)
 	v, err := a.S.LockVolume(r.Context(), c.Value, r.PathValue("name"))
@@ -1389,14 +1438,116 @@ func at(r *http.Request, v *vfs.Volume, p string, follow bool) (string, error) {
 	return v.Resolve(r.Context(), "/", p, follow)
 }
 
+// place is where the file routes work (ADR-0051): a volume as an
+// administrator sees it -- the whole of it, past every ACL -- or a share
+// as one of its users does: inside its folder, as themselves, and only
+// reading if their access is read-only.
+type place struct {
+	v        *vfs.Volume
+	root     string // "/" for a volume
+	writable bool
+	share    string // the share's name; "" for a volume
+}
+
+// inVolume runs a file route on the volume it names -- or, with
+// ?snapshot=id, that snapshot's read-only view of it -- for an
+// administrator.
+func (a *API) inVolume(h func(http.ResponseWriter, *http.Request, place)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if v, ok := a.volume(w, r); ok {
+			h(w, r, place{v: v, root: "/", writable: true})
+		}
+	}
+}
+
+// inShare runs a file route on one of the signed-in user's shares, as
+// them: their ACLs apply, and other protocols' locks bind them.
+func (a *API) inShare(h func(http.ResponseWriter, *http.Request, place)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("share")
+		gs, err := a.S.Grants(r.Context(), userOf(r).Name)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		for _, g := range adapter.Through(gs, "web") {
+			if g.Share == name {
+				h(w, r.WithContext(g.Context(r.Context())), place{v: g.Volume, root: g.Root, writable: g.Writable, share: name})
+				return
+			}
+		}
+		fail(w, http.StatusNotFound, "not_found", "You have no share named "+strconv.Quote(name)+".")
+	}
+}
+
+// at returns where p is in the place's volume, following symbolic links
+// inside the place -- the last element's only if follow -- as a file
+// browser should (ADR-0024).
+func (pl place) at(r *http.Request, p string, follow bool) (string, error) {
+	return pl.v.Resolve(r.Context(), pl.root, p, follow)
+}
+
 // atNew resolves where something is to be made. Missing folders, which
-// MkdirAll makes, cannot be resolved: such a path is used as it is, and the
-// plain path operations never follow links in it.
-func atNew(r *http.Request, v *vfs.Volume, p string) string {
-	if q, err := at(r, v, p, false); err == nil {
+// MkdirAll makes, cannot be resolved: such a path is used as it is, below
+// the place's folder, and the plain path operations never follow links in
+// it.
+func (pl place) atNew(r *http.Request, p string) string {
+	if q, err := pl.at(r, p, false); err == nil {
 		return q
 	}
-	return p
+	return path.Join("/", pl.root, path.Clean("/"+p))
+}
+
+// readOnly refuses a change where the user may only read.
+func (pl place) readOnly(w http.ResponseWriter) bool {
+	if pl.writable {
+		return false
+	}
+	fail(w, http.StatusForbidden, "denied", "You can only read this share.")
+	return true
+}
+
+// said gives err the path as the share's user asked for it, not where
+// the share's folder is in its volume.
+func (pl place) said(err error, asked string) error {
+	var pe *fs.PathError
+	if err == nil || pl.share == "" || !errors.As(err, &pe) {
+		return err
+	}
+	return &fs.PathError{Op: pe.Op, Path: path.Clean("/" + asked), Err: pe.Err}
+}
+
+// unnamed gives the share's name where err names the share's volume.
+func (pl place) unnamed(err error) error {
+	if err == nil || pl.share == "" {
+		return err
+	}
+	return reworded{err, strings.ReplaceAll(err.Error(), "volume "+pl.v.Name(), "share "+pl.share)}
+}
+
+// reworded is an error in other words. What it is stays the same.
+type reworded struct {
+	error
+	msg string
+}
+
+func (e reworded) Error() string { return e.msg }
+func (e reworded) Unwrap() error { return e.error }
+
+// names are the owners' and groups' names, for administrators only.
+func (a *API) names(r *http.Request, pl place) (server.IDNames, error) {
+	if pl.share != "" {
+		return server.IDNames{}, nil
+	}
+	return a.S.Names(r.Context())
+}
+
+func (pl place) entry(e vfs.Entry, names server.IDNames) entryJSON {
+	j := entryOut(e, names)
+	if pl.share != "" {
+		j.Owner, j.Group = "", ""
+	}
+	return j
 }
 
 // volume opens the request's volume -- or, with ?snapshot=id, that
@@ -1443,66 +1594,59 @@ func (a *API) restore(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (a *API) list(w http.ResponseWriter, r *http.Request) {
-	v, ok := a.volume(w, r)
-	if !ok {
-		return
-	}
-	dir, err := at(r, v, r.URL.Query().Get("path"), true)
+func (a *API) list(w http.ResponseWriter, r *http.Request, pl place) {
+	asked := r.URL.Query().Get("path")
+	dir, err := pl.at(r, asked, true)
 	if err != nil {
-		a.fail(w, r, err)
+		a.fail(w, r, pl.said(err, asked))
 		return
 	}
-	entries, err := v.List(r.Context(), dir)
+	entries, err := pl.v.List(r.Context(), dir)
 	var names server.IDNames
 	if err == nil {
-		names, err = a.S.Names(r.Context())
+		names, err = a.names(r, pl)
 	}
 	out := []entryJSON{}
 	for _, e := range entries {
-		j := entryOut(e, names)
+		j := pl.entry(e, names)
 		if e.IsLink() {
-			to, err := at(r, v, path.Join(dir, e.Name), true)
+			to, err := pl.at(r, path.Join("/", asked, e.Name), true)
 			if err == nil {
 				var te vfs.Entry
-				te, err = v.Stat(r.Context(), to)
+				te, err = pl.v.Stat(r.Context(), to)
 				j.LinkDir = err == nil && te.IsDir
 			}
 			j.LinkBroken = err != nil
 		}
 		out = append(out, j)
 	}
-	a.respond(w, r, http.StatusOK, out, err)
+	a.respond(w, r, http.StatusOK, out, pl.said(err, asked))
 }
 
-func (a *API) remove(w http.ResponseWriter, r *http.Request) {
-	v, ok := a.volume(w, r)
-	if !ok {
-		return
-	}
-	p := r.URL.Query().Get("path")
-	if path.Clean("/"+p) == "/" {
+func (a *API) remove(w http.ResponseWriter, r *http.Request, pl place) {
+	asked := r.URL.Query().Get("path")
+	if path.Clean("/"+asked) == "/" {
 		fail(w, http.StatusBadRequest, "invalid", "name a file or folder to delete")
 		return
 	}
-	p, err := at(r, v, p, false) // a link goes, not what it leads to
+	if pl.readOnly(w) {
+		return
+	}
+	p, err := pl.at(r, asked, false) // a link goes, not what it leads to
 	if err == nil {
-		_, err = v.Stat(r.Context(), p)
+		_, err = pl.v.Stat(r.Context(), p)
 	}
 	if err != nil {
-		a.fail(w, r, err)
+		a.fail(w, r, pl.said(err, asked))
 		return
 	}
-	a.respond(w, r, 0, nil, v.RemoveAll(r.Context(), p))
+	a.respond(w, r, 0, nil, pl.said(pl.v.RemoveAll(r.Context(), p), asked))
 }
 
-func (a *API) download(w http.ResponseWriter, r *http.Request) {
-	v, ok := a.volume(w, r)
-	if !ok {
-		return
-	}
+func (a *API) download(w http.ResponseWriter, r *http.Request, pl place) {
+	v := pl.v
 	asked := r.URL.Query().Get("path")
-	p, err := at(r, v, asked, true)
+	p, err := pl.at(r, asked, true)
 	var f *vfs.File
 	if err == nil {
 		// A download cannot fail once its status is sent: another
@@ -1519,7 +1663,7 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) {
 		f, err = v.Open(r.Context(), p)
 	}
 	if err != nil {
-		a.fail(w, r, err)
+		a.fail(w, r, pl.said(err, asked))
 		return
 	}
 	defer f.Close()
@@ -1530,63 +1674,67 @@ func (a *API) download(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
-func (a *API) upload(w http.ResponseWriter, r *http.Request) {
-	v, ok := a.volume(w, r)
-	if !ok {
+func (a *API) upload(w http.ResponseWriter, r *http.Request, pl place) {
+	if pl.readOnly(w) {
 		return
 	}
-	p := atNew(r, v, r.URL.Query().Get("path"))
+	v := pl.v
+	asked := r.URL.Query().Get("path")
+	p := pl.atNew(r, asked)
 	f, err := v.OpenFile(r.Context(), p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
-		a.fail(w, r, err)
+		a.fail(w, r, pl.said(err, asked))
 		return
 	}
 	if _, err := io.Copy(f, r.Body); err != nil {
 		f.Abort()
-		a.fail(w, r, fmt.Errorf("upload %s: %w", p, err))
+		a.fail(w, r, fmt.Errorf("upload %s: %w", path.Clean("/"+asked), err))
 		return
 	}
 	if err := f.CloseContext(r.Context()); err != nil {
-		a.fail(w, r, err)
+		a.fail(w, r, pl.said(err, asked))
 		return
 	}
 	e, err := v.Stat(r.Context(), p)
 	var names server.IDNames
 	if err == nil {
-		names, err = a.S.Names(r.Context())
+		names, err = a.names(r, pl)
 	}
-	a.respond(w, r, http.StatusCreated, entryOut(e, names), err)
+	a.respond(w, r, http.StatusCreated, pl.entry(e, names), pl.said(err, asked))
 }
 
-func (a *API) mkdir(w http.ResponseWriter, r *http.Request) {
+func (a *API) mkdir(w http.ResponseWriter, r *http.Request, pl place) {
 	var body struct {
 		Path string `json:"path"`
 	}
-	v, ok := a.volume(w, r)
-	if ok && decode(w, r, &body) {
-		a.respond(w, r, 0, nil, v.MkdirAll(r.Context(), atNew(r, v, body.Path), 0o755))
+	if !pl.readOnly(w) && decode(w, r, &body) {
+		a.respond(w, r, 0, nil, pl.said(pl.v.MkdirAll(r.Context(), pl.atNew(r, body.Path), 0o755), body.Path))
 	}
 }
 
-func (a *API) move(w http.ResponseWriter, r *http.Request) {
+func (a *API) move(w http.ResponseWriter, r *http.Request, pl place) {
 	var body struct {
 		From string `json:"from"`
 		To   string `json:"to"`
 	}
-	v, ok := a.volume(w, r)
-	if ok && decode(w, r, &body) {
-		from, err := at(r, v, body.From, false) // a link moves, not what it leads to
-		if err != nil {
-			a.fail(w, r, err)
-			return
-		}
-		to := atNew(r, v, body.To)
-		if _, err := v.Stat(r.Context(), to); err == nil {
-			fail(w, http.StatusConflict, "conflict", "something named "+strconv.Quote(path.Base(body.To))+" already exists")
-			return
-		}
-		a.respond(w, r, 0, nil, v.Rename(r.Context(), from, to))
+	if pl.readOnly(w) || !decode(w, r, &body) {
+		return
 	}
+	if path.Clean("/"+body.From) == "/" || path.Clean("/"+body.To) == "/" {
+		fail(w, http.StatusBadRequest, "invalid", "name a file or folder to move, and where to")
+		return
+	}
+	from, err := pl.at(r, body.From, false) // a link moves, not what it leads to
+	if err != nil {
+		a.fail(w, r, pl.said(err, body.From))
+		return
+	}
+	to := pl.atNew(r, body.To)
+	if _, err := pl.v.Stat(r.Context(), to); err == nil {
+		fail(w, http.StatusConflict, "conflict", "something named "+strconv.Quote(path.Base(body.To))+" already exists")
+		return
+	}
+	a.respond(w, r, 0, nil, pl.said(pl.v.Rename(r.Context(), from, to), body.From))
 }
 
 // nonNil keeps empty lists as [] rather than null in JSON.

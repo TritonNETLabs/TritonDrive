@@ -123,7 +123,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `acls`, counted by triggers). `vfs/acl` is the model: NFSv4.1/Windows
   entries, `Granted`, `Inherit`, `Normalize`, and Samba's encoding. Every
   `vfs` call acts for the context's `vfs.Actor` -- nobody if none, rule
-  19; adapters use `Grant.Context`, the web app `vfs.System`. Samba reads
+  19; adapters use `Grant.Context`, the web app `vfs.System` for
+  administrators and the share's grant for everyone else (ADR-0051). Samba reads
   and writes ACLs through nfs4acl_xattr and the attribute
   `user.tritondrive.acl`, which the FUSE mount answers from the volume.
   No ACL means everyone the share lets in.
@@ -310,6 +311,20 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `account_problem`, `alerts_total`. Routes under `/api/alerts`. Web:
   `pages/Alerts.tsx`, in Settings. The bench's `runner.AlertHook` is a
   webhook in the client container, used by the recovery and losses suites.
+- **Users in the web app** (ADR-0051): `server.Login` lets in every user
+  with a password, and `UnlockWithPassword` signs in whoever unlocks.
+  httpapi's file handlers take a `place`: a volume (`inVolume`,
+  `/api/files/{volume}`, administrators as `vfs.System`) or a share
+  (`inShare`, `/api/me/files/{share}`, the user's `adapter.Grant`: its
+  root, `Writable` and actor). `place.at` resolves inside the root,
+  `said` gives errors the share's paths, and listings drop owners for
+  shares. `server.ChangePassword` seals the user's `volume_keys` copies
+  again for the new key pair in the same transaction -- the current
+  password opens the old private key -- ends the other password sessions
+  and `forget`s the share password. Web: `Files` takes `share` (route
+  `#/my/{share}`), *Browse* on `MyShares`, *Password* in `Settings`. The
+  bench's `runner.User` (`SignIn`, `Files`) and `WebAppUser` ("webapp
+  user").
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044, ADR-0049): a TPM, two secrets
     needed together (Shamir), a *Lock now* button, disk encryption for the
@@ -322,6 +337,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     volume's share not found, as Samba cannot enter its folder; access
     denied would need the share's folder to stay visible while locked. Cloud KMS drivers can still register a URI
     scheme; a self-hosted node does not need one.
+  - **Users, what is left** (ADR-0051): locking an account after wrong
+    passwords and limits on tries; restores for users; a switch to keep
+    one user out of the web app.
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
     leader (ADR-0016), and nodes telling each other of changes, since each

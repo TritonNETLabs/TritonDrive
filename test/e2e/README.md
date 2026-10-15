@@ -232,6 +232,7 @@ cache. Mounts are unmounted between writing and reading.
 | Scenario | Client |
 | --- | --- |
 | `TestSmokeWebApp` | The web app's file API |
+| `TestSmokeWebAppUser` | The web app's file browser as the share user uses it, signed in with their own password (ADR-0051) |
 | `TestSmokeWebDAVCurl` | curl: MKCOL, PUT, GET |
 | `TestSmokeSFTPOpenSSH` | OpenSSH's sftp |
 | `TestSmokeSMBKernel` | `mount -t cifs`, SMB 3.1.1, encrypted |
@@ -243,6 +244,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
 | `TestSmokeDailyUploadLimit` (`limits_test.go`) | A Drive account given a daily upload limit in TritonDrive, 16 MiB over what it took today: it rests until midnight UTC before its cloud refuses anything, takes nothing while it rests as writes go on, and raising the limit ends the rest at once |
 | `TestSmokeAccountsHaveASize` (`sizes_test.go`) | Every account in the pool has a size: the disks report theirs, and the S3 and Drive accounts, which report none, carry the topology's. Adding an S3 account without one, and clearing one's size, are refused (ADR-0038) |
+| `TestSmokeWebAppUserRules` (`users_test.go`) | A user of its own who isn't an administrator (ADR-0051): the administrators' routes refused; a read-only share read whole, every change refused; their password changed while their private volume is locked -- the old one refused in the web app and over WebDAV, the volume still locked -- then the volume opened with the new one, its file whole |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3 and Drive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Pool** (`pool_test.go`, topology `pool.yaml`: four Drive accounts of
@@ -288,7 +290,7 @@ under `browse/made` says a folder is complete.
 
 | Scenarios | What |
 | --- | --- |
-| `TestBrowseListings<Client>`, thirteen | Folders of 100, 1,000 and 10,000 files listed, from a fresh mount for a mount, with each file's details as a file browser asks |
+| `TestBrowseListings<Client>`, the thirteen, and `TestBrowseListingsWebAppUser` | Folders of 100, 1,000 and 10,000 files listed, from a fresh mount for a mount, with each file's details as a file browser asks |
 | `TestBrowseTreeWalkNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 100 folders of 1,000 files: `find`, `ls -lR`, `rsync --dry-run` |
 | `TestBrowseThumbnails<Client>`: NFS 4.2, SMB kernel, WebDAV curl, S3 curl, the web app | The first 64 KiB of 300 photos of 3 MiB, cold, again and a third time: a first read fetches only the frames it needs and keeps nothing, a second fetches and keeps the block (ADR-0034) |
 | `TestBrowseAcrossFrom<Client>`: the web app, WebDAV curl, SFTP, SMB kernel, NFS 4.2, S3 curl | A file written with one, then written again, and how long until each of the other five reads it whole. SMB and NFS readers keep the folder mounted and listed, as an open folder window does. They use the `crossed` share, which SMB clients may not cache, as an administrator sets up a share edited over several protocols at once (ADR-0028) |

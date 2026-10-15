@@ -78,7 +78,8 @@ how to use.
 
 3. **Share folders.** Create users, give them read-write or read-only access
    to a folder, and connect. The web app shows the exact address and steps
-   for each operating system.
+   for each operating system. Each user can also sign in to the web app to
+   browse their shares and change their password.
 
 Behind the scenes, files are split into blocks, encrypted, and spread across
 accounts. A local cache keeps recent data fast and fetches what you are

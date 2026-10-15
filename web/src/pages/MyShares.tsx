@@ -1,18 +1,20 @@
 import { useState } from "react";
 import { FolderOpen, KeyRound, Plug, Share2, Trash2 } from "lucide-react";
 import { api, type Share, type User } from "../api";
-import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, Loading, PageHeader, useAction, useLoad } from "../components";
+import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, LinkButton, Loading, PageHeader, useAction, useLoad } from "../components";
+import { myFilesHref } from "./Files";
 import { S3Keys } from "./S3Keys";
 import { Connect, absolute, uncPath } from "./Shares";
 
 /** MyShares is the home page of someone who is not an administrator: the
- * shares they can use, how to connect, and their share password. */
+ * shares they can use, to browse here or connect to, and their share
+ * password. */
 export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ssoName }: { user: User; sftpPort: number; smb?: boolean; s3?: string; nfsLocks?: boolean; ssoName?: string }) {
   const shares = useLoad(() => api.myShares());
   const [connecting, setConnecting] = useState<Share | null>(null);
   return (
     <>
-      <PageHeader title="My shares" subtitle="Folders shared with you. Map one as a network drive, or connect with an SFTP client." />
+      <PageHeader title="My shares" subtitle="Folders shared with you. Browse one here, map it as a network drive, or connect with an SFTP client." />
       <div className="stack">
         {user.sso && <SharePassword user={user} ssoName={ssoName} />}
         {smb && <SMBPassword user={user} />}
@@ -49,10 +51,13 @@ export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ss
                       <CopyField value={uncPath(s.smb)} label="SMB address" />
                     </div>
                   )}
-                  <div className="spread">
-                    <span className="faint small">
-                      Sign in as <strong>{user.name}</strong>
-                    </span>
+                  <div className="faint small">
+                    Sign in as <strong>{user.name}</strong>
+                  </div>
+                  <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <LinkButton href={myFilesHref(s.name, "/")} size="sm" variant="primary" icon={FolderOpen}>
+                      Browse
+                    </LinkButton>
                     <Button size="sm" variant="ghost" icon={Plug} onClick={() => setConnecting(s)}>
                       How to connect
                     </Button>

@@ -834,18 +834,19 @@ export const api = {
   deleteUserS3Key: (name: string, key: string) => request<void>("DELETE", `/api/users/${enc(name)}/s3-keys/${enc(key)}`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
 
-  /** list and downloadURL read a snapshot's view when given its id. */
-  list: (volume: string, path: string, snapshot?: number) =>
-    request<Entry[]>("GET", `/api/files/${enc(volume)}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
-  mkdir: (volume: string, path: string) => request<void>("POST", `/api/files/${enc(volume)}/mkdir`, { path }),
-  move: (volume: string, from: string, to: string) => request<void>("POST", `/api/files/${enc(volume)}/move`, { from, to }),
-  remove: (volume: string, path: string) => request<void>("DELETE", `/api/files/${enc(volume)}?path=${enc(path)}`),
-  downloadURL: (volume: string, path: string, snapshot?: number) =>
-    `/api/files/${enc(volume)}/content?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`,
-  upload: (volume: string, path: string, file: Blob, onProgress?: (fraction: number) => void) =>
+  /** The file routes work in a place: a volume, named by a string or
+   * { volume }, or one of the signed-in user's shares (ADR-0051). list and
+   * downloadURL read a volume snapshot's view when given its id. */
+  list: (place: Place, path: string, snapshot?: number) =>
+    request<Entry[]>("GET", `${filesBase(place)}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
+  mkdir: (place: Place, path: string) => request<void>("POST", `${filesBase(place)}/mkdir`, { path }),
+  move: (place: Place, from: string, to: string) => request<void>("POST", `${filesBase(place)}/move`, { from, to }),
+  remove: (place: Place, path: string) => request<void>("DELETE", `${filesBase(place)}?path=${enc(path)}`),
+  downloadURL: (place: Place, path: string, snapshot?: number) => `${filesBase(place)}/content?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`,
+  upload: (place: Place, path: string, file: Blob, onProgress?: (fraction: number) => void) =>
     new Promise<Entry>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("PUT", `/api/files/${enc(volume)}/content?path=${enc(path)}`);
+      xhr.open("PUT", `${filesBase(place)}/content?path=${enc(path)}`);
       xhr.setRequestHeader("X-TritonDrive", "1");
       xhr.upload.onprogress = (e) => {
         if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
@@ -888,6 +889,10 @@ export const api = {
   testAlert: (c: AlertInput) => request<void>("POST", "/api/alerts/test", c),
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
+  /** openShare opens the locked private volume one of the user's shares is on, by the share's name. */
+  openShare: (share: string, password: string) => request<void>("POST", `/api/me/files/${enc(share)}/open`, { password }),
+  /** changePassword changes the signed-in user's own password; this browser stays signed in. */
+  changePassword: (current: string, password: string) => request<User>("POST", "/api/me/password", { current, password }),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
   smbPassword: () => request<{ password: string }>("POST", "/api/me/smb-password"),
   clearSMBPassword: () => request<void>("DELETE", "/api/me/smb-password"),
@@ -895,6 +900,16 @@ export const api = {
   createS3Key: (name: string) => request<NewS3Key>("POST", "/api/me/s3-keys", { name }),
   deleteS3Key: (key: string) => request<void>("DELETE", `/api/me/s3-keys/${enc(key)}`),
 };
+
+/** Place is where the file browser works (ADR-0051): a volume, for
+ * administrators, or one of the signed-in user's shares. A string names a
+ * volume. */
+export type Place = string | { volume: string } | { share: string };
+
+function filesBase(p: Place): string {
+  if (typeof p === "string") return `/api/files/${enc(p)}`;
+  return "share" in p ? `/api/me/files/${enc(p.share)}` : `/api/files/${enc(p.volume)}`;
+}
 
 function proof(password?: string): { password?: string } {
   return password === undefined ? {} : { password };

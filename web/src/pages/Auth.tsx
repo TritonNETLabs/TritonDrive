@@ -130,8 +130,9 @@ export function Setup({ onDone }: { onDone: () => void }) {
 }
 
 /** Login signs in: through the identity provider when there is one, else
- * with an administrator's password. error is a failed sign-in the server
- * sent the browser back with. */
+ * with a password -- an administrator's, or another user's, who sees their
+ * shares (ADR-0051). error is a failed sign-in the server sent the browser
+ * back with. */
 export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: SignIn; error?: string | null }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
@@ -160,7 +161,7 @@ export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: S
     );
   }
   return (
-    <AuthLayout title="Sign in" intro="Sign in with an administrator account.">
+    <AuthLayout title="Sign in" intro="Sign in with your TritonDrive user name and password.">
       <form onSubmit={submit}>
         <TextField label="User name" value={name} onChange={setName} required autoFocus autoComplete="username" />
         <TextField label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />

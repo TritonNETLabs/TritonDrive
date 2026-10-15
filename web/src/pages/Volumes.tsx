@@ -283,8 +283,14 @@ function VolumeLimit({ volume, onClose, onSaved }: { volume: Volume; onClose: ()
 }
 
 /** OpenVolume opens a locked private volume (ADR-0045) with the password of
- * whoever is signed in, or one of this node's recovery keys or passphrases. */
-export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onClose: () => void; onOpened: () => void }) {
+ * whoever is signed in, or one of this node's recovery keys or passphrases.
+ * Given a share instead, it opens the volume the share is on with their
+ * password, by the share's name: its users needn't know the volume's
+ * (ADR-0051). */
+export function OpenVolume(props: ({ volume: string } | { share: string }) & { onClose: () => void; onOpened: () => void }) {
+  const { onClose, onOpened } = props;
+  const share = "share" in props;
+  const name = "share" in props ? props.share : props.volume;
   const [secret, setSecret] = useState("");
   const act = useAction();
   const toast = useToast();
@@ -292,8 +298,13 @@ export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onCl
     e.preventDefault();
     if (
       await act.run(async () => {
-        await api.openVolume(volume, secret);
-        toast("ok", `Volume “${volume}” opened`);
+        if (share) {
+          await api.openShare(name, secret);
+          toast("ok", `Share “${name}” opened`);
+        } else {
+          await api.openVolume(name, secret);
+          toast("ok", `Volume “${name}” opened`);
+        }
       })
     ) {
       onOpened();
@@ -301,7 +312,7 @@ export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onCl
     }
   };
   return (
-    <Modal title={`Open ${volume}`} description="It is private, and locked: its files are refused until someone opens it." icon={KeyRound} onClose={onClose}>
+    <Modal title={`Open ${name}`} description="It is private, and locked: its files are refused until someone opens it." icon={KeyRound} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="modal-body">
           <TextField
@@ -312,7 +323,7 @@ export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onCl
             required
             autoFocus
             autoComplete="current-password"
-            help="Or one of this node's recovery keys or passphrases."
+            help={share ? undefined : "Or one of this node's recovery keys or passphrases."}
           />
           <ErrorBanner error={act.error} />
         </div>
@@ -321,7 +332,7 @@ export function OpenVolume({ volume, onClose, onOpened }: { volume: string; onCl
             Cancel
           </Button>
           <Button variant="primary" loading={act.busy}>
-            Open volume
+            {share ? "Open share" : "Open volume"}
           </Button>
         </div>
       </form>

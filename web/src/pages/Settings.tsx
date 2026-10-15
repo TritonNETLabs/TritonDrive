@@ -28,10 +28,52 @@ function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud
   );
 }
 
-/** Settings: appearance, the share password (for people signed in through
- * the identity provider), the Google OAuth client and the encryption keys
- * (administrators), and the session. query carries the outcome of a
- * confirming sign-in at the identity provider. */
+/** ChangePassword changes the signed-in user's own password (ADR-0051),
+ * with their current one. Other browsers signed in with the old one are
+ * signed out; this one stays. */
+function ChangePassword() {
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const act = useAction();
+  const toast = useToast();
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (password.length < 8) {
+      act.setError("Use at least 8 characters.");
+      return;
+    }
+    if (password !== again) {
+      act.setError("The new passwords don't match.");
+      return;
+    }
+    if (await act.run(() => api.changePassword(current, password))) {
+      setCurrent("");
+      setPassword("");
+      setAgain("");
+      toast("ok", "Password changed. Other browsers are signed out.");
+    }
+  };
+  return (
+    <form onSubmit={submit} className="stack" style={{ gap: 12, maxWidth: 420 }}>
+      <TextField label="Current password" type="password" value={current} onChange={setCurrent} required autoComplete="current-password" />
+      <TextField label="New password" type="password" value={password} onChange={setPassword} required autoComplete="new-password" help="At least 8 characters." />
+      <TextField label="New password again" type="password" value={again} onChange={setAgain} required autoComplete="new-password" />
+      <ErrorBanner error={act.error} />
+      <div>
+        <Button variant="primary" icon={KeyRound} loading={act.busy}>
+          Change password
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** Settings: appearance, the password (with password sign-in), the share
+ * password (for people signed in through the identity provider), the
+ * Google OAuth client and the encryption keys (administrators), and the
+ * session. query carries the outcome of a confirming sign-in at the
+ * identity provider. */
 export function Settings({
   user,
   signIn = { password: true },
@@ -58,7 +100,16 @@ export function Settings({
   const [slotsShown, setSlotsShown] = useState(0);
   return (
     <>
-      <PageHeader title="Settings" subtitle={user.admin ? "Appearance, Google sign-in, alerts, the encryption keys, and your session." : "Appearance, your share password, and your session."} />
+      <PageHeader
+        title="Settings"
+        subtitle={
+          user.admin
+            ? "Appearance, Google sign-in, alerts, the encryption keys, and your session."
+            : signIn.password
+              ? "Appearance, your password, and your session."
+              : "Appearance, your share password, and your session."
+        }
+      />
       <div className="stack" style={{ maxWidth: 820 }}>
         {theme && setTheme && (
           <Section icon={Palette} title="Appearance" subtitle="Follow your system, or choose light or dark.">
@@ -76,6 +127,11 @@ export function Settings({
                 </button>
               ))}
             </div>
+          </Section>
+        )}
+        {signIn.password && (
+          <Section icon={KeyRound} title="Password" subtitle="It signs you in here, and to your shares over WebDAV and SFTP. A new one signs you out everywhere else.">
+            <ChangePassword />
           </Section>
         )}
         {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}

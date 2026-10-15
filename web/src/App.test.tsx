@@ -198,6 +198,23 @@ describe("App", () => {
     expect(calls.some((c) => c.path.startsWith("/api/pool"))).toBe(false);
     expect(calls.some((c) => c.path.startsWith("/api/security"))).toBe(false);
   });
+
+  it("lets a user who signs in with a password browse a share's files (ADR-0051)", async () => {
+    window.location.hash = "#/my/photos?path=%2Ftrips";
+    const carol = { name: "carol", admin: false, created: "", sso: false, share_password: true };
+    const calls = fakeServer({
+      "GET /api/state": { ...signedIn, user: carol },
+      "GET /api/me/shares": [{ name: "photos", volume: "family", path: "", access: [{ user: "carol", writable: true }], created: "", webdav: "/dav/photos/" }],
+      "GET /api/me/files/photos": [{ name: "beach.jpg", size: 3, dir: false, mode: "", modified: "2026-11-26T10:00:00Z" }],
+    });
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: "trips" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "beach.jpg" })).toBeInTheDocument();
+    const sidebar = screen.getByRole("complementary", { name: "Main" });
+    expect(within(sidebar).getByRole("link", { name: "My shares" })).toHaveAttribute("aria-current", "page");
+    expect(calls.find((c) => c.path.startsWith("/api/me/files/"))?.path).toBe("/api/me/files/photos?path=%2Ftrips");
+    window.location.hash = "";
+  });
 });
 
 describe("An imported pool's old security level (ADR-0049)", () => {

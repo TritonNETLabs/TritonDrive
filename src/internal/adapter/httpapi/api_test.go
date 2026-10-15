@@ -723,12 +723,14 @@ func TestSecurityRoutes(t *testing.T) {
 	if p.Error != "That's not one of TritonDrive's recovery keys or passphrases." {
 		t.Fatalf("a wrong recovery key = %+v", p)
 	}
+	// A user's unlock signs them in, to their shares (ADR-0051).
 	var ur unlockReply
 	e.call("POST", "/api/unlock", map[string]string{"username": "pat", "password": "pat's password"}, http.StatusOK, &ur)
-	if ur.Locked || ur.User != nil {
+	if ur.Locked || ur.User == nil || ur.User.Name != "pat" || ur.User.Admin {
 		t.Fatalf("a user's unlock = %+v", ur)
 	}
-	e.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+	e.call("GET", "/api/me", nil, http.StatusOK, nil)
+	e.call("GET", "/api/users", nil, http.StatusForbidden, nil)
 
 	restart()
 	e.call("POST", "/api/unlock", map[string]string{"username": "admin", "password": "correct horse"}, http.StatusOK, &ur)

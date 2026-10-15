@@ -171,14 +171,51 @@ rescues a forgotten password.
 3. **Volumes** — choose redundancy per volume: *Mirror* (2 accounts, like
    RAID 1), *Parity* (3, like RAID 5), *Double parity* (6, like RAID 6) and
    others; set a size limit if wanted.
-4. **Shares** — add users, then share a folder of a volume with chosen users
-   read-write or read-only. *How to connect* shows the WebDAV address (map a
+4. **Shares** — add users ([Users](#users)), then share a folder of a volume
+   with chosen users read-write or read-only. *How to connect* shows the WebDAV address (map a
    network drive), the SFTP address, and the SMB and NFS addresses when
    those are on.
 
 Windows maps WebDAV drives with password sign-in only over HTTPS: put the
 node behind a TLS proxy (or set `TD_TLS_CERT`/`TD_TLS_KEY`) and set
 `TD_PUBLIC_URL` to the `https://` address. SMB has no such limit.
+
+## Users
+
+Everyone you add under *Users* signs in to the web app with their user
+name and password (ADR-0051). Service accounts have no password, so they
+don't.
+
+- **Administrators** manage the NAS. They see every page.
+- **Everyone else** sees *My shares*: the shares they can use, and how to
+  connect to each.
+  - **Browse** opens a share's files in the browser. They can download,
+    and where the share lets them write, upload, make folders, rename and
+    delete. A read-only share says *Read only* and lets them only read.
+  - They see only what is inside the share. Permissions on files and
+    folders apply to them, as over WebDAV or SFTP. What they make is
+    theirs.
+  - A share on a locked private volume says so. *Open* opens it with their
+    password. Signing in with their password opens it too.
+  - Versions, restores, owners and permissions are for administrators.
+- **Changing a password.** Anyone changes their own under *Settings →
+  Password*: the current password, then the new one twice.
+  - The browser they use stays signed in. Their other browsers are signed
+    out.
+  - The new password works at once over WebDAV and SFTP. The old one stops
+    working there.
+  - Their private volumes open with the new password, even ones locked at
+    the time.
+- **A forgotten password.** An administrator sets a new one from the users
+  list. That signs the person out everywhere. Their private volumes that
+  are locked open with the new password only after someone else opens
+  them once.
+- **With an identity provider** nothing here changes. People sign in at the
+  provider, and change their password there.
+
+TritonDrive doesn't yet lock an account after wrong passwords. Each wrong
+try waits a moment. Keep the web app off the open internet, or put it
+behind a proxy that limits tries.
 
 ## SMB and NFS shares
 
@@ -725,8 +762,8 @@ with a password, or opens it from its card:
   for it (below).
 - **What opens it**: a member's or an administrator's sign-in with their
   password, to the web app or to a share over WebDAV or SFTP; *Open* on its
-  card, with your password or, as an administrator, a recovery key or
-  passphrase. With an identity provider, use your share password. SMB, NFS
+  card, or on the share's page in *My shares*, with your password or, as an
+  administrator, a recovery key or passphrase. With an identity provider, use your share password. SMB, NFS
   and S3 never open it -- they do not see a password -- but use it once it
   is open.
 - **Lock** on its card locks it again; so does a restart. Programs with its
@@ -738,7 +775,10 @@ cannot be found" on Windows): Samba cannot enter its folder.
 
 Someone who stops being a member, or a recovery key or passphrase that is
 removed, loses their copy of the key, and the volume gets a new key the next
-time it is open. A changed password gets a new copy at once.
+time it is open. A password changed under *Settings → Password* keeps its
+copies, sealed again for the new password, so locked volumes still open
+with it. A password an administrator sets gets new copies of the open
+volumes only.
 
 What it keeps safe is the files' contents, from someone who has this
 machine, its key file or its disk, and the clouds, but none of the holders'
