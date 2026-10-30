@@ -60,7 +60,7 @@ func (v *Volume) Uploads(ctx context.Context) (*Volume, error) {
 		return nil, mapErr(err)
 	}
 	if n.Kind != meta.Dir {
-		return nil, fmt.Errorf("vfs: the upload area of volume %s is not a folder", v.rec.Name)
+		return nil, fmt.Errorf("vfs: the upload area of volume %s is not a folder", v.Name())
 	}
 	u := *v
 	u.rec.Root, u.uploads = n.ID, true

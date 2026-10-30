@@ -48,9 +48,11 @@ type volumeLocks struct {
 	locks map[string]*davLock // by token
 }
 
-// davLock is a WebDAV lock, as saved.
+// davLock is a WebDAV lock, as saved. Volume is its volume's name when it
+// was saved; a rename rewrites it (ADR-0052).
 type davLock struct {
 	token     string
+	vol       *vfs.Volume
 	Volume    string        `json:"volume"`
 	Root      string        `json:"root"` // in the volume
 	ZeroDepth bool          `json:"zero_depth"`
@@ -86,12 +88,12 @@ func (h *Handler) volumeLocks(v *vfs.Volume) *volumeLocks {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.locks == nil {
-		h.locks = map[string]*volumeLocks{}
+		h.locks = map[int64]*volumeLocks{}
 	}
-	l, ok := h.locks[v.Name()]
+	l, ok := h.locks[v.ID()] // by id: the volume may be renamed
 	if !ok {
 		l = &volumeLocks{vol: v, locks: map[string]*davLock{}}
-		h.locks[v.Name()] = l
+		h.locks[v.ID()] = l
 	}
 	return l
 }
@@ -111,6 +113,9 @@ func (h *Handler) save(lk *davLock, gone bool) {
 	if gone {
 		h.Keeper.SaveLock(protocol, lk.token, nil)
 		return
+	}
+	if lk.vol != nil {
+		lk.Volume = lk.vol.Name()
 	}
 	data, _ := json.Marshal(lk)
 	h.Keeper.SaveLock(protocol, lk.token, data)
@@ -268,7 +273,7 @@ func (s *lockSystem) Create(now time.Time, details xwebdav.LockDetails) (string,
 	if !l.free(root, details.ZeroDepth) {
 		return "", xwebdav.ErrLocked
 	}
-	lk := &davLock{token: newToken(), Volume: l.vol.Name(), Root: root, ZeroDepth: details.ZeroDepth, OwnerXML: details.OwnerXML,
+	lk := &davLock{token: newToken(), vol: l.vol, Volume: l.vol.Name(), Root: root, ZeroDepth: details.ZeroDepth, OwnerXML: details.OwnerXML,
 		Duration: details.Duration, Owner: s.h.owners.Add(1), Holder: s.user + " over WebDAV", Since: now,
 		lasting: s.method == "LOCK"}
 	if details.Duration >= 0 {
@@ -389,6 +394,7 @@ func (h *Handler) Restore(ctx context.Context, volume func(name string) (*vfs.Vo
 				break
 			}
 		}
+		lk.vol = v
 		l := h.volumeLocks(v)
 		l.mu.Lock()
 		l.locks[token] = lk

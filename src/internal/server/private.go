@@ -228,6 +228,79 @@ func (s *Server) CreatePrivateVolume(ctx context.Context, name, profile string, 
 
 func (s *Server) newCopy() systemstore.VolumeKey { return systemstore.VolumeKey{Created: s.now()} }
 
+// MakeVolumePrivate makes a volume private (ADR-0052): it gets a key of
+// its own, sealed as a new private volume's is, and new files' keys are
+// wrapped by it at once. In the background, every file key it has --
+// snapshots' too -- is wrapped by it again, metadata only, and fresh
+// metadata snapshots replace those holding them wrapped by the master
+// key: the key change of ADR-0045, which goes on when the volume is next
+// open if the node stops meanwhile. Someone with the node's recovery key
+// and an older copy of its records can still read what was in it before.
+// A private volume stays private.
+func (s *Server) MakeVolumePrivate(ctx context.Context, name string) (vfs.VolumeInfo, error) {
+	f, err := s.FS()
+	if err != nil {
+		return vfs.VolumeInfo{}, err
+	}
+	s.priv.mu.Lock()
+	defer s.priv.mu.Unlock()
+	key, _, err := f.VolumeKey(ctx, name)
+	if err != nil {
+		return vfs.VolumeInfo{}, err
+	}
+	if key != "" {
+		return vfs.VolumeInfo{}, fmt.Errorf("%w: volume %s is private already", ErrConflict, name)
+	}
+	raw := keys.GenerateKey()
+	w, err := keys.NewLocal("", raw)
+	if err != nil {
+		return vfs.VolumeInfo{}, err
+	}
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		holders, err := s.holdersOf(tx, name)
+		if err != nil {
+			return err
+		}
+		if len(holders) == 0 {
+			return fmt.Errorf("%w: nobody could open it: no administrator has a password, and this node has no recovery key or passphrase", ErrConflict)
+		}
+		copies, err := sealVolumeKeys(name, map[string][]byte{w.ID(): raw}, holders, s.newCopy)
+		if err != nil {
+			return err
+		}
+		if err := tx.DeleteVolumeKeys(name, "", ""); err != nil { // a deleted volume's
+			return err
+		}
+		for _, c := range copies {
+			if err := tx.PutVolumeKey(c); err != nil {
+				return err
+			}
+		}
+		// The re-wrapping is a key change to this key, under way.
+		return tx.SetSetting(volumeKeyChange+name, []byte(w.ID()))
+	})
+	if err != nil {
+		return vfs.VolumeInfo{}, err
+	}
+	if err := f.SwitchVolumeKey(ctx, name, w); err != nil {
+		s.update(context.WithoutCancel(ctx), func(tx systemstore.Tx) error {
+			if err := tx.DeleteVolumeKeys(name, w.ID(), ""); err != nil {
+				return err
+			}
+			return tx.DeleteSetting(volumeKeyChange + name)
+		})
+		return vfs.VolumeInfo{}, err
+	}
+	s.priv.keys[name] = map[string][]byte{w.ID(): raw}
+	if !s.priv.changing[name] {
+		s.priv.changing[name] = true
+		go s.changeVolumeKey(context.WithoutCancel(ctx), name)
+	}
+	s.access.changed()
+	s.log.Info("volume made private", "volume", name)
+	return s.volumeInfo(ctx, f, name)
+}
+
 // privateChanged keeps every private volume's copies in step with who
 // should hold its key, after a change to users, shares or key slots. A
 // failure is logged: the next change, or the volume's next opening, tries
@@ -759,12 +832,17 @@ func (s *Server) volumeInfo(ctx context.Context, f *vfs.FS, name string) (vfs.Vo
 	return v.Info(ctx)
 }
 
-// forgetVolumeKeys removes a deleted volume's copies and records.
+// forgetVolumeKeys removes a deleted volume's copies and records, and
+// what was moving of it.
 func (s *Server) forgetVolumeKeys(ctx context.Context, name string) error {
 	s.priv.mu.Lock()
 	delete(s.priv.keys, name)
 	s.priv.mu.Unlock()
+	s.moves.forget(name)
 	return s.update(ctx, func(tx systemstore.Tx) error {
+		if err := tx.DeleteSetting(volumeMoving + name); err != nil {
+			return err
+		}
 		if err := tx.DeleteVolumeKeys(name, "", ""); err != nil {
 			return err
 		}

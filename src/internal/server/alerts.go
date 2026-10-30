@@ -700,6 +700,7 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 	}
 
 	conds = append(conds, s.tangConditions(ctx, known, unsure)...)
+	conds = append(conds, s.moveConditions(troubled)...)
 
 	s.alerts.tasksMu.Lock()
 	failing := maps.Clone(s.alerts.failing)

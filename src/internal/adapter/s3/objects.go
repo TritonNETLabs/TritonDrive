@@ -126,7 +126,7 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 			return fail(toS3(err))
 		}
 	}
-	unlock := b.paths.Lock(g.Volume.Name() + ":" + vp)
+	unlock := b.paths.Lock(fmt.Sprint(g.Volume.ID()) + ":" + vp)
 	defer unlock()
 	if cond.ifMatch != nil || cond.ifNoneMatch != nil {
 		cur, err := g.Volume.Stat(uctx, vp)
@@ -418,7 +418,7 @@ func (b *Backend) delete(g adapter.Grant, key string, ifMatch *string) error {
 		return err
 	}
 	uctx, vp := b.as(g), g.Path(p)
-	unlock := b.paths.Lock(g.Volume.Name() + ":" + vp)
+	unlock := b.paths.Lock(fmt.Sprint(g.Volume.ID()) + ":" + vp)
 	defer unlock()
 	e, err := g.Volume.Stat(uctx, vp)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, vfs.ErrNotDir) || err == nil && e.IsDir != folder {

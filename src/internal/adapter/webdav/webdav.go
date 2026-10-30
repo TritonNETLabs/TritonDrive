@@ -35,8 +35,8 @@ type Handler struct {
 	Keeper adapter.LockKeeper
 
 	mu     sync.Mutex
-	locks  map[string]*volumeLocks // by volume
-	owners atomic.Uint64           // numbers WebDAV locks as lock owners
+	locks  map[int64]*volumeLocks // by volume id
+	owners atomic.Uint64          // numbers WebDAV locks as lock owners
 }
 
 // writeMethods change something; they are refused on read-only shares.

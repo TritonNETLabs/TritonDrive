@@ -156,6 +156,7 @@ type FS struct {
 	// and LockVolume (ADR-0045).
 	keyGate sync.RWMutex
 	private privateKeys
+	changes volumeChanges // names and profiles changed while open (ADR-0052)
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes

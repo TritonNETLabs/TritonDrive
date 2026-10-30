@@ -132,6 +132,7 @@ func (a *API) Handler() http.Handler {
 	// A private volume's members open and lock it too (ADR-0045).
 	user("POST /api/volumes/{name}/open", a.openVolume)
 	user("POST /api/volumes/{name}/lock", a.lockVolume)
+	auth("POST /api/volumes/{name}/private", a.makePrivate)
 
 	auth("GET /api/users", a.users)
 	auth("POST /api/users", a.createUser)
@@ -1103,6 +1104,9 @@ type volumeJSON struct {
 	// opened it since the node started, or it was locked.
 	Private bool `json:"private"`
 	Locked  bool `json:"locked"`
+	// Moving is its blocks moving to its profile, after a change of
+	// protection (ADR-0052); left out when none is under way.
+	Moving *server.Moving `json:"moving,omitempty"`
 }
 
 // policyJSON is a volume's snapshot schedule.
@@ -1127,9 +1131,18 @@ func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, []volumeJSON{})
 		return
 	}
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	ms, err := a.S.Moves(r.Context())
 	out := []volumeJSON{}
 	for _, v := range vs {
-		out = append(out, volumeOut(v))
+		vj := volumeOut(v)
+		if m, ok := ms[v.Name]; ok {
+			vj.Moving = &m
+		}
+		out = append(out, vj)
 	}
 	a.respond(w, r, http.StatusOK, out, err)
 }
@@ -1185,12 +1198,14 @@ func (a *API) lockVolume(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, volumeOut(v), err)
 }
 
-// patchVolume changes the quota, the snapshot schedule, or both; a field
-// left out stays as it is.
+// patchVolume changes the quota, the snapshot schedule, the protection
+// and the name; a field left out stays as it is. The name changes last.
 func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Quota     *int64      `json:"quota"`
 		Snapshots *policyJSON `json:"snapshots"`
+		Profile   *string     `json:"profile"`
+		Name      *string     `json:"name"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1207,7 +1222,19 @@ func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	if body.Quota != nil {
 		err = a.S.SetVolumeQuota(r.Context(), name, *body.Quota)
 	}
+	if err == nil && body.Profile != nil {
+		err = a.S.SetVolumeProfile(r.Context(), name, *body.Profile)
+	}
+	if err == nil && body.Name != nil {
+		err = a.S.RenameVolume(r.Context(), name, *body.Name)
+	}
 	a.respond(w, r, 0, nil, err)
+}
+
+// makePrivate makes a volume private (ADR-0052).
+func (a *API) makePrivate(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.MakeVolumePrivate(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, volumeOut(v), err)
 }
 
 func (a *API) deleteVolume(w http.ResponseWriter, r *http.Request) {

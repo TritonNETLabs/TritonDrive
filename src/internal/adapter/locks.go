@@ -11,7 +11,9 @@ import (
 // last: a WebDAV client holds a token for the lock's timeout, and an NFS
 // client holds its locks until it unlocks or reboots. Each protocol saves
 // records of its own, under keys of its own, and takes its locks again
-// from them when it starts.
+// from them when it starts. A record that is a JSON object names its
+// volume in a "volume" member: renaming the volume rewrites it (ADR-0052).
+// What a protocol keeps of a volume in memory goes by vfs.Volume.ID.
 type LockKeeper interface {
 	// SaveLock records one of a protocol's locks; nil data forgets it.
 	// Records are written soon after, not at once, and before the server

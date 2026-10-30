@@ -257,7 +257,7 @@ func New(ctx context.Context, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("redundancy: read usage: %w", err)
 	}
 	for name, u := range sum.Backends {
-		s.cap.used[name] = u.Bytes
+		s.cap.used[name] = u.Bytes + u.FormerBytes
 	}
 	if err := s.loadLost(ctx); err != nil {
 		return nil, fmt.Errorf("redundancy: read lost blocks: %w", err)
@@ -618,6 +618,8 @@ type counters struct {
 	piecesPacked        atomic.Uint64
 	piecesMoved         atomic.Uint64
 	packsPurged         atomic.Uint64
+	blocksMigrated      atomic.Uint64
+	formerPurged        atomic.Uint64
 	packsReadWhole      atomic.Uint64
 	packReadsShared     atomic.Uint64
 }
@@ -670,6 +672,10 @@ type Stats struct {
 	// deleted.
 	PacksWritten, PiecesPacked, PiecesMoved, PacksPurged uint64
 
+	// BlocksMigrated counts blocks re-encoded under another profile, and
+	// FormerPurged the former shards deleted after the grace (ADR-0052).
+	BlocksMigrated, FormerPurged uint64
+
 	// PacksReadWhole counts packs read whole to hand their pieces to the
 	// cache (ADR-0023).
 	PacksReadWhole uint64
@@ -703,6 +709,8 @@ func (s *Store) Stats() Stats {
 		PiecesPacked:       s.stats.piecesPacked.Load(),
 		PiecesMoved:        s.stats.piecesMoved.Load(),
 		PacksPurged:        s.stats.packsPurged.Load(),
+		BlocksMigrated:     s.stats.blocksMigrated.Load(),
+		FormerPurged:       s.stats.formerPurged.Load(),
 		PacksReadWhole:     s.stats.packsReadWhole.Load(),
 		PackReadsShared:    s.stats.packReadsShared.Load(),
 	}

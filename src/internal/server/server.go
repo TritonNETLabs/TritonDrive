@@ -200,6 +200,7 @@ type Server struct {
 	tang    tangState     // Tang servers' answers (ADR-0048)
 	sec     securityState // the security level, and unlocking (ADR-0049)
 	alerts  alertsRun     // alerts to administrators (ADR-0050)
+	moves   volumeMoves   // volumes' protection changes (ADR-0052)
 }
 
 // Open opens a node's control plane, creating its database on first use,

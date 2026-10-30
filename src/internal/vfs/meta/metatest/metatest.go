@@ -234,6 +234,40 @@ func (x *suite) volumes(t *testing.T) {
 		t.Fatalf("SetQuota on missing volume: %v", err)
 	}
 
+	// Changing a volume after it is made (ADR-0052): its profile, and its
+	// name, which another volume's or a taken one is not.
+	if err := s.SetProfile(ctx, v.ID, "mirror"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, v.ID); got.Profile != "mirror" {
+		t.Fatalf("profile = %q", got.Profile)
+	}
+	if err := s.SetProfile(ctx, 99, "mirror"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SetProfile on missing volume: %v", err)
+	}
+	other, err := s.CreateVolume(ctx, "other", "standard", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RenameVolume(ctx, other.ID, v.Name); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("renaming to a taken name: %v", err)
+	}
+	if err := s.RenameVolume(ctx, other.ID, "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Volume(ctx, "renamed"); err != nil || got.ID != other.ID || got.Root != other.Root {
+		t.Fatalf("the renamed volume = %+v, %v", got, err)
+	}
+	if _, err := s.Volume(ctx, "other"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the old name still finds it: %v", err)
+	}
+	if err := s.RenameVolume(ctx, 99, "ghost"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("RenameVolume on missing volume: %v", err)
+	}
+	if err := s.RenameVolume(ctx, other.ID, "other"); err != nil {
+		t.Fatal(err)
+	}
+
 	// A private volume's own key (ADR-0045).
 	if v.Key != "" {
 		t.Fatalf("a volume made without a key has %q", v.Key)

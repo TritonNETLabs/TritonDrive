@@ -495,7 +495,8 @@ type SweepReport struct {
 
 // Sweep deletes shards that no placement refers to: leftovers of writes that
 // were not acknowledged, of ambiguous provider failures, of failed deletes,
-// of old generations after a migration, and of shards repair moved elsewhere.
+// and of shards repair moved elsewhere. A migration's old generation is a
+// former shard, kept for PurgeFormer (ADR-0052).
 //
 // It lists only this pool's shard prefix and deletes only names it can parse,
 // so other pools sharing a bucket or account are never touched. Only objects
@@ -558,6 +559,10 @@ func (s *Store) sweepOne(ctx context.Context, b backend.Backend, obj backend.Obj
 	case errors.Is(err, blockstore.ErrNotFound):
 	default:
 		return false, 0, fmt.Errorf("sweep %s on %s: %w", obj, b.Name(), err)
+	}
+	// A former shard waits for PurgeFormer (ADR-0052).
+	if kept, err := s.placements.IsFormer(ctx, b.Name(), obj); err != nil || kept {
+		return false, 0, err
 	}
 
 	info, err := b.Stat(ctx, obj)

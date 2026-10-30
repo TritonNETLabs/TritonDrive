@@ -559,6 +559,24 @@ export interface Volume {
   /** locked: a private volume nobody has opened since the node started,
    * or that was locked; its files are refused. */
   locked?: boolean;
+  /** moving: its files moving to its new protection (ADR-0052). */
+  moving?: VolumeMoving;
+}
+
+/** VolumeMoving is a volume's files moving to another protection after a
+ * change (ADR-0052). done and total are bytes; total is 0 until it has
+ * looked. paused says why it waits: "limits" until paused_until, when the
+ * accounts' daily limits are new; "unreachable", "space" or "error" while
+ * it tries again every few minutes. */
+export interface VolumeMoving {
+  from: string;
+  to: string;
+  started: string;
+  done: number;
+  total: number;
+  paused?: "limits" | "unreachable" | "space" | "error";
+  paused_until?: string;
+  error?: string;
 }
 
 /** SnapshotPolicy is a volume's snapshot schedule: how many automatic
@@ -798,6 +816,9 @@ export const api = {
   lockVolume: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/lock`),
   setVolumeQuota: (name: string, quota: number) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { quota }),
   setSnapshotPolicy: (name: string, snapshots: SnapshotPolicy) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { snapshots }),
+  setVolumeProfile: (name: string, profile: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { profile }),
+  renameVolume: (name: string, to: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { name: to }),
+  makeVolumePrivate: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/private`),
   deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),
   snapshots: (volume: string, held = false) => request<SnapshotList>("GET", `/api/volumes/${enc(volume)}/snapshots${held ? "?held=true" : ""}`),
   takeSnapshot: (volume: string, name: string) => request<Snapshot>("POST", `/api/volumes/${enc(volume)}/snapshots`, { name }),

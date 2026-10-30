@@ -86,7 +86,7 @@ func (k *locks4) target(r *nfsv4.Request, fh nfsv4.FileHandle) (*vfs.Volume, fil
 	if _, err := g.Volume.PathIn(r.Context(), hd.inode, g.Root); err != nil {
 		return nil, fileRef{}, nfsv4.ErrStale
 	}
-	return g.Volume, fileRef{g.Volume.Name(), hd.inode}, nil
+	return g.Volume, fileRef{g.Volume.ID(), hd.inode}, nil
 }
 
 // span is a lock's bytes, both ends included.
@@ -239,7 +239,8 @@ func (k *locks4) Forget(fh nfsv4.FileHandle, owner uint64) {
 	k.save(owner, ref)
 }
 
-// lockRecord4 is an owner's locks on a file, as saved.
+// lockRecord4 is an owner's locks on a file, as saved. Volume is the
+// volume's name when it was saved; a rename rewrites it (ADR-0052).
 type lockRecord4 struct {
 	Volume string     `json:"volume"`
 	File   int64      `json:"file"`
@@ -251,7 +252,7 @@ type lockRecord4 struct {
 }
 
 func recordKey4(owner uint64, ref fileRef) string {
-	return fmt.Sprintf("%s:%d:%x", ref.Volume, ref.File, owner)
+	return fmt.Sprintf("%d:%d:%x", ref.Volume, ref.File, owner)
 }
 
 // save saves an owner's locks on a file as they are now; with none left,
@@ -280,7 +281,7 @@ func (k *locks4) save(owner uint64, ref fileRef) {
 			delete(k.holders, owner)
 		}
 	}
-	rec := lockRecord4{Volume: ref.Volume, File: ref.File, Handle: f.fh, Owner: owner, Client: hd.client, Holder: hd.holder, Locks: mine}
+	rec := lockRecord4{Volume: f.vol.Name(), File: ref.File, Handle: f.fh, Owner: owner, Client: hd.client, Holder: hd.holder, Locks: mine}
 	k.mu.Unlock()
 	if k.keeper == nil {
 		return
@@ -334,9 +335,15 @@ func (k *locks4) restore(ctx context.Context, volume func(string) (*vfs.Volume, 
 			hd = &holder4{client: rec.Client, holder: rec.Holder, files: map[fileRef]held4{}}
 			k.holders[rec.Owner] = hd
 		}
-		hd.files[fileRef{rec.Volume, rec.File}] = held4{vol, rec.Handle}
+		ref := fileRef{vol.ID(), rec.File}
+		hd.files[ref] = held4{vol, rec.Handle}
 		k.restored[rec.Owner] = true
 		k.mu.Unlock()
+		if nk := recordKey4(rec.Owner, ref); nk != key {
+			// Saved under a key of another form, by an earlier version.
+			k.keeper.SaveLock(keeper4, key, nil)
+			k.keeper.SaveLock(keeper4, nk, data)
+		}
 		if !slices.ContainsFunc(clients, func(c []byte) bool { return slices.Equal(c, rec.Client) }) {
 			clients = append(clients, rec.Client)
 		}

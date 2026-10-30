@@ -32,7 +32,8 @@ how to use.
   keeps to its own hidden folder in Google Drive and can't see your files.
 - **No single point of failure.** Pick the protection per volume: a mirror
   across two accounts (like RAID 1), parity across three (like RAID 5), or
-  double parity across six (like RAID 6). Missing or damaged copies are found
+  double parity across six (like RAID 6). Change it later, and its files
+  move in the background. Missing or damaged copies are found
   by regular checks and repaired automatically. When something needs you,
   TritonDrive tells you by email, on your phone, or through a webhook.
 - **It's a real NAS.** Volumes, folders, users, and read-only or read-write

@@ -8,7 +8,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 
 | # | Requirement | NAS equivalent |
 | --- | --- | --- |
-| L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. | Volume / shared folder |
+| L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. The profile and the name change after it's made, and a volume can be made private (ADR-0052). | Volume / shared folder |
 | L3-R2 | **Directories, files, symbolic links (L3-R12) and hard links (L3-R14)** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
 | L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks, and what a sync stores waits on the cache's disk a few seconds, so a block is stored once, not once per sync (ADR-0035). Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
@@ -59,6 +59,14 @@ format every driver writes:
 | `blocks` | reference count per block id: one per live or history record naming it |
 | `pins` | blocks being stored for a commit, with an expiry |
 | `released` | blocks whose last reference went away, with the time |
+
+A volume's profile and name change in place (`FS.SetProfile`,
+`FS.RenameVolume`; ADR-0052). Volumes already open see the change at once
+through the FS's overlay of changed volumes, so new files get the new
+profile, and protocols keep a volume by its id (`Volume.ID`), which never
+changes. `FS.VolumeBlocks` lists every block a volume uses, its snapshots'
+too, from the metadata alone, so a locked private volume's blocks move as
+well.
 
 Every change is one `Apply` transaction (`meta.Change`): a content commit
 names the exact version it replaces (`ErrConflict` otherwise) and moves
@@ -317,7 +325,9 @@ it closes; `Restore`, once at start, takes each protocol's back. WebDAV saves
 its LOCK locks with their tokens (its own lock table, `webdav/locks.go`); NFS
 each client process's locks on a file. `Server.Locks` resolves the files'
 paths for administrators, and `ReleaseLock` releases through the protocol
-that registered a releaser (`HandleRelease`): WebDAV and NFS.
+that registered a releaser (`HandleRelease`): WebDAV and NFS. A record names
+its volume in a `volume` member, which a rename rewrites (ADR-0052); in
+memory, WebDAV, NFS and S3 keep locks by the volume's id.
 
 NFS serves NLM 4 and NSM 1 on its port (`nfs/nlm.go`): over TCP through the
 NFSv3 fork's `Programs` hook, over UDP beside it (`rpc.go`). A port mapper
@@ -495,3 +505,4 @@ storage backend:
 | S3 multipart: minio-go's chunk-signed streamed upload; parts by the AWS SDK, a part sent again, ListParts and ListMultipartUploads, order, ETag and size checks, a part copied from an object, abort, a read-only user refused; unfinished uploads swept. Parts of one size written in place, sent at once, completed without a copy; other uploads copied from the staging file; a part sent again in place; a failed condition leaving the upload to complete again (ADR-0035) | `s3.TestMultipart`, `s3.TestMultipartInPlace` |
 | S3 and other protocols: files written over SMB read with opaque ETags, an S3 object changed over SMB loses its ETag, SMB's lock refusing S3's writes, reads and deletes, links within the share only, the upload area hidden | `s3.TestAcrossProtocols` |
 | S3 and snapshots: hidden from root listings, listed and read by prefix, writes and deletes refused, a file copied out | `s3.TestSnapshots` |
+| Changing a volume (ADR-0052): its profile and name changed, open volumes seeing both, the old name free; a locked private volume's blocks listed; a WebDAV lock held through a rename | `vfs.TestChangeVolume`, `TestVolumeBlocksOfALockedVolume`, `webdav.TestWebDAVLocksAcrossARename`; the bench's `TestSmokeVolumeRenamed` |

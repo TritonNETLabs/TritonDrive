@@ -432,6 +432,33 @@ func (s *Store) SetVolumeKey(ctx context.Context, id int64, key string) error {
 	return nil
 }
 
+// SetProfile implements meta.Store.
+func (s *Store) SetProfile(ctx context.Context, id int64, profile string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET profile = ? WHERE id = ?`, profile, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
+}
+
+// RenameVolume implements meta.Store.
+func (s *Store) RenameVolume(ctx context.Context, id int64, name string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET name = ? WHERE id = ?`, name, id)
+	if isUnique(err) {
+		return fmt.Errorf("%w: volume %q", meta.ErrExist, name)
+	}
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
+}
+
 // SetPolicy implements meta.Store.
 func (s *Store) SetPolicy(ctx context.Context, id int64, p meta.Policy) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET keep_hourly = ?, keep_daily = ?, keep_weekly = ?, keep_monthly = ?, lock_days = ? WHERE id = ?`,

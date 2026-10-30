@@ -22,7 +22,8 @@ type MaintenanceOptions struct {
 	// Packs of small blocks (ADR-0022): how often sparse packs are
 	// compacted and retired ones purged, and how long a retired pack is
 	// kept. The grace must exceed the snapshot interval several times over,
-	// so the newest snapshot never names a deleted pack (ADR-0013).
+	// so the newest snapshot never names a deleted pack (ADR-0013). Former
+	// shards, a migrated block's old ones, wait the same grace (ADR-0052).
 	Compact   time.Duration // default 1h
 	PackGrace time.Duration // default 1h
 
@@ -119,7 +120,10 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 			if _, err := s.Redundancy.Compact(ctx, redundancy.CompactOptions{}); err != nil {
 				return err
 			}
-			_, err := s.Redundancy.PurgeRetired(ctx, pick(opts.PackGrace, time.Hour))
+			if _, err := s.Redundancy.PurgeRetired(ctx, pick(opts.PackGrace, time.Hour)); err != nil {
+				return err
+			}
+			_, err := s.Redundancy.PurgeFormer(ctx, pick(opts.PackGrace, time.Hour))
 			return err
 		}},
 	}

@@ -25,6 +25,10 @@ type Status struct {
 	Packs, PackBytes, RetiredPacks int64
 	Pieces, PieceBytes             int64
 
+	// FormerShards and FormerBytes are shards kept from blocks' encodings
+	// before a profile change, until the grace has passed (ADR-0052).
+	FormerShards, FormerBytes int64
+
 	RepairQueueDepth int
 	// Balance is how data is spread and what rebalancing would gain;
 	// Rebalance the current or last rebalancing run (ADR-0037).
@@ -95,6 +99,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 		DegradedBlocks: sum.DegradedBlocks, LostBlocks: sum.LostBlocks, Counters: s.Stats(),
 		Packs: sum.Packs, PackBytes: sum.PackBytes, RetiredPacks: sum.RetiredPacks,
 		Pieces: sum.Pieces, PieceBytes: sum.PieceBytes,
+		FormerShards: sum.FormerShards, FormerBytes: sum.FormerBytes,
 	}
 	st.RepairQueueDepth = st.Counters.RepairQueueDepth
 	if st.LastLightScrub, err = s.LastScrub(ctx, ScrubLight); err != nil {
@@ -128,7 +133,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			bs.Available = -1
 		}
 		bs.Healthy, bs.Problem = s.health.healthy(name), s.health.problem(name)
-		bs.Shards, bs.Bytes = sum.Backends[name].Shards, sum.Backends[name].Bytes
+		bs.Shards, bs.Bytes = sum.Backends[name].Shards, sum.Backends[name].Bytes+sum.Backends[name].FormerBytes
 		st.Backends = append(st.Backends, bs)
 	}
 

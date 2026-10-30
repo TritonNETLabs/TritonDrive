@@ -170,7 +170,8 @@ rescues a forgotten password.
    domains: redundancy places copies or parity shards on different ones.
 3. **Volumes** — choose redundancy per volume: *Mirror* (2 accounts, like
    RAID 1), *Parity* (3, like RAID 5), *Double parity* (6, like RAID 6) and
-   others; set a size limit if wanted.
+   others; set a size limit if wanted. You can change the redundancy and
+   the name later ([Changing a volume](#changing-a-volume)).
 4. **Shares** — add users ([Users](#users)), then share a folder of a volume
    with chosen users read-write or read-only. *How to connect* shows the WebDAV address (map a
    network drive), the SFTP address, and the SMB and NFS addresses when
@@ -495,6 +496,74 @@ everyone with access to the share may do anything, as before.
   `rpcd_lsad is not running` and keeps trying), and the web app still
   sets permissions by name.
 
+## Changing a volume
+
+A volume's card menu changes it after it's made (ADR-0052).
+
+### Change protection
+
+*Change protection* lists the same choices as *Create volume*, each with
+how many account losses it survives. Choices the pool can't give are
+greyed out: Parity needs three accounts, for example.
+
+- **New files get the new protection at once.**
+- **Files already there move in the background.** TritonDrive stores each
+  block again under the new protection. The card shows "Moving to Mirror:
+  2.1 of 5.3 GB". Until the move ends, the card counts the account losses
+  the weaker of the two survives.
+- **It needs room for the whole volume** at the new protection: the old
+  copies are kept for at least an hour after each block moves, in case the
+  pool has to go back to an older copy of its records. The dialog shows the
+  room needed and the room the pool has, and refuses if there isn't enough.
+- **Less protection warns you**: if an account is lost, files in the volume
+  can be lost.
+- **It keeps within the accounts' daily limits** (see [Rebalancing and daily
+  limits](#rebalancing-and-daily-limits)). When the share for upkeep is used
+  up, the move waits for the next UTC day, and the card says so. Raising a
+  limit lets it go on at once. A large volume on Google Drive can take
+  days.
+- **It goes on after a restart**, from where it was. A locked private volume
+  moves too.
+- **When it can't go on** -- an account not answering, no room -- the card
+  says why and it tries again every ten minutes. If that lasts half an hour,
+  you get an alert.
+- **To stop it**, choose the old protection again. What has moved moves
+  back.
+
+The API is `PATCH /api/volumes/{name}` with `profile`. `GET /api/volumes`
+shows a volume moving with `moving`: `from`, `to`, `done` and `total` (bytes),
+and while it waits `paused` (`limits`, `unreachable`, `space` or `error`)
+and `paused_until`.
+
+### Rename
+
+*Rename* gives the volume a new name, with the same rules as a new one.
+Shares keep their own names, so computers using them go on as before, over
+every protocol, and Kubernetes volumes too. Locks held over WebDAV and NFS
+stay held.
+
+A private volume must be open to be renamed: its key is sealed to its name.
+If TritonDrive stops in the middle of a rename, it finishes it when it
+starts.
+
+The API is `PATCH /api/volumes/{name}` with `name`.
+
+### Make private
+
+*Make private* gives a normal volume a key of its own, as if it had been
+made with *Private* ticked: after a restart it is locked until a member or
+an administrator opens it (see [Private volumes](#private-volumes)). It asks
+first. Nothing is uploaded again: TritonDrive wraps each file's key with the
+volume's key, in the background, and saves fresh copies of its records.
+
+What it can't do: someone with this machine's recovery key and an old copy
+of its records can still read the files in the volume now, until those files
+change. If that matters, make a new private volume and copy the files into
+it instead.
+
+A private volume can't be made normal again. The API is `POST
+/api/volumes/{name}/private`.
+
 ## Volume snapshots
 
 A snapshot is a read-only copy of a whole volume as it was at one moment
@@ -750,7 +819,8 @@ master key.
 
 ## Private volumes
 
-A volume made with *Private* ticked (ADR-0045) has a key of its own, which
+A volume made with *Private* ticked (ADR-0045), or made private later
+([Make private](#make-private)), has a key of its own, which
 this machine does not keep. After TritonDrive starts, it is **locked**: its
 files are refused over every protocol, and its card says *Locked*. It opens,
 for everyone and every protocol, when someone who holds its key signs in

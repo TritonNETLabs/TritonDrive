@@ -248,9 +248,19 @@ move.
   cannot read, and pauses for the next UTC day. Automatic rebalancing moves
   only between the backends ticked for it, every hour, when it would add
   enough room.
-- **Migrate** re-encodes one block under another profile at generation + 1,
-  switches the record, then deletes the old generation. Layer 3 calls it for
-  every block of a volume whose profile changes.
+- **Migrate** re-encodes one block under another profile at generation + 1
+  and switches the record. The old generation's shards stay as **former
+  shards**, recorded beside the placements, which the sweeper leaves and
+  which count as stored on their backends; `PurgeFormer`, in the hourly
+  compaction, deletes those older than the released blocks' grace, as the
+  newest metadata snapshot may still name them (ADR-0052).
+  `MigrateBlocks` moves a volume's blocks, as Layer 3 lists them: a block of
+  its own through Migrate, a pack all of whose pieces move re-encoded
+  whole, and other pieces into new packs of the new profile, the pack
+  keeping other volumes' pieces. It spends a share of each backend's daily
+  limits and stops when one runs out, reporting the blocks and bytes moved
+  as it goes. `Share` says how much of a set of blocks is stored under a
+  profile already: a piece counts under its pack's.
 
 ## Status (R11)
 

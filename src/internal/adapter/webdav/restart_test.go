@@ -2,9 +2,11 @@ package webdav
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
+	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
@@ -85,5 +87,55 @@ func TestWebDAVLocksExpiredOrGone(t *testing.T) {
 	}
 	if err := e.write("sftp", "docs/a.txt"); err != nil {
 		t.Fatalf("an SFTP write: %v", err)
+	}
+}
+
+// TestWebDAVLocksAcrossARename: a volume renamed while a file in it is
+// locked keeps the lock: the token still writes, a write without it is
+// refused, and the lock's record, saved again, names the new name
+// (ADR-0052).
+func TestWebDAVLocksAcrossARename(t *testing.T) {
+	e := newEnv(t)
+	keep := &adaptertest.Keeper{}
+	h := e.handler()
+	h.Keeper = keep
+	if err := h.Restore(ctx, e.volumeByName); err != nil {
+		t.Fatal(err)
+	}
+	e.vol.WriteFile(ctx, "docs/a.txt", []byte("hello"), 0o644)
+	tok := e.lock("alice", "/dav/docs/a.txt", http.StatusOK)
+
+	// The rename, and the shares' grants made afresh, as the server does.
+	if err := e.fs.RenameVolume(ctx, "main", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.fs.Volume(ctx, "renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.dir.Revoke("alice")
+	e.dir.Grant("alice", adapter.Grant{Share: "docs", Volume: v, Root: "/docs", Writable: true})
+
+	e.expect(e.do("alice", "PUT", "/dav/docs/a.txt", []byte("no token")), http.StatusLocked)
+	lockConflict(t, "an SFTP write", e.write("sftp", "docs/a.txt"))
+	e.expect(e.do("alice", "PUT", "/dav/docs/a.txt", []byte("the token"), "If", "(<"+tok+">)"), http.StatusCreated)
+
+	// Refreshed, its record names the new name.
+	e.expect(e.do("alice", "LOCK", "/dav/docs/a.txt", nil, "If", "(<"+tok+">)", "Timeout", "Second-3600"), http.StatusOK)
+	ls, _ := keep.SavedLocks(ctx, "webdav")
+	if len(ls) != 1 {
+		t.Fatalf("saved locks = %d", len(ls))
+	}
+	for _, d := range ls {
+		var rec struct {
+			Volume string `json:"volume"`
+		}
+		if err := json.Unmarshal(d, &rec); err != nil || rec.Volume != "renamed" {
+			t.Fatalf("the record names %q (%v)", rec.Volume, err)
+		}
+	}
+	e.expect(e.do("alice", "UNLOCK", "/dav/docs/a.txt", nil, "Lock-Token", "<"+tok+">"), http.StatusNoContent)
+	if err := e.write("sftp", "docs/a.txt"); err != nil {
+		t.Fatalf("an SFTP write once unlocked: %v", err)
 	}
 }

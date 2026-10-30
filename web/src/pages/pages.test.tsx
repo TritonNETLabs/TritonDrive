@@ -643,6 +643,117 @@ describe("Volumes", () => {
   });
 });
 
+describe("Changing a volume", () => {
+  const media = { name: "media", profile: "single", quota: 0, used: GB, free: -1, created: "" };
+
+  it("changes its protection and shows its files moving", async () => {
+    let vol: Record<string, unknown> = { ...media };
+    const calls = fakeServer({
+      "GET /api/volumes": () => [vol],
+      "GET /api/profiles": [profile("single", 1, true), { ...profile("mirror", 2, true), free_data: 10 * GB }, profile("parity", 3, false)],
+      "GET /api/pool": { exists: true },
+      "PATCH /api/volumes/media": () => {
+        vol = {
+          ...media,
+          profile: "mirror",
+          moving: { from: "single", to: "mirror", started: "", done: GB / 4, total: GB, paused: "limits", paused_until: "2099-01-02T00:00:00Z" },
+        };
+      },
+    });
+    render(<Volumes />);
+    await screen.findByRole("article", { name: "media" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for media", "Change protection");
+    const dialog = screen.getByRole("dialog", { name: "Protection for media" });
+    expect(within(dialog).getByRole("radio", { name: /Single/ })).toBeChecked();
+    expect(within(dialog).getByRole("radio", { name: /Parity/ })).toBeDisabled();
+    expect(within(dialog).getByRole("radio", { name: /Mirror.*Survives 1 account loss/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Change protection" })).toBeDisabled();
+    await user.click(within(dialog).getByRole("radio", { name: /Mirror/ }));
+    expect(within(dialog).getByText(/needs room for 1.00 GB at Mirror; the pool has room for 10.0 GB/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Change protection" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ profile: "mirror" }));
+
+    const card = await screen.findByRole("article", { name: "media" });
+    await within(card).findByText(/Moving to Mirror: .* of 1.00 GB/);
+    expect(within(card).getByRole("progressbar", { name: "Moving to Mirror" })).toHaveAttribute("aria-valuenow", String(GB / 4));
+    expect(within(card).getByText(/Paused until .*: the accounts reached today's share of their daily limits/)).toBeInTheDocument();
+    // Until the files have moved, they survive what single copies do.
+    expect(within(card).getByText(/Survives 0 account losses/)).toBeInTheDocument();
+
+    // Choosing the old protection again is how it stops.
+    await pick(user, "Actions for media", "Change protection");
+    const again = screen.getByRole("dialog", { name: "Protection for media" });
+    expect(within(again).getByText(/To stop, choose Single again/)).toBeInTheDocument();
+    await user.click(within(again).getByRole("radio", { name: /Single/ }));
+    expect(within(again).getByText(/Files that have moved go back to Single/)).toBeInTheDocument();
+    expect(within(again).getByText(/needs room for 256 MB at Single/)).toBeInTheDocument();
+  });
+
+  it("refuses a protection without room, and warns of less", async () => {
+    fakeServer({
+      "GET /api/volumes": [{ ...media, profile: "mirror", used: 5 * GB }],
+      "GET /api/profiles": [{ ...profile("single", 1, true), free_data: 2 * GB }, profile("mirror", 2, true)],
+      "GET /api/pool": { exists: true },
+    });
+    render(<Volumes />);
+    await screen.findByRole("article", { name: "media" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for media", "Change protection");
+    const dialog = screen.getByRole("dialog", { name: "Protection for media" });
+    await user.click(within(dialog).getByRole("radio", { name: /Single/ }));
+    expect(within(dialog).getByText("There isn't enough room. Add an account, or give the accounts more room.")).toBeInTheDocument();
+    expect(within(dialog).getByText("If an account is lost, files in this volume can be lost.")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Change protection" })).toBeDisabled();
+  });
+
+  it("renames a volume, but not a locked one", async () => {
+    const calls = fakeServer({
+      "GET /api/volumes": [media, { ...media, name: "vault", private: true, locked: true }],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "GET /api/pool": { exists: true },
+      "PATCH /api/volumes/media": undefined,
+    });
+    render(<Volumes />);
+    await screen.findByRole("article", { name: "media" });
+    const user = userEvent.setup();
+    await pick(user, "Actions for vault", "Rename");
+    const locked = screen.getByRole("dialog", { name: "Rename vault" });
+    expect(within(locked).getByText("It's locked. Open it first, then rename it.")).toBeInTheDocument();
+    expect(within(locked).getByRole("button", { name: "Rename" })).toBeDisabled();
+    await user.click(within(locked).getByRole("button", { name: "Cancel" }));
+
+    await pick(user, "Actions for media", "Rename");
+    const dialog = screen.getByRole("dialog", { name: "Rename media" });
+    expect(within(dialog).getByText(/Shares keep their own names/)).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText(/New name/));
+    await user.type(within(dialog).getByLabelText(/New name/), "films");
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ name: "films" }));
+  });
+
+  it("makes a volume private, once", async () => {
+    const calls = fakeServer({
+      "GET /api/volumes": [media, { ...media, name: "vault", private: true }],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "GET /api/pool": { exists: true },
+      "POST /api/volumes/media/private": { ...media, private: true },
+    });
+    render(<Volumes />);
+    await screen.findByRole("article", { name: "media" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for vault" }));
+    expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Make private" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await pick(user, "Actions for media", "Make private");
+    const dialog = screen.getByRole("dialog", { name: "Make media private?" });
+    expect(within(dialog).getByText(/can still read the files in it now, until those files change/)).toBeInTheDocument();
+    expect(within(dialog).getByText("A private volume can't be made normal again.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Make private" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/volumes/media/private")).toBe(true));
+  });
+});
+
 describe("Files", () => {
   const listing = [
     { name: "films", size: 0, dir: true, mode: "drwxr-xr-x", modified: "2026-11-20T10:00:00Z" },

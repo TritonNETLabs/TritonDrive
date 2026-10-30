@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
@@ -127,7 +128,8 @@ func TestDrainPreconditions(t *testing.T) {
 // ---- Migrate -----------------------------------------------------------------
 
 func TestMigrateBetweenProfiles(t *testing.T) {
-	f := newFixture(t, mems(4), []Profile{rs21, replica3}, withDefault("standard"))
+	clock := &testClock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	f := newFixture(t, mems(4), []Profile{rs21, replica3}, withDefault("standard"), withClock(clock))
 	blocks := f.putMany(10, 3000, 1)
 	for _, b := range blocks {
 		if err := f.store.Migrate(ctx, b.id, "mirror"); err != nil {
@@ -141,21 +143,47 @@ func TestMigrateBetweenProfiles(t *testing.T) {
 		}
 	}
 	f.verifyAll(blocks, replica3)
-	// The old generation is gone: nothing left for the sweeper.
-	for _, m := range f.mems {
-		for _, obj := range m.Objects() {
-			if n, _ := parseShardName(testPool, obj); n.Gen != 1 {
-				t.Fatalf("old-generation shard %s left on %s", obj, m.Name())
+	stored := func() int64 {
+		st, _ := f.store.Status(ctx)
+		return st.Backends[0].Bytes + st.Backends[1].Bytes + st.Backends[2].Bytes + st.Backends[3].Bytes
+	}
+	gens := func() map[int]int {
+		out := map[int]int{}
+		for _, m := range f.mems {
+			for _, obj := range m.Objects() {
+				n, _ := parseShardName(testPool, obj)
+				out[n.Gen]++
 			}
 		}
+		return out
+	}
+
+	// The old generation stays for the grace (ADR-0052): the pool's newest
+	// metadata snapshot may still name it. The sweeper leaves it, and it
+	// counts as stored.
+	if g := gens(); g[0] != 10*3 || g[1] != 10*3 {
+		t.Fatalf("shards by generation = %v", g)
 	}
 	if rep, _ := f.store.Sweep(ctx, 0); rep.Deleted != 0 {
-		t.Fatalf("sweep found %d leftovers", rep.Deleted)
+		t.Fatalf("sweep deleted %d shards", rep.Deleted)
 	}
-	st, _ := f.store.Status(ctx)
-	if st.Backends[0].Bytes+st.Backends[1].Bytes+st.Backends[2].Bytes+st.Backends[3].Bytes != 10*3*3000 {
-		t.Fatal("usage accounting wrong after migration")
+	if st, _ := f.store.Status(ctx); st.FormerShards != 10*3 || st.FormerBytes != 10*3*1500 || stored() != 10*3*3000+10*3*1500 {
+		t.Fatalf("status during the grace: %d former shards, %d bytes, %d stored", st.FormerShards, st.FormerBytes, stored())
 	}
+	if n, err := f.store.PurgeFormer(ctx, time.Hour); err != nil || n != 0 {
+		t.Fatalf("purge before the grace: %d, %v", n, err)
+	}
+	clock.advance(2 * time.Hour)
+	if n, err := f.store.PurgeFormer(ctx, time.Hour); err != nil || n != 10*3 {
+		t.Fatalf("purge after the grace: %d, %v", n, err)
+	}
+	if g := gens(); g[0] != 0 || g[1] != 10*3 {
+		t.Fatalf("shards by generation after the purge = %v", g)
+	}
+	if st, _ := f.store.Status(ctx); st.FormerShards != 0 || stored() != 10*3*3000 || st.Counters.BlocksMigrated != 10 || st.Counters.FormerPurged != 10*3 {
+		t.Fatalf("after the purge: %+v, %d stored", st.Counters, stored())
+	}
+	f.verifyAll(blocks, replica3)
 
 	// And back again, to generation 2.
 	if err := f.store.Migrate(ctx, blocks[0].id, "standard"); err != nil {
@@ -198,5 +226,135 @@ func TestMigrateEdgeCases(t *testing.T) {
 	}
 	if !bytes.Equal(mustGet(t, f.store, id), data) {
 		t.Fatal("failed migration damaged the block")
+	}
+}
+
+// TestMigrateBlocks: blocks of their own are re-encoded, and so is a pack
+// all of whose pieces move; pieces of a pack that only partly moves go to
+// a new pack of the profile (ADR-0052). Blocks already under the profile,
+// or unknown, are left alone.
+func TestMigrateBlocks(t *testing.T) {
+	ms := mems(4)
+	clock := &testClock{t: time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)}
+	f := newFixture(t, ms, []Profile{rs21, replica3}, withDefault("standard"), withClock(clock))
+	large := f.putMany(3, 3000, 1)
+	all, part := smallBlocks(700, 4), smallBlocks(800, 5)
+	for _, bs := range [][]blockstore.Block{all, part} {
+		if err := f.store.PutPacked(ctx, bs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	packOf := func(id blockstore.BlockID) (Placement, *Piece) {
+		t.Helper()
+		p, pc, err := f.pl.Locate(ctx, id)
+		if err != nil || pc == nil {
+			t.Fatalf("locate %s: %+v, %v", id, pc, err)
+		}
+		return p, pc
+	}
+	_, pc := packOf(all[0].ID)
+	allPack := pc.Pack
+	_, pc = packOf(part[0].ID)
+	partPack := pc.Pack
+
+	ids := []blockstore.BlockID{blockstore.Sum([]byte("never stored"))}
+	for _, b := range large {
+		ids = append(ids, b.id)
+	}
+	for _, b := range all {
+		ids = append(ids, b.ID)
+	}
+	for _, b := range part[:3] {
+		ids = append(ids, b.ID)
+	}
+	want := int64(3 * 3000)
+	for _, b := range append(all, part[:3]...) {
+		want += int64(len(b.Data))
+	}
+	if sh, err := f.store.Share(ctx, ids, "mirror"); err != nil || sh != (ProfileShare{Blocks: 10, Bytes: want}) {
+		t.Fatalf("share before = %+v, %v; want %d bytes", sh, err, want)
+	}
+	var told int64
+	rep, err := f.store.MigrateBlocks(ctx, ids, "mirror", func(n int64) { told += n })
+	if err != nil || rep.Moved != 3+4+3 || rep.Bytes != want || told != rep.Bytes || rep.Stopped != "" {
+		t.Fatalf("MigrateBlocks = %+v, %v; told of %d bytes", rep, err, told)
+	}
+	if sh, err := f.store.Share(ctx, ids, "mirror"); err != nil || sh.UnderBlocks != 10 || sh.UnderBytes != sh.Bytes {
+		t.Fatalf("share after = %+v, %v", sh, err)
+	}
+	for _, b := range large {
+		if p := f.placement(b.id); p.Profile != "mirror" || p.Generation != 1 {
+			t.Fatalf("a large block after: %+v", p)
+		}
+	}
+	// The whole pack is re-encoded where it is: its pieces stay in it.
+	for _, b := range all {
+		if p, pc := packOf(b.ID); pc.Pack != allPack || p.Profile != "mirror" || p.Generation != 1 || !p.Pack {
+			t.Fatalf("a piece of the whole pack after: %+v in %+v", pc, p)
+		}
+	}
+	// Three of the other pack's pieces moved to a new pack; two stayed.
+	for i, b := range part {
+		p, pc := packOf(b.ID)
+		moved := i < 3
+		if moved != (pc.Pack != partPack) || moved != (p.Profile == "mirror") {
+			t.Fatalf("piece %d of the other pack after: %+v in %+v", i, pc, p)
+		}
+	}
+	if got, err := f.pl.Retired(ctx, clock.now().Add(time.Second), 0); err != nil || len(got) != 0 {
+		t.Fatalf("retired packs = %v, %v; want none", got, err)
+	}
+	for _, b := range append(append([]blockstore.Block{}, all...), part...) {
+		if got := mustGet(t, f.store, b.ID); !bytes.Equal(got, b.Data) {
+			t.Fatal("a piece reads back wrong")
+		}
+	}
+	f.verifyAll(large, replica3)
+
+	// Again: what was asked for is under the profile already.
+	if rep, err := f.store.MigrateBlocks(ctx, ids, "mirror", nil); err != nil || rep.Moved != 0 {
+		t.Fatalf("MigrateBlocks again = %+v, %v", rep, err)
+	}
+	// The last two pieces are all the old pack holds now: it is re-encoded
+	// with them in it.
+	if rep, err := f.store.MigrateBlocks(ctx, []blockstore.BlockID{part[3].ID, part[4].ID}, "mirror", nil); err != nil || rep.Moved != 2 {
+		t.Fatalf("MigrateBlocks of the rest = %+v, %v", rep, err)
+	}
+	if p, pc := packOf(part[4].ID); pc.Pack != partPack || p.Profile != "mirror" || p.Generation != 1 {
+		t.Fatalf("the last piece after: %+v in %+v", pc, p)
+	}
+	if _, err := f.store.MigrateBlocks(ctx, ids, "nope", nil); err == nil {
+		t.Fatal("an unknown profile accepted")
+	}
+}
+
+// TestMigrateBlocksStopsAtDailyLimits: moving blocks is upkeep. It stops
+// before a backend goes past 90% of a daily limit, counting what moved
+// today (ADR-0037).
+func TestMigrateBlocksStopsAtDailyLimits(t *testing.T) {
+	tr := newTraffic()
+	// Three backends: every mirror copy and every stripe uses b2.
+	f := newFixture(t, mems(3), []Profile{rs21, replica3}, withDefault("standard"), withTraffic(tr),
+		withLimits(map[string]Limits{"b2": {Upload: 200_000}}))
+	blocks := f.putMany(10, 3000, 1)
+	var ids []blockstore.BlockID
+	for _, b := range blocks {
+		ids = append(ids, b.id)
+	}
+	// 180 KB of b2's 200 KB may move today; with 176 KB gone already,
+	// there is room for one block of 3000 bytes, not two.
+	up, _, _, _ := tr.TodayBytes("b2")
+	tr.add("b2", true, 176_000-up, false)
+	rep, err := f.store.MigrateBlocks(ctx, ids, "mirror", nil)
+	if err != nil || rep.Stopped != StoppedLimits || rep.Moved != 1 || rep.Bytes != 3000 {
+		t.Fatalf("MigrateBlocks = %+v, %v", rep, err)
+	}
+	if up, _, upkeep, _ := tr.TodayBytes("b2"); up != 179_000 || upkeep != 3_000 {
+		t.Fatalf("b2 took %d today, %d of it upkeep", up, upkeep)
+	}
+	for i, b := range blocks {
+		if !bytes.Equal(mustGet(t, f.store, b.id), b.data) {
+			t.Fatalf("block %d: wrong bytes", i)
+		}
 	}
 }

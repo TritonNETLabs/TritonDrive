@@ -69,6 +69,18 @@ type Move struct {
 	From blockstore.BlockID
 }
 
+// FormerShard is a shard of a block's encoding before it was re-encoded
+// under another profile (ADR-0052). No placement names it, but it is kept
+// until a grace period has passed: the pool's newest metadata snapshot may
+// still name it.
+type FormerShard struct {
+	Block   blockstore.BlockID
+	Backend string
+	Object  backend.ObjectID
+	Size    int64
+	Retired time.Time
+}
+
 // PackUsage is how much of a pack its live pieces use.
 type PackUsage struct {
 	ID         blockstore.BlockID
@@ -214,6 +226,27 @@ type PlacementStore interface {
 	// ListLost is List restricted to lost blocks.
 	ListLost(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error)
 
+	// Former shards (ADR-0052). A block re-encoded under another profile
+	// keeps the shards of its old encoding until a grace period has
+	// passed: the pool's newest metadata snapshot may still name them.
+
+	// Reencode replaces old, a block's placement, with p, a new generation
+	// of it, and records old's stored shards as former, retired at now, in
+	// one transaction. It fails, changing nothing, with an error wrapping
+	// blockstore.ErrNotFound if the block has no placement, or if its
+	// placement is no longer old's generation.
+	Reencode(ctx context.Context, p, old Placement, now time.Time) error
+
+	// Former lists former shards retired before cutoff, oldest first.
+	Former(ctx context.Context, cutoff time.Time, limit int) ([]FormerShard, error)
+
+	// IsFormer reports whether obj on the named backend is a former shard.
+	IsFormer(ctx context.Context, backendName string, obj backend.ObjectID) (bool, error)
+
+	// ForgetFormer removes a former shard's record. Forgetting one not
+	// recorded succeeds.
+	ForgetFormer(ctx context.Context, backendName string, obj backend.ObjectID) error
+
 	// Close releases the store.
 	Close() error
 }
@@ -228,7 +261,11 @@ type Summary struct {
 	// Packs and the pieces in them (ADR-0022). PackBytes includes the space
 	// of deleted pieces not yet compacted away.
 	Packs, PackBytes, RetiredPacks int64
-	Pieces, PieceBytes             int64
+
+	// FormerShards and FormerBytes are the shards kept from blocks'
+	// encodings before a migration (ADR-0052), and their size.
+	FormerShards, FormerBytes int64
+	Pieces, PieceBytes        int64
 
 	// Backends maps backend name to the shards stored there.
 	Backends map[string]BackendUsage
@@ -236,10 +273,12 @@ type Summary struct {
 	Profiles map[string]ProfileUsage
 }
 
-// BackendUsage counts the stored shards on one backend.
+// BackendUsage counts the stored shards on one backend, and the former
+// shards it still holds (ADR-0052).
 type BackendUsage struct {
-	Shards int64
-	Bytes  int64
+	Shards      int64
+	Bytes       int64
+	FormerBytes int64
 }
 
 // ProfileUsage counts the blocks stored under one profile.

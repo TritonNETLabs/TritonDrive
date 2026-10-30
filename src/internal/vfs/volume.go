@@ -113,8 +113,16 @@ type Volume struct {
 	wait bool
 }
 
-// Name returns the volume's name.
-func (v *Volume) Name() string { return v.rec.Name }
+// Name returns the volume's name: its current one, if it was renamed since
+// v was looked up.
+// ID is the volume's lasting identity: unlike its name, it never changes
+// (ADR-0052). What protocols keep of a volume in memory goes by it.
+func (v *Volume) ID() int64 { return v.rec.ID }
+
+func (v *Volume) Name() string {
+	name, _ := v.fs.changes.of(v.rec)
+	return name
+}
 
 // VolumeIdent identifies what a Volume shows, comparably: the same for
 // every Volume opened for the same volume -- or the same snapshot's view,
@@ -193,8 +201,12 @@ func (v *Volume) writable() error {
 	return nil
 }
 
-// Profile returns the volume's durability profile.
-func (v *Volume) Profile() string { return v.rec.Profile }
+// Profile returns the durability profile the volume's new blocks are
+// stored under: its current one, if it changed since v was looked up.
+func (v *Volume) Profile() string {
+	_, profile := v.fs.changes.of(v.rec)
+	return profile
+}
 
 // Info returns the volume's current usage and free space.
 func (v *Volume) Info(ctx context.Context) (VolumeInfo, error) {

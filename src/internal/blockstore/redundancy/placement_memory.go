@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
 )
 
 // MemoryPlacements is a PlacementStore held in memory. It is for tests: a
@@ -21,13 +22,87 @@ type MemoryPlacements struct {
 	live    map[blockstore.BlockID]PackUsage // per pack
 	retired map[blockstore.BlockID]time.Time
 	lost    map[blockstore.BlockID]time.Time
+	former  map[formerKey]FormerShard
+}
+
+type formerKey struct {
+	backend string
+	obj     backend.ObjectID
 }
 
 // NewMemoryPlacements returns an empty in-memory placement store.
 func NewMemoryPlacements() *MemoryPlacements {
 	return &MemoryPlacements{m: map[blockstore.BlockID]Placement{}, meta: map[string]string{},
 		pieces: map[blockstore.BlockID]Piece{}, live: map[blockstore.BlockID]PackUsage{}, retired: map[blockstore.BlockID]time.Time{},
-		lost: map[blockstore.BlockID]time.Time{}}
+		lost: map[blockstore.BlockID]time.Time{}, former: map[formerKey]FormerShard{}}
+}
+
+// Reencode implements PlacementStore.
+func (s *MemoryPlacements) Reencode(ctx context.Context, p, old Placement, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := validatePlacement(p); err != nil {
+		return err
+	}
+	if p.ID != old.ID {
+		return fmt.Errorf("placement %s: re-encoded as %s", old.ID, p.ID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.m[p.ID]; !ok || cur.Generation != old.Generation {
+		return fmt.Errorf("placement %s generation %d: %w", p.ID, old.Generation, blockstore.ErrNotFound)
+	}
+	s.putLocked(p)
+	for _, l := range old.Shards {
+		k := formerKey{l.BackendName, l.ObjectID}
+		if _, ok := s.former[k]; !l.Missing && !ok {
+			s.former[k] = FormerShard{Block: p.ID, Backend: l.BackendName, Object: l.ObjectID, Size: old.ShardSize, Retired: now.UTC()}
+		}
+	}
+	return nil
+}
+
+// Former implements PlacementStore.
+func (s *MemoryPlacements) Former(ctx context.Context, cutoff time.Time, limit int) ([]FormerShard, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	var out []FormerShard
+	for _, f := range s.former {
+		if f.Retired.Before(cutoff) {
+			out = append(out, f)
+		}
+	}
+	s.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Retired.Before(out[j].Retired) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// IsFormer implements PlacementStore.
+func (s *MemoryPlacements) IsFormer(ctx context.Context, name string, obj backend.ObjectID) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.former[formerKey{name, obj}]
+	return ok, nil
+}
+
+// ForgetFormer implements PlacementStore.
+func (s *MemoryPlacements) ForgetFormer(ctx context.Context, name string, obj backend.ObjectID) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.former, formerKey{name, obj})
+	return nil
 }
 
 // MarkLost implements PlacementStore.
@@ -409,6 +484,13 @@ func (s *MemoryPlacements) Summary(ctx context.Context) (Summary, error) {
 	for _, pc := range s.pieces {
 		sum.Pieces++
 		sum.PieceBytes += pc.Size
+	}
+	for _, f := range s.former {
+		bu := sum.Backends[f.Backend]
+		bu.FormerBytes += f.Size
+		sum.Backends[f.Backend] = bu
+		sum.FormerShards++
+		sum.FormerBytes += f.Size
 	}
 	return sum, nil
 }

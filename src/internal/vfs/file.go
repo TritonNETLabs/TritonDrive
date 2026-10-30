@@ -667,7 +667,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		}
 	}
 
-	pctx := blockstore.WithProfile(ctx, f.v.rec.Profile)
+	pctx := blockstore.WithProfile(ctx, f.v.Profile())
 	if _, ok := f.waiter(); !ok {
 		wait = false
 	}

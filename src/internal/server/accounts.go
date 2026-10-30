@@ -616,6 +616,7 @@ func (s *Server) UpdateAccount(ctx context.Context, name string, c AccountChange
 		if err := st.Redundancy.SetLimits(name, redundancy.Limits{Upload: up, Download: down}); err != nil {
 			return err
 		}
+		s.moves.kick("") // a move waiting for the limits may go on (ADR-0052)
 		if c.AutoRebalance != nil {
 			return st.Redundancy.SetAutoRebalance(name, *c.AutoRebalance)
 		}

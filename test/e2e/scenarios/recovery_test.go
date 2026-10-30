@@ -111,6 +111,78 @@ func TestRecoveryPrivateVolumeAfterARestart(t *testing.T) {
 	reads(p.NFSKernel(t, "4.2"), "NFS 4.2 reads every file, opened by the administrator")
 }
 
+// TestRecoveryVolumeMadePrivateAfterARestart: a volume with files in it is
+// made private (ADR-0052), and its files read on. TritonDrive is killed and
+// started again: the volume is locked, and the web app and SMB are refused
+// its files. The share user signs in over WebDAV, which opens it, and
+// reads every file; then SMB reads every file too. It runs before
+// TestRecoveryFromTheClouds, which loses the machine.
+func TestRecoveryVolumeMadePrivateAfterARestart(t *testing.T) {
+	r := bench.Start(t, "recovery", "volume made private", "a restart")
+	ctx := r.Ctx
+	const name = "made-private"
+	p, err := r.B.Volume(ctx, name, profile)
+	if err != nil {
+		r.Fatalf("the volume: %v", err)
+	}
+	t.Cleanup(func() { r.B.DropVolume(context.Background(), name) })
+	set, err := runner.MakeSet(r.Dir(name), numbered(name, 10, bench.Size(1<<20)))
+	if err != nil {
+		r.Fatalf("the data set: %v", err)
+	}
+	r.Measure("write the volume through the web app", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return p.WebApp().Put(ctx, runner.Job{Local: set.Dir, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	if _, err := r.B.Settle(ctx, 10*time.Minute); err != nil {
+		r.Fatalf("settling: %v", err)
+	}
+	r.Measure("make it private", 0, 0, func() (runner.Ops, error) {
+		s, err := r.B.MakePrivate(ctx, name)
+		if err == nil && (!s.Private || s.Locked) {
+			err = fmt.Errorf("made private, the volume is %+v; want private and open", s)
+		}
+		return nil, err
+	})
+	// reads: a client reads every file right.
+	reads := func(c runner.Client, what string) {
+		r.T.Helper()
+		var o runner.Outcome
+		r.Measure(what, len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+			var err error
+			o, err = p.ReadEachWith(ctx, c, set, "data")
+			return nil, err
+		})
+		if len(o.Right) != len(set.Files) {
+			r.Errorf("%s: %s", what, o)
+		}
+	}
+	reads(p.WebApp(), "the web app reads every file, the volume made private")
+
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	if locked, err := r.B.VolumeLocked(ctx, name); err != nil || !locked {
+		r.Errorf("after the restart the volume is locked: %v, %v; want true", locked, err)
+	}
+	_, err = p.Download(ctx, "/files/data/"+set.Files[0].Name)
+	r.Record(runner.Measure{What: fmt.Sprintf("web app, locked: %v", err)})
+	if err == nil || !strings.HasPrefix(err.Error(), "403") || !strings.Contains(err.Error(), "volume_locked") {
+		r.Errorf("the web app with the volume locked: %v; want 403, volume_locked", err)
+	}
+	smb := p.SMBKernel(t)
+	o, err := p.ReadEachWith(ctx, smb, set, "data")
+	r.Record(runner.Measure{What: fmt.Sprintf("%s, locked: %s; %v", smb.Label(), o, err)})
+	if len(o.Right) > 0 || len(o.Wrong) > 0 || err == nil && len(o.Failed) == 0 {
+		r.Errorf("%s with the volume locked: %s, %v; want every file refused", smb.Label(), o, err)
+	}
+
+	reads(p.WebDAVCurl(t), "the share user signs in over WebDAV and reads every file")
+	if locked, err := r.B.VolumeLocked(ctx, name); err != nil || locked {
+		r.Errorf("after the share user's sign-in the volume is locked: %v, %v; want false", locked, err)
+	}
+	reads(smb, smb.Label()+" reads every file, the volume open")
+}
+
 // TestRecoveryServiceAccountAfterARestart: a private volume whose share's
 // NFS clients act as a service account and wait while the volume is locked
 // (ADR-0046), as a Kubernetes cluster's would. Files are written through

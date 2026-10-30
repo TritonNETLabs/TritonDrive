@@ -378,6 +378,7 @@ func Run(t *testing.T, open func(t *testing.T) redundancy.PlacementStore) {
 	})
 
 	runPacks(t, open)
+	runFormer(t, open)
 }
 
 // Durable is a placement store that snapshots, such as the SQLite one.

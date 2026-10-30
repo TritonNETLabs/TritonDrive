@@ -211,6 +211,219 @@ func TestPoolAutoRebalance(t *testing.T) {
 	readBack(r, set, "pool/auto")
 }
 
+// Changing a volume's protection (ADR-0052). Each scenario makes a volume
+// of a single copy of its own, writes to it, and deletes it when it ends.
+
+// TestPoolProtectionChangeThenAnAccountWiped: a volume of a single copy --
+// large files, and small ones TritonDrive packs together -- is changed to
+// Mirror. Its card shows the move, which stores the volume again at Mirror
+// and keeps the old copies for the grace. Once it ends every block is on
+// two accounts: a Drive account then wiped loses no file of the volume,
+// and repair rebuilds what was there.
+func TestPoolProtectionChangeThenAnAccountWiped(t *testing.T) {
+	r := bench.Start(t, "pool", "protection change", "an account wiped")
+	ctx := r.Ctx
+	const name = "protect-wiped"
+	v, set := singleVolume(r, name)
+	stored := cloudStored(r)
+	if err := r.B.ChangeProtection(ctx, name, "mirror"); err != nil {
+		r.Fatalf("changing the protection to Mirror: %v", err)
+	}
+	s, err := r.B.VolumeState(ctx, name)
+	if err != nil || s.Profile != "mirror" || s.Moving == nil || s.Moving.From != "single" || s.Moving.To != "mirror" {
+		r.Fatalf("after the change the volume is %+v, %s (%v); want Mirror, moving from Single copy", s, s.Moving, err)
+	}
+	m := r.Measure("move to Mirror", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		_, err := r.B.WaitVolume(ctx, name, 20*time.Minute, func(s runner.VolumeState) bool { return s.Moving == nil })
+		return nil, err
+	})
+	// Every block stored again, twice, and once only; the old copies kept.
+	if up := m.Usage.BytesUp; up < 2*set.Bytes()*9/10 || up > 2*set.Bytes()*12/10+64<<20 {
+		r.Errorf("the move uploaded %s; the volume at Mirror is %s", mib(up), mib(2*set.Bytes()))
+	}
+	var grew int64
+	for n, got := range cloudStored(r) {
+		grew += got - stored[n]
+	}
+	if grew < 2*set.Bytes()*9/10 {
+		r.Errorf("the clouds hold %s more after the move, want the volume at Mirror, %s, with the old copies kept", mib(grew), mib(2*set.Bytes()))
+	}
+
+	damage(r, "drive-1", runner.FaultWipe, runner.Selection{All: true})
+	readVolume(r, v, set, "read every file, drive-1 wiped")
+	rewrote(r, "after the reads and a light scrub", r.LastMeasure(), repair(r, "light scrub and repair"))
+	readVolume(r, v, set, "read every file, repaired")
+}
+
+// TestPoolProtectionChangeThroughARestart: a volume of a single copy is
+// changed to Mirror with every account's uploads slowed to 40 Mbit/s, and
+// TritonDrive is killed a quarter of the way through the move. When it
+// starts again the card shows the move under way, from where it was. With
+// the clouds fast again it ends, having stored the volume at Mirror about
+// once, not again from the start, and every file reads back.
+func TestPoolProtectionChangeThroughARestart(t *testing.T) {
+	r := bench.Start(t, "pool", "protection change", "a restart")
+	ctx := r.Ctx
+	const name = "protect-restart"
+	v, set := singleVolume(r, name)
+	if err := r.B.SetConditions(ctx, "all", map[string]any{"up": "40Mbit"}); err != nil {
+		r.Fatalf("slowing the clouds: %v", err)
+	}
+	t.Cleanup(func() { r.B.ClearConditions(context.Background(), "all") })
+
+	var before, after runner.VolumeState
+	m := r.Measure("move to Mirror through a restart", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		if err := r.B.ChangeProtection(ctx, name, "mirror"); err != nil {
+			return nil, fmt.Errorf("changing the protection to Mirror: %w", err)
+		}
+		var err error
+		before, err = r.B.WaitVolume(ctx, name, 10*time.Minute, func(s runner.VolumeState) bool {
+			return s.Moving == nil || s.Moving.Total > 0 && s.Moving.Done >= s.Moving.Total/4
+		})
+		if err != nil {
+			return nil, err
+		}
+		if before.Moving == nil {
+			return nil, fmt.Errorf("the move ended before TritonDrive could be killed in the middle")
+		}
+		r.Record(runner.Measure{What: "before the kill: " + before.Moving.String()})
+		if err := r.B.KillAndRestart(ctx); err != nil {
+			return nil, fmt.Errorf("killing TritonDrive and starting it again: %w", err)
+		}
+		after, err = r.B.WaitVolume(ctx, name, 5*time.Minute, func(s runner.VolumeState) bool {
+			return s.Moving == nil || s.Moving.Total > 0
+		})
+		if err != nil {
+			return nil, err
+		}
+		r.Record(runner.Measure{What: "after the restart: " + after.Moving.String()})
+		if err := r.B.ClearConditions(ctx, "all"); err != nil {
+			return nil, err
+		}
+		_, err = r.B.WaitVolume(ctx, name, 20*time.Minute, func(s runner.VolumeState) bool { return s.Moving == nil })
+		return nil, err
+	})
+	if a := after.Moving; a == nil || a.From != "single" || a.To != "mirror" || after.Profile != "mirror" {
+		r.Errorf("after the restart the volume is %+v, %s; want Mirror, moving from Single copy", after, a)
+	} else if a.Done < before.Moving.Done/2 {
+		r.Errorf("after the restart the move is at %s of %s; before it, %s", mib(a.Done), mib(a.Total), mib(before.Moving.Done))
+	}
+	if up := m.Usage.BytesUp; up < 2*set.Bytes()*9/10 || up > 2*set.Bytes()*12/10+64<<20 {
+		r.Errorf("the move uploaded %s; the volume at Mirror is %s", mib(up), mib(2*set.Bytes()))
+	}
+	readVolume(r, v, set, "read every file")
+}
+
+// TestPoolProtectionChangePausesAtDailyLimits: a volume of a single copy is
+// changed to Mirror on accounts whose daily upload limits let about half
+// the move through today. The move stops at 90% of each limit, keeping the
+// rest for files, and its card says it waits for the next UTC day; when
+// the limits rise it goes on at once and ends, and every file reads back.
+func TestPoolProtectionChangePausesAtDailyLimits(t *testing.T) {
+	r := bench.Start(t, "pool", "protection change", "daily limits")
+	ctx := r.Ctx
+	const name = "protect-limited"
+	v, set := singleVolume(r, name)
+	before := pool(r)
+	// The move uploads the volume twice over the pool's accounts: each may
+	// take half its share of that today, at 90% of its limit.
+	share := 2 * set.Bytes() / int64(len(before.Accounts))
+	limits := map[string]int64{}
+	for _, a := range before.Accounts {
+		limits[a.Name] = (a.Today.BytesUp + share/2) * 10 / 9
+		if err := r.B.UpdateAccount(ctx, a.Name, map[string]any{"daily_upload": limits[a.Name]}); err != nil {
+			r.Fatalf("limiting %s: %v", a.Name, err)
+		}
+		was := a.DailyUpload
+		t.Cleanup(func() { r.B.UpdateAccount(context.Background(), a.Name, map[string]any{"daily_upload": was}) })
+	}
+
+	start := time.Now()
+	if err := r.B.ChangeProtection(ctx, name, "mirror"); err != nil {
+		r.Fatalf("changing the protection to Mirror: %v", err)
+	}
+	paused, err := r.B.WaitVolume(ctx, name, 15*time.Minute, func(s runner.VolumeState) bool {
+		return s.Moving == nil || s.Moving.Paused == "limits"
+	})
+	if err != nil {
+		r.Fatalf("waiting for the move to pause: %v", err)
+	}
+	mv := paused.Moving
+	if mv == nil {
+		r.Fatalf("the move ended: the limits did not stop it")
+	}
+	r.Record(runner.Measure{What: "move to the limits: " + mv.String(), Bytes: mv.Done, Seconds: time.Since(start).Seconds()})
+	if next := runner.NextUTCDay(time.Now()); mv.PausedUntil == nil || !mv.PausedUntil.Equal(next) {
+		r.Errorf("the move is %s, want paused until %s", mv, next.Format(time.RFC3339))
+	}
+	if mv.Done <= 0 || mv.Done >= mv.Total {
+		r.Errorf("it moved %s of %s before pausing", mib(mv.Done), mib(mv.Total))
+	}
+	for _, a := range pool(r).Accounts {
+		if limit, ok := limits[a.Name]; ok && a.Today.BytesUp > limit*9/10+16<<20 {
+			r.Errorf("%s took %s today, past 90%% of its %s limit", a.Name, mib(a.Today.BytesUp), mib(limit))
+		}
+		if a.Rest != nil {
+			r.Errorf("%s rests %+v: the move left nothing for files", a.Name, *a.Rest)
+		}
+	}
+
+	// The limits rise: the move goes on without waiting for the day.
+	r.Measure("the rest of the move", 0, mv.Total-mv.Done, func() (runner.Ops, error) {
+		for _, a := range before.Accounts {
+			if err := r.B.UpdateAccount(ctx, a.Name, map[string]any{"daily_upload": a.DailyUpload}); err != nil {
+				return nil, fmt.Errorf("raising %s's limit: %w", a.Name, err)
+			}
+		}
+		_, err := r.B.WaitVolume(ctx, name, 15*time.Minute, func(s runner.VolumeState) bool { return s.Moving == nil })
+		return nil, err
+	})
+	readVolume(r, v, set, "read every file")
+}
+
+// singleVolume makes a volume of a single copy for the scenario, and writes
+// 256 MiB of large files and 2 MiB of small ones to it through the web app,
+// waiting until they are in the clouds. The volume goes when the scenario
+// ends.
+func singleVolume(r *runner.Run, name string) (*runner.Bench, runner.Set) {
+	r.T.Helper()
+	v, err := r.B.Volume(r.Ctx, name, "single")
+	if err != nil {
+		r.Fatalf("the volume: %v", err)
+	}
+	r.T.Cleanup(func() { r.B.DropVolume(context.Background(), name) })
+	sizes := numbered("large", 8, 32<<20)
+	for n, s := range numbered("small", 100, 20<<10) {
+		sizes[n] = s
+	}
+	set, err := runner.MakeSet(r.Dir(name), sizes)
+	if err != nil {
+		r.Fatalf("making the files: %v", err)
+	}
+	r.Measure("write", len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return v.WebApp().Put(r.Ctx, runner.Job{Local: set.Dir, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	if _, err := r.B.Settle(r.Ctx, 10*time.Minute); err != nil {
+		r.Fatalf("after writing: %v", err)
+	}
+	r.Res.Files, r.Res.Bytes = len(set.Files), set.Bytes()
+	return v, set
+}
+
+// readVolume reads a set back from a volume's folder data through the web
+// app, cold, and checks every byte.
+func readVolume(r *runner.Run, v *runner.Bench, set runner.Set, what string) {
+	r.T.Helper()
+	r.RestartCold()
+	back := r.Dir("back")
+	r.Measure(what, len(set.Files), set.Bytes(), func() (runner.Ops, error) {
+		return v.WebApp().Get(r.Ctx, runner.Job{Local: back, Remote: "data", Names: set.Names(), Streams: 4})
+	})
+	if err := set.Verify(back); err != nil {
+		r.Fatalf("%s: %v", what, err)
+	}
+}
+
 // logAccounts logs each account's figures as the pool gives them, to the
 // byte: what a run that does not end balanced leaves to explain.
 func logAccounts(r *runner.Run, what string, p runner.Pool) {

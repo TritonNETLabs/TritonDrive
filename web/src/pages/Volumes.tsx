@@ -1,8 +1,9 @@
-import { type FormEvent, useState } from "react";
-import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, Network, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { type FormEvent, useEffect, useState } from "react";
+import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, LockKeyhole, Network, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
+import { utcTime } from "./Space";
 import { hostOf, VolumeTang } from "./Tang";
-import { api, type Profile, type SignIn, type Volume } from "../api";
+import { api, type Profile, type SignIn, type Volume, type VolumeMoving } from "../api";
 import {
   Badge,
   Button,
@@ -14,6 +15,7 @@ import {
   Loading,
   Menu,
   Modal,
+  Notice,
   PageHeader,
   TextField,
   UsageMeter,
@@ -41,6 +43,18 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
   const [snapshots, setSnapshots] = useState<Volume | null>(null);
   const [opening, setOpening] = useState<Volume | null>(null);
   const [locking, setLocking] = useState<Volume | null>(null);
+  const [protecting, setProtecting] = useState<Volume | null>(null);
+  const [renaming, setRenaming] = useState<Volume | null>(null);
+  const [privatizing, setPrivatizing] = useState<Volume | null>(null);
+  // While files move to a new protection, their progress is looked at
+  // every few seconds.
+  const anyMoving = !!volumes.data?.some((v) => v.moving);
+  const reloadVolumes = volumes.reload;
+  useEffect(() => {
+    if (!anyMoving) return;
+    const t = window.setInterval(reloadVolumes, 5000);
+    return () => window.clearInterval(t);
+  }, [anyMoving, reloadVolumes]);
 
   const noPool = pool.data && !pool.data.exists;
   const create = (
@@ -67,6 +81,9 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
         <div className="grid-auto">
           {volumes.data.map((v) => {
             const pr = profiles.data?.find((p) => p.name === v.profile);
+            // While its files move, the less protected of the two counts.
+            const from = v.moving && profiles.data?.find((p) => p.name === v.moving?.from);
+            const least = pr && from && from.survives < pr.survives ? from : pr;
             const total = v.quota > 0 ? v.quota : v.free >= 0 ? v.used + v.free : 0;
             const through = v.private ? (tang.data ?? []).filter((t) => t.volumes.some((x) => x.volume === v.name)) : [];
             const bound = through.some((t) => t.volumes.some((x) => x.volume === v.name && x.bound));
@@ -97,6 +114,9 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                       v.private && v.locked && { label: "Open", icon: KeyRound, onSelect: () => setOpening(v) },
                       v.private && !v.locked && { label: "Lock", icon: Lock, onSelect: () => setLocking(v) },
                       v.private && { label: "Tang servers", icon: Network, onSelect: () => setChoosingTang(v) },
+                      { label: "Change protection", icon: ShieldCheck, onSelect: () => setProtecting(v) },
+                      { label: "Rename", icon: Pencil, onSelect: () => setRenaming(v) },
+                      !v.private && { label: "Make private", icon: LockKeyhole, onSelect: () => setPrivatizing(v) },
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
                       { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
                       { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
@@ -113,6 +133,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                   </div>
                   <UsageMeter used={v.used} total={total} />
                 </div>
+                {v.moving && <Moving moving={v.moving} profiles={profiles.data ?? []} />}
                 {v.snapshots && (
                   <div className="spread">
                     <span className="muted small row" style={{ gap: 6 }}>
@@ -137,7 +158,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                 <div className="spread">
                   <span className="muted small row" style={{ gap: 6 }}>
                     <ShieldCheck size={14} aria-hidden />
-                    {pr ? `Survives ${pr.survives} account loss${pr.survives === 1 ? "" : "es"}` : v.profile} · {formatFree(v.free)} free
+                    {least ? survives(least.survives) : v.profile} · {formatFree(v.free)} free
                   </span>
                   {v.locked ? (
                     <Button size="sm" icon={KeyRound} onClick={() => setOpening(v)}>
@@ -169,6 +190,11 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
       {snapshots && <SnapshotsDialog volume={snapshots} onClose={() => setSnapshots(null)} onSaved={volumes.reload} />}
       {opening && <OpenVolume volume={opening.name} onClose={() => setOpening(null)} onOpened={volumes.reload} />}
       {locking && <LockVolume volume={locking} onClose={() => setLocking(null)} onLocked={volumes.reload} />}
+      {protecting && profiles.data && (
+        <VolumeProtection volume={protecting} profiles={profiles.data} onClose={() => setProtecting(null)} onSaved={volumes.reload} />
+      )}
+      {renaming && <RenameVolume volume={renaming} onClose={() => setRenaming(null)} onRenamed={volumes.reload} />}
+      {privatizing && <MakePrivate volume={privatizing} onClose={() => setPrivatizing(null)} onDone={volumes.reload} />}
       {choosingTang && <VolumeTang volume={choosingTang} servers={tang.data ?? []} signIn={signIn} onClose={() => setChoosingTang(null)} onSaved={tang.reload} />}
     </>
   );
@@ -238,6 +264,199 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** survives says how many accounts a profile can lose. */
+function survives(n: number): string {
+  return `Survives ${n} account loss${n === 1 ? "" : "es"}`;
+}
+
+/** Moving shows a volume's files moving to its new protection, or why
+ * they wait. */
+function Moving({ moving: m, profiles }: { moving: VolumeMoving; profiles: Profile[] }) {
+  const to = profiles.find((p) => p.name === m.to)?.label ?? m.to;
+  const why =
+    m.paused === "limits"
+      ? `Paused until ${m.paused_until ? utcTime(m.paused_until) : "tomorrow"}: the accounts reached today's share of their daily limits.`
+      : m.paused === "unreachable"
+        ? "Paused: an account isn't answering. It tries again every few minutes."
+        : m.paused === "space"
+          ? "Paused: the pool has no room for it. Add an account, or give the accounts more room."
+          : m.paused === "error"
+            ? "Paused: something went wrong. It tries again every few minutes."
+            : null;
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      <span className="small" style={{ fontWeight: 550 }}>
+        {m.total > 0 ? `Moving to ${to}: ${formatBytes(m.done)} of ${formatBytes(m.total)}` : `Moving to ${to}: getting ready`}
+      </span>
+      <div className="progress" role="progressbar" aria-label={`Moving to ${to}`} aria-valuemin={0} aria-valuemax={Math.max(m.total, 1)} aria-valuenow={m.done}>
+        <span style={{ width: `${m.total > 0 ? Math.min(100, (m.done / m.total) * 100) : 0}%` }} />
+      </div>
+      {why && (
+        <span className="muted small" title={m.error}>
+          {why}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** VolumeProtection changes a volume's protection (ADR-0052). The whole
+ * volume must fit at the new protection: old copies are kept a while. */
+function VolumeProtection({ volume: v, profiles, onClose, onSaved }: { volume: Volume; profiles: Profile[]; onClose: () => void; onSaved: () => void }) {
+  const [profile, setProfile] = useState(v.profile);
+  const act = useAction();
+  const toast = useToast();
+  const label = (name: string) => profiles.find((p) => p.name === name)?.label ?? name;
+  const current = profiles.find((p) => p.name === v.profile);
+  const chosen = profiles.find((p) => p.name === profile);
+  const m = v.moving;
+  const changed = profile !== v.profile;
+  const goingBack = !!m && profile === m.from;
+  // Going back, only what has moved moves back.
+  const need = goingBack && m.total > 0 ? Math.round((v.used * m.done) / m.total) : v.used;
+  const room = chosen?.free_data ?? -1;
+  const short = changed && room >= 0 && need > room;
+  const lost = chosen && current && chosen.survives < current.survives ? chosen.survives + 1 : 0;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (
+      await act.run(async () => {
+        await api.setVolumeProfile(v.name, profile);
+        toast("ok", goingBack ? `Going back to ${label(profile)}` : `Moving ${v.name} to ${label(profile)}`);
+      })
+    ) {
+      onSaved();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`Protection for ${v.name}`} description="How many accounts it can lose without losing files." icon={ShieldCheck} onClose={onClose} wide>
+      <form onSubmit={save}>
+        <div className="modal-body">
+          <fieldset>
+            <legend>Redundancy</legend>
+            <div className="choices two">
+              {profiles.map((p) => (
+                <label key={p.name} className={`choice${profile === p.name ? " selected" : ""}${p.available ? "" : " disabled"}`}>
+                  <input type="radio" name="profile" value={p.name} checked={profile === p.name} disabled={!p.available} onChange={() => setProfile(p.name)} />
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span className="spread">
+                      <span className="choice-title">{p.label}</span>
+                      <span className="faint small nowrap">{p.available ? `${p.overhead.toFixed(1)}× space` : `needs ${p.needs} accounts`}</span>
+                    </span>
+                    <small>
+                      {survives(p.survives)}
+                      {p.name === v.profile ? " · current" : ""}
+                    </small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          {m && !changed && (
+            <p className="muted small">
+              Its files are moving from {label(m.from)}. To stop, choose {label(m.from)} again.
+            </p>
+          )}
+          {changed && (
+            <>
+              <p className="muted small">
+                {goingBack
+                  ? `Files that have moved go back to ${label(profile)}. `
+                  : "New files get it at once. Files already there move in the background, within the accounts' daily limits. "}
+                Old copies are kept for an hour or more, so it needs room for {formatBytes(need)} at {label(profile)}
+                {room >= 0 ? `; the pool has room for ${formatBytes(room)}.` : "."}
+              </p>
+              {short && <Notice kind="warn">There isn't enough room. Add an account, or give the accounts more room.</Notice>}
+              {lost > 0 && (
+                <Notice kind="warn">
+                  {lost === 1 ? "If an account is lost" : `If ${lost} accounts are lost at once`}, files in this volume can be lost.
+                </Notice>
+              )}
+            </>
+          )}
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy} disabled={!changed || short || !chosen?.available}>
+            Change protection
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** RenameVolume gives a volume another name. Shares keep theirs. */
+function RenameVolume({ volume, onClose, onRenamed }: { volume: Volume; onClose: () => void; onRenamed: () => void }) {
+  const [name, setName] = useState(volume.name);
+  const act = useAction();
+  const toast = useToast();
+  const locked = !!volume.private && !!volume.locked;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const to = name.trim();
+    if (
+      await act.run(async () => {
+        await api.renameVolume(volume.name, to);
+        toast("ok", `Volume renamed “${to}”`);
+      })
+    ) {
+      onRenamed();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`Rename ${volume.name}`} description="Shares keep their own names, so computers using them go on as before." icon={Pencil} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="modal-body">
+          <TextField label="New name" value={name} onChange={setName} required autoFocus help="Letters, digits, dots, hyphens, and underscores." />
+          {locked && <Notice kind="warn">It's locked. Open it first, then rename it.</Notice>}
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy} disabled={locked || name.trim() === volume.name}>
+            Rename
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** MakePrivate gives a volume a key of its own (ADR-0052). */
+function MakePrivate({ volume, onClose, onDone }: { volume: Volume; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  return (
+    <Confirm
+      title={`Make ${volume.name} private?`}
+      confirmLabel="Make private"
+      onClose={onClose}
+      onConfirm={async () => {
+        await api.makeVolumePrivate(volume.name);
+        toast("ok", `Volume “${volume.name}” is private`);
+        onDone();
+      }}
+    >
+      <p style={{ marginBottom: 10 }}>
+        It gets a key of its own. After a restart it stays locked until one of its members or an administrator signs in. Its members are the users its
+        shares give access to. Nothing is uploaded again.
+      </p>
+      <p style={{ marginBottom: 10 }}>
+        Someone with this node's recovery key and an old copy of its records can still read the files in it now, until those files change. To avoid
+        that, make a new private volume and copy the files into it instead.
+      </p>
+      <p>A private volume can't be made normal again.</p>
+    </Confirm>
   );
 }
 

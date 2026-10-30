@@ -202,7 +202,7 @@ func (v *Volume) Snapshot(ctx context.Context, id int64) (*Volume, error) {
 		err = fs.ErrNotExist
 	}
 	if err != nil {
-		return nil, fmt.Errorf("vfs: snapshot %d of %s: %w", id, v.rec.Name, mapErr(err))
+		return nil, fmt.Errorf("vfs: snapshot %d of %s: %w", id, v.Name(), mapErr(err))
 	}
 	at := s.View()
 	return &Volume{fs: v.fs, rec: v.rec, at: &at, snap: snapshotOf(s), wait: v.wait}, nil

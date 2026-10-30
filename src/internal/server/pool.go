@@ -330,6 +330,9 @@ func (s *Server) openFS(ctx context.Context) error {
 	s.access.changed()
 	// Private volumes start locked (ADR-0045).
 	s.forgetPrivate()
+	if err := s.renamed(ctx, f); err != nil {
+		s.log.Warn("a volume's rename is not finished; it is tried again at the next rename or start", "err", err)
+	}
 	s.refreshLocked(ctx)
 	return nil
 }
@@ -531,7 +534,7 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 	go func() {
 		defer close(m.done)
 		var wg sync.WaitGroup
-		wg.Add(4)
+		wg.Add(5)
 		go func() {
 			defer wg.Done()
 			s.snapshotLoop(ctx)
@@ -555,6 +558,10 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 		go func() {
 			defer wg.Done()
 			s.purgeLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			s.moveLoop(ctx, st)
 		}()
 		wg.Wait()
 	}()

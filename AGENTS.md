@@ -325,15 +325,34 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `#/my/{share}`), *Browse* on `MyShares`, *Password* in `Settings`. The
   bench's `runner.User` (`SignIn`, `Files`) and `WebAppUser` ("webapp
   user").
+- **Changing a volume** (ADR-0052): Layer 1's `MigrateBlocks` and `Share`
+  (`redundancy/move.go`); `Migrate` keeps the old shards as former shards
+  (`former_shards`), purged by `PurgeFormer` in the compact task after the
+  grace. vfs: `SetProfile`, `RenameVolume` and `VolumeBlocks`
+  (`vfs/change.go`), the `volumeChanges` overlay for open volumes, and
+  `Volume.ID`, by which WebDAV, NFS and S3 keep locks in memory.
+  `server/moving.go`: `SetVolumeProfile` checks the room and records
+  `volume_moving:<volume>` before the change; `moveLoop` moves each volume
+  in passes, flushes the cache before it ends, pauses for daily limits
+  (`StoppedLimits`) until the next UTC day, retries other stops every 10
+  minutes, and alerts on them (`moving:<volume>`); `Moves` gives the
+  `moving` of `GET /api/volumes`. `server/rename.go`: `RenameVolume` saves
+  `volume_rename` and the volume key sealed under the new name, renames the
+  volume, then `finishRename` moves shares, key copies, `volume_key_change`,
+  `volume_moving`, Tang servers' volumes and kept locks' `volume`; `renamed`
+  finishes a note at start. `MakeVolumePrivate` (`server/private.go`) makes
+  the key and copies, switches with `SwitchVolumeKey` and runs
+  `changeVolumeKey` to re-wrap. Web: *Change protection*, *Rename* and
+  *Make private* on `pages/Volumes.tsx`'s cards. The bench's
+  `runner/volumes.go`.
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044, ADR-0049): a TPM, two secrets
     needed together (Shamir), a *Lock now* button, disk encryption for the
     data directory.
   - **Kubernetes, what is left** (ADR-0047): volumes a StorageClass makes,
     which needs an administrator's credential in the cluster.
-  - **Private volumes, what is left** (ADR-0045): making a volume private,
-    or not, after it is made (the vfs
-    has `SwitchVolumeKey` from the master key). SMB calls a locked
+  - **Private volumes, what is left** (ADR-0045): making a private volume
+    normal again (ADR-0052 makes a normal one private). SMB calls a locked
     volume's share not found, as Samba cannot enter its folder; access
     denied would need the share's folder to stay visible while locked. Cloud KMS drivers can still register a URI
     scheme; a self-hosted node does not need one.

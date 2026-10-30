@@ -449,6 +449,70 @@ func TestPrivateVolumeRoutes(t *testing.T) {
 	}
 }
 
+// TestChangeVolumeRoutes: a volume's protection and name change after it
+// is made, and it can be made private (ADR-0052).
+func TestChangeVolumeRoutes(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.folder("disk2")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1", "disk2"}}, http.StatusOK, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "v", "profile": "single"}, http.StatusCreated, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "x", "profile": "single"}, http.StatusCreated, nil)
+	e.call("PUT", "/api/files/v/content?path=/a.txt", "hello", http.StatusCreated, nil)
+
+	volume := func(name string) volumeJSON {
+		t.Helper()
+		var vols []volumeJSON
+		e.call("GET", "/api/volumes", nil, http.StatusOK, &vols)
+		for _, v := range vols {
+			if v.Name == name {
+				return v
+			}
+		}
+		t.Fatalf("no volume %s in %+v", name, vols)
+		return volumeJSON{}
+	}
+	e.call("PATCH", "/api/volumes/v", map[string]any{"profile": "nope"}, http.StatusBadRequest, nil)
+	e.call("PATCH", "/api/volumes/v", map[string]any{"profile": "mirror3"}, http.StatusBadRequest, nil) // needs three accounts
+	e.call("PATCH", "/api/volumes/v", map[string]any{"profile": "mirror"}, http.StatusNoContent, nil)
+	v := volume("v")
+	if v.Profile != "mirror" || v.Moving != nil && (v.Moving.From != "single" || v.Moving.To != "mirror") {
+		t.Fatalf("after the change = %+v, moving %+v", v, v.Moving)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for volume("v").Moving != nil {
+		if time.Now().After(deadline) {
+			t.Fatalf("still moving: %+v", volume("v").Moving)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	e.call("PATCH", "/api/volumes/v", map[string]any{"name": "a/b"}, http.StatusBadRequest, nil)
+	e.call("PATCH", "/api/volumes/v", map[string]any{"name": "x"}, http.StatusConflict, nil)
+	e.call("PATCH", "/api/volumes/ghost", map[string]any{"name": "y"}, http.StatusNotFound, nil)
+	e.call("PATCH", "/api/volumes/v", map[string]any{"quota": 1 << 30, "name": "w"}, http.StatusNoContent, nil)
+	if v := volume("w"); v.Quota != 1<<30 || v.Profile != "mirror" {
+		t.Fatalf("after the rename = %+v", v)
+	}
+	var got []byte
+	e.call("GET", "/api/files/w/content?path=/a.txt", nil, http.StatusOK, &got)
+	if string(got) != "hello" {
+		t.Fatalf("content = %q", got)
+	}
+
+	e.call("POST", "/api/volumes/ghost/private", nil, http.StatusNotFound, nil)
+	e.call("POST", "/api/volumes/w/private", nil, http.StatusOK, &v)
+	if !v.Private || v.Locked || v.Name != "w" {
+		t.Fatalf("made private = %+v", v)
+	}
+	e.call("POST", "/api/volumes/w/private", nil, http.StatusConflict, nil)
+	e.call("GET", "/api/files/w/content?path=/a.txt", nil, http.StatusOK, &got)
+	if string(got) != "hello" {
+		t.Fatalf("content after = %q", got)
+	}
+}
+
 // TestTangRoutes: an administrator checks a Tang server's thumbprint, adds
 // it with their password and opts a private volume in (ADR-0048).
 func TestTangRoutes(t *testing.T) {

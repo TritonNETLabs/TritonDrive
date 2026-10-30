@@ -290,6 +290,12 @@ type Store interface {
 	// SetVolumeKey names the key a volume's new file keys are wrapped by:
 	// a private volume's new key, or empty for the master key (ADR-0045).
 	SetVolumeKey(ctx context.Context, id int64, key string) error
+	// SetProfile changes the durability profile a volume's new blocks are
+	// stored under (ADR-0052). Blocks stored already keep theirs until
+	// they move.
+	SetProfile(ctx context.Context, id int64, profile string) error
+	// RenameVolume gives a volume another name; ErrExist if it is taken.
+	RenameVolume(ctx context.Context, id int64, name string) error
 
 	// Get returns an inode by id.
 	Get(ctx context.Context, id int64) (Inode, error)

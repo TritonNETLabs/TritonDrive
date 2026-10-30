@@ -64,6 +64,19 @@ var placementMigrations = []string{
 		block_id BLOB    PRIMARY KEY REFERENCES placements(id) ON DELETE CASCADE,
 		since    INTEGER NOT NULL
 	) WITHOUT ROWID;`,
+
+	// 4: former shards (ADR-0052): a re-encoded block's old shards, kept
+	// until retired longer than the grace. Not tied to the placement: they
+	// outlive it if the block is deleted meanwhile.
+	`CREATE TABLE former_shards (
+		backend   TEXT    NOT NULL,
+		object_id TEXT    NOT NULL,
+		block_id  BLOB    NOT NULL,
+		size      INTEGER NOT NULL,
+		retired   INTEGER NOT NULL,
+		PRIMARY KEY (backend, object_id)
+	) WITHOUT ROWID;
+	CREATE INDEX former_by_age ON former_shards (retired);`,
 }
 
 // The lookups every block read makes, prepared once (ADR-0016).
@@ -240,6 +253,85 @@ func (s *SQLitePlacements) Put(ctx context.Context, p Placement) error {
 func (s *SQLitePlacements) Delete(ctx context.Context, id blockstore.BlockID) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM placements WHERE id = ?`, id[:]); err != nil {
 		return fmt.Errorf("placement %s: %w", id, err)
+	}
+	return nil
+}
+
+// Reencode implements PlacementStore.
+func (s *SQLitePlacements) Reencode(ctx context.Context, p, old Placement, now time.Time) error {
+	if err := validatePlacement(p); err != nil {
+		return err
+	}
+	if p.ID != old.ID {
+		return fmt.Errorf("placement %s: re-encoded as %s", old.ID, p.ID)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var gen int
+	err = tx.QueryRowContext(ctx, `SELECT generation FROM placements WHERE id = ?`, p.ID[:]).Scan(&gen)
+	if errors.Is(err, sql.ErrNoRows) || err == nil && gen != old.Generation {
+		return fmt.Errorf("placement %s generation %d: %w", p.ID, old.Generation, blockstore.ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("placement %s: %w", p.ID, err)
+	}
+	if err := putIn(ctx, tx, p); err != nil {
+		return err
+	}
+	for _, l := range old.Shards {
+		if l.Missing {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO former_shards (backend, object_id, block_id, size, retired) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (backend, object_id) DO NOTHING`, l.BackendName, string(l.ObjectID), p.ID[:], old.ShardSize, now.UnixNano()); err != nil {
+			return fmt.Errorf("placement %s former shards: %w", p.ID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// Former implements PlacementStore.
+func (s *SQLitePlacements) Former(ctx context.Context, cutoff time.Time, limit int) ([]FormerShard, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT backend, object_id, block_id, size, retired FROM former_shards
+		WHERE retired < ? ORDER BY retired LIMIT ?`, cutoff.UnixNano(), sqlLimit(limit))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FormerShard
+	for rows.Next() {
+		var f FormerShard
+		var obj string
+		var id []byte
+		var retired int64
+		if err := rows.Scan(&f.Backend, &obj, &id, &f.Size, &retired); err != nil {
+			return nil, err
+		}
+		f.Object = backend.ObjectID(obj)
+		copy(f.Block[:], id)
+		f.Retired = time.Unix(0, retired).UTC()
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// IsFormer implements PlacementStore.
+func (s *SQLitePlacements) IsFormer(ctx context.Context, name string, obj backend.ObjectID) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM former_shards WHERE backend = ? AND object_id = ?`, name, string(obj)).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ForgetFormer implements PlacementStore.
+func (s *SQLitePlacements) ForgetFormer(ctx context.Context, name string, obj backend.ObjectID) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM former_shards WHERE backend = ? AND object_id = ?`, name, string(obj)); err != nil {
+		return fmt.Errorf("former shard %s on %s: %w", obj, name, err)
 	}
 	return nil
 }
@@ -517,6 +609,27 @@ func (s *SQLitePlacements) Summary(ctx context.Context) (Summary, error) {
 			return Summary{}, err
 		}
 		sum.Backends[name] = u
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return Summary{}, err
+	}
+	rows, err = s.db.QueryContext(ctx, `SELECT backend, COUNT(*), SUM(size) FROM former_shards GROUP BY backend`)
+	if err != nil {
+		return Summary{}, err
+	}
+	for rows.Next() {
+		var name string
+		var n, bytes int64
+		if err := rows.Scan(&name, &n, &bytes); err != nil {
+			rows.Close()
+			return Summary{}, err
+		}
+		u := sum.Backends[name]
+		u.FormerBytes = bytes
+		sum.Backends[name] = u
+		sum.FormerShards += n
+		sum.FormerBytes += bytes
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

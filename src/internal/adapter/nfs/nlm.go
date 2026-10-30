@@ -96,9 +96,10 @@ func kindOf(exclusive bool) vfs.LockKind {
 	return vfs.SharedLock
 }
 
-// fileRef names a file of a volume.
+// fileRef names a file of a volume, by the volume's id: it may be renamed
+// (ADR-0052).
 type fileRef struct {
-	Volume string
+	Volume int64
 	File   int64
 }
 
@@ -153,7 +154,7 @@ func (m *lockManager) target(ctx context.Context, fh []byte) (*vfs.Volume, fileR
 	if _, err := g.Volume.PathIn(ctx, hd.inode, g.Root); err != nil {
 		return nil, fileRef{}, nlmStaleFH
 	}
-	return g.Volume, fileRef{g.Volume.Name(), hd.inode}, nlmGranted
+	return g.Volume, fileRef{g.Volume.ID(), hd.inode}, nlmGranted
 }
 
 // took records that a process holds locks on a file, and saves them.
@@ -170,7 +171,8 @@ func (m *lockManager) took(l nlmLock, addr netip.Addr, ref fileRef, vol *vfs.Vol
 	m.save(owner, ref, vol)
 }
 
-// lockRecord is a process's locks on a file, as saved.
+// lockRecord is a process's locks on a file, as saved. Volume is the
+// volume's name when it was saved; a rename rewrites it (ADR-0052).
 type lockRecord struct {
 	Volume string     `json:"volume"`
 	File   int64      `json:"file"`
@@ -182,7 +184,7 @@ type lockRecord struct {
 }
 
 func recordKey(owner uint64, ref fileRef) string {
-	return fmt.Sprintf("%s:%d:%x", ref.Volume, ref.File, owner)
+	return fmt.Sprintf("%d:%d:%x", ref.Volume, ref.File, owner)
 }
 
 // save saves an owner's locks on a file as they are now; with none left,
@@ -204,7 +206,7 @@ func (m *lockManager) save(owner vfs.LockOwner, ref fileRef, vol *vfs.Volume) {
 	}
 	var rec lockRecord
 	if hd != nil {
-		rec = lockRecord{Volume: ref.Volume, File: ref.File, Caller: hd.Caller, Svid: hd.Svid, OH: hd.OH, Addr: hd.Addr, Locks: mine}
+		rec = lockRecord{Volume: vol.Name(), File: ref.File, Caller: hd.Caller, Svid: hd.Svid, OH: hd.OH, Addr: hd.Addr, Locks: mine}
 	}
 	m.mu.Unlock()
 	if m.keeper == nil {
@@ -563,7 +565,12 @@ func (m *lockManager) restore(ctx context.Context, volume func(string) (*vfs.Vol
 			return fmt.Errorf("nfs: restoring locks: %w", err)
 		}
 		owner := ownerOf(rec.Caller, rec.Svid, rec.OH)
-		ref := fileRef{rec.Volume, rec.File}
+		ref := fileRef{vol.ID(), rec.File}
+		if k := recordKey(owner.ID, ref); k != key {
+			// Saved under a key of another form, by an earlier version.
+			m.keeper.SaveLock(lockProtocol, key, nil)
+			m.keeper.SaveLock(lockProtocol, k, data)
+		}
 		for _, l := range rec.Locks {
 			l.Owner = owner
 			if err := vol.Lock(ctx, rec.File, l, false); err != nil {
