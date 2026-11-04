@@ -1,5 +1,5 @@
-import { type FormEvent, type ReactNode, useState } from "react";
-import { Bell, Cloud, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
+import { Bell, Cloud, Cloudy, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
@@ -104,7 +104,7 @@ export function Settings({
         title="Settings"
         subtitle={
           user.admin
-            ? "Appearance, Google sign-in, alerts, the encryption keys, and your session."
+            ? "Appearance, Google and Microsoft sign-in, alerts, the encryption keys, and your session."
             : signIn.password
               ? "Appearance, your password, and your session."
               : "Appearance, your share password, and your session."
@@ -138,6 +138,7 @@ export function Settings({
         {smb && <SMBPassword user={user} />}
         {s3 && <S3Keys endpoint={s3} />}
         {user.admin && <GoogleClient />}
+        {user.admin && <MicrosoftClient />}
         {user.admin && (
           <Section icon={Bell} title="Alerts" subtitle="TritonDrive tells you when something needs you: by email, on your phone with ntfy, or through a webhook.">
             <AlertSettings />
@@ -185,6 +186,97 @@ export function Settings({
         </Section>
       </div>
     </>
+  );
+}
+
+/** expiryDate shows a secret's expiry as a date, as Microsoft shows it. */
+function expiryDate(iso: string) {
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+/** MicrosoftClient is the Microsoft app OneDrive accounts sign in through (ADR-0053). */
+function MicrosoftClient() {
+  const m = useLoad(() => api.microsoft());
+  const [id, setId] = useState("");
+  const [secret, setSecret] = useState("");
+  const [expires, setExpires] = useState("");
+  const [saved, setSaved] = useState(false);
+  const act = useAction();
+  const toast = useToast();
+  // A new secret is the usual change: the app's ID stays.
+  const known = m.data?.client_id ?? "";
+  useEffect(() => {
+    if (known) setId((v) => v || known);
+  }, [known]);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await act.run(() => api.setMicrosoft(id, secret, `${expires}T00:00:00Z`))) {
+      setSaved(true);
+      setSecret("");
+      setExpires("");
+      toast("ok", "Microsoft app saved");
+      m.reload();
+    }
+  };
+  const url = m.data?.redirect_url ?? "";
+  const plainHTTP = url.startsWith("http://") && !/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(url);
+  // The server's alert warns two weeks before the secret expires; so does this.
+  const left = m.data?.expires ? new Date(m.data.expires).getTime() - Date.now() : Infinity;
+  const expired = left <= 0;
+  const soon = !expired && left <= 14 * 24 * 60 * 60 * 1000;
+  return (
+    <Section
+      icon={Cloudy}
+      title="OneDrive sign-in"
+      subtitle={
+        <>
+          Register an app in Microsoft Entra (App registrations → New registration). For who can use it, choose <em>Personal Microsoft accounts only</em>, and
+          add this redirect URI as a <em>Web</em> platform. Then add a client secret under Certificates &amp; secrets.
+        </>
+      }
+    >
+      {url ? (
+        <div style={{ marginBottom: 16 }}>
+          <div className="copy-label">Redirect URI</div>
+          <CopyField value={url} label="redirect URI" />
+        </div>
+      ) : (
+        <Alert tone="warn">Set the server's public URL (TD_PUBLIC_URL) first. Microsoft needs a fixed address to return to.</Alert>
+      )}
+      {plainHTTP && <Alert tone="warn">Microsoft only returns to https addresses, apart from localhost. Serve TritonDrive over https to sign in to OneDrive.</Alert>}
+      {m.data?.configured &&
+        (expired ? (
+          <Alert tone="bad">The app's secret expired on {expiryDate(m.data.expires!)}. Add a new secret in Microsoft Entra and enter it here.</Alert>
+        ) : soon ? (
+          <Alert tone="warn">
+            The app's secret expires on {expiryDate(m.data.expires!)}. Then OneDrive accounts stop working. Add a new secret in Microsoft Entra and enter it
+            here before then.
+          </Alert>
+        ) : (
+          <Alert tone="ok">
+            An app is set up ({m.data.client_id}){m.data.expires && <>. Its secret expires on {expiryDate(m.data.expires)}</>}. Enter a new secret to replace it.
+          </Alert>
+        ))}
+      <form onSubmit={save}>
+        <div className="grid-2" style={{ gap: 12 }}>
+          <TextField label="Application (client) ID" value={id} onChange={setId} required />
+          <TextField label="Client secret" type="password" value={secret} onChange={setSecret} required autoComplete="off" help="The secret's Value, not its ID." />
+          <TextField
+            label="Secret expires"
+            type="date"
+            value={expires}
+            onChange={setExpires}
+            required
+            help="Microsoft shows it beside the secret. You'll get an alert two weeks before."
+          />
+        </div>
+        {saved && <Alert tone="ok">Saved.</Alert>}
+        <ErrorBanner error={act.error ?? m.error} />
+        <Button variant="primary" loading={act.busy}>
+          Save Microsoft app
+        </Button>
+      </form>
+    </Section>
   );
 }
 

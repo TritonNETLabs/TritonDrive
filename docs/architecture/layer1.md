@@ -30,9 +30,15 @@ Decisions with lasting consequences are also recorded as ADRs (0003–0009).
 | R15 | **Small blocks packed together** (ADR-0022): blocks under 1 MiB are acknowledged once journalled on local disk and stored side by side, about 4 MiB to a stored object, each still addressed by its own id; deleted pieces' space is given back by compaction; metadata snapshots wait for waiting blocks. | Small-file packing, SLOG |
 
 All requirements R1–R15 are implemented. Out of scope for Layer 1: real
-provider drivers (Google Drive, S3 — each is one package passing
+provider drivers (Google Drive, OneDrive, S3 — each is one package passing
 `backendtest`), reading the HCL config file (`internal/config`), exporting
 metrics (`internal/observability`).
+
+A driver whose provider replaces a credential on its own -- OneDrive's
+refresh token, new at each use -- hands the new one to
+`backend.Config.SaveSettings`. Its owner keeps it only where it still holds
+the old one, so a driver opened with older settings never overwrites newer
+ones (ADR-0053).
 
 ## Object namespace (pool format 1)
 
@@ -172,7 +178,10 @@ database at start-up, then live). Available space is the smaller of:
 - the operator's `quota` for that backend, minus Layer 1's own usage.
 
 The provider's figure leaves a reserve free for the account's owner: the
-larger of 1 GiB and 2% of the account (ADR-0037). Unknown on both counts
+larger of 1 GiB and 2% of the account (ADR-0037). A provider that keeps
+deleted objects for a while reports them in `Usage.Bin`, a part of `Used`:
+OneDrive's recycle bin, when it refuses to delete for good (ADR-0053).
+Status gives it per backend (`ProviderBin`). Unknown on both counts
 means unlimited -- which the server keeps a pool from having: an account
 that reports no size joins only with a quota (ADR-0038). A draining backend
 has none.

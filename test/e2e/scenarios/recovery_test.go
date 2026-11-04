@@ -16,6 +16,80 @@ import (
 // phase 4): a machine lost, and a new one set up from the recovery key and
 // the clouds, as the operations guide has it.
 
+// TestRecoveryOneDriveTokenRotatedThroughARestart: Microsoft gives a new
+// refresh token each time TritonDrive renews its access to a OneDrive
+// account, and each one lapses in time -- 90 days on; here, at once, those
+// from before the scenario. TritonDrive keeps the newest (ADR-0053): killed
+// and started again once the older ones have lapsed, it still reaches the
+// account, and never offers Microsoft a lapsed one. The pool is healthy,
+// every file reads, and the account takes new data. It runs first, before
+// the security level is changed or the machine lost.
+func TestRecoveryOneDriveTokenRotatedThroughARestart(t *testing.T) {
+	r := bench.Start(t, "recovery", "a OneDrive token replaced", "a restart")
+	ctx := r.Ctx
+	const name = "onedrive-1"
+	since := time.Now()
+	var sets []runner.Set
+	// Access tokens last a minute (recovery.yaml): files are written until
+	// TritonDrive has renewed its access, and Microsoft replaced the
+	// refresh token.
+	r.Measure("write until Microsoft replaces the refresh token", 0, 0, func() (runner.Ops, error) {
+		deadline := time.Now().Add(5 * time.Minute)
+		for i := 0; ; i++ {
+			set, err := writeSet(r, fmt.Sprintf("recovery/rotated-%d", i), numbered("rotated", 2, 1<<20))
+			if err != nil {
+				return nil, err
+			}
+			sets = append(sets, set)
+			c, err := r.B.CloudAccount(ctx, name)
+			if err != nil {
+				return nil, err
+			}
+			if c.RefreshIssued.After(since) {
+				return nil, nil
+			}
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("after 5 minutes Microsoft has given %s no new refresh token (the newest is from %s)", name, c.RefreshIssued.Format(time.RFC3339))
+			}
+			time.Sleep(10 * time.Second)
+		}
+	})
+	time.Sleep(5 * time.Second) // TritonDrive saves the new token in the background
+	if err := r.B.LapseRefreshTokens(ctx, name, since); err != nil {
+		r.Fatalf("lapsing %s's refresh tokens from before %s: %v", name, since.Format(time.RFC3339), err)
+	}
+	before, err := r.B.CloudAccount(ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	r.Measure("kill TritonDrive and start it again, the older refresh tokens lapsed", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	after, err := writeSet(r, "recovery/rotated-after", numbered("after", 20, 1<<20))
+	if err != nil {
+		r.Fatalf("writing after the restart: %v", err)
+	}
+	h := waitAccount(r, name, 2*time.Minute, func(a runner.AccountHealth) bool { return a.Healthy && a.Problem == nil })
+	r.Record(runner.Measure{What: "the pool page after the restart: " + h.String()})
+	c, err := r.B.CloudAccount(ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	if lapsed := c.Counters.Faults["lapsed"] - before.Counters.Faults["lapsed"]; lapsed > 0 {
+		r.Errorf("after the restart TritonDrive offered Microsoft a lapsed refresh token %d times", lapsed)
+	}
+	if took := c.Counters.BytesIn - before.Counters.BytesIn; took <= 0 {
+		r.Errorf("after the restart %s took none of the files written", name)
+	}
+	if !c.RefreshIssued.After(before.RefreshIssued) {
+		r.Errorf("after the restart TritonDrive did not renew its access to %s", name)
+	}
+	for i, set := range sets {
+		readCold(r, set, fmt.Sprintf("recovery/rotated-%d", i), fmt.Sprintf("read the files written before the restart (%d)", i), true)
+	}
+	readCold(r, after, "recovery/rotated-after", "read the files written after the restart", true)
+}
+
 // TestRecoveryPrivateVolumeAfterARestart: a private volume (ADR-0045) with a
 // share the bench user may write, from NFS clients too. Files are written
 // to it through the web app, then TritonDrive is killed and started again.

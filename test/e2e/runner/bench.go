@@ -207,9 +207,14 @@ type CloudAccount struct {
 		Until time.Time `json:"until"`
 		Mode  string    `json:"mode"`
 	} `json:"outage"`
-	Stored   int64 `json:"stored"`
-	Objects  int   `json:"objects"`
-	Counters struct {
+	Stored  int64 `json:"stored"`
+	Objects int   `json:"objects"`
+	// Bin is what a OneDrive account's recycle bin holds.
+	Bin int64 `json:"bin"`
+	// RefreshIssued is when a OneDrive account's newest refresh token was
+	// issued: Microsoft gives a new one at every refresh.
+	RefreshIssued time.Time `json:"refresh_issued"`
+	Counters      struct {
 		Requests int64            `json:"requests"`
 		Deletes  int64            `json:"deletes"` // among the requests
 		BytesIn  int64            `json:"bytes_in"`
@@ -259,7 +264,7 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 	if err := b.API(ctx, "POST", "/api/accounts/google", map[string]any{"name": a.Name, "quota": a.Size}, &start); err != nil {
 		return err
 	}
-	outcome, err := b.googleSignIn(ctx, start.URL, a.Email)
+	outcome, err := b.oauthSignIn(ctx, "Google", start.URL, a.Email)
 	if err != nil {
 		return err
 	}
@@ -269,16 +274,88 @@ func (b *Bench) signInDrive(ctx context.Context, a CloudAccount) error {
 	return nil
 }
 
+// MicrosoftApp is the app cloudsim's Microsoft accepts, and when its secret
+// expires.
+type MicrosoftApp struct {
+	ClientID      string    `json:"client_id"`
+	ClientSecret  string    `json:"client_secret"`
+	SecretExpires time.Time `json:"secret_expires"`
+}
+
+// setMicrosoftApp gives TritonDrive the Microsoft app, as an administrator
+// does in Settings.
+func (b *Bench) setMicrosoftApp(ctx context.Context, app MicrosoftApp) error {
+	return b.API(ctx, "PUT", "/api/settings/microsoft",
+		map[string]any{"client_id": app.ClientID, "client_secret": app.ClientSecret, "expires": app.SecretExpires}, nil)
+}
+
+// NewMicrosoftSecret ends the Microsoft app's client secret at Microsoft,
+// as when it expires, and returns the app with the new one its
+// administrator adds in Microsoft Entra. TritonDrive still has the old one
+// until SetMicrosoftApp.
+func (b *Bench) NewMicrosoftSecret(ctx context.Context) (MicrosoftApp, error) {
+	var app MicrosoftApp
+	err := call(ctx, http.DefaultClient, b.Cloudsim, "POST", "/microsoft/secret", nil, &app, false)
+	return app, err
+}
+
+// SetMicrosoftApp gives TritonDrive the Microsoft app's new secret, as an
+// administrator does in Settings, under OneDrive sign-in.
+func (b *Bench) SetMicrosoftApp(ctx context.Context, app MicrosoftApp) error {
+	return b.setMicrosoftApp(ctx, app)
+}
+
+// LapseRefreshTokens makes a OneDrive account's refresh tokens issued
+// before a time lapse at Microsoft, as they do 90 days after they are
+// issued.
+func (b *Bench) LapseRefreshTokens(ctx context.Context, name string, before time.Time) error {
+	return call(ctx, http.DefaultClient, b.Cloudsim, "POST", "/accounts/"+name+"/lapse", map[string]time.Time{"before": before}, nil, false)
+}
+
+// signInOneDrive adds a OneDrive account as an administrator does in a
+// browser, through Microsoft's sign-in -- cloudsim, answering for
+// login.microsoftonline.com -- as signInDrive through Google's.
+func (b *Bench) signInOneDrive(ctx context.Context, a CloudAccount) error {
+	var start struct {
+		URL string `json:"url"`
+	}
+	if err := b.API(ctx, "POST", "/api/accounts/microsoft", map[string]any{"name": a.Name, "quota": a.Size}, &start); err != nil {
+		return err
+	}
+	outcome, err := b.oauthSignIn(ctx, "Microsoft", start.URL, a.Email)
+	if err != nil {
+		return err
+	}
+	if outcome.Get("added") != a.Name {
+		return fmt.Errorf("the sign-in did not add the account: %s", outcome.Get("error"))
+	}
+	return nil
+}
+
+// SignInOneDriveAgain signs a OneDrive account in again, as
+// SignInDriveAgain does a Drive account, as the Microsoft account
+// TritonDrive suggests when as is "". It reports the address TritonDrive
+// suggested.
+func (b *Bench) SignInOneDriveAgain(ctx context.Context, name, as string) (string, error) {
+	return b.signInAgain(ctx, "Microsoft", "/api/accounts/"+name+"/microsoft", name, as)
+}
+
 // SignInDriveAgain signs a Drive account in again, for new credentials, as
 // an administrator does in a browser from the account's card (ADR-0042):
 // as the Google account TritonDrive suggests, the account's own, when as
 // is "", or as another. It reports the address TritonDrive suggested, and
 // an error if the sign-in was refused.
 func (b *Bench) SignInDriveAgain(ctx context.Context, name, as string) (string, error) {
+	return b.signInAgain(ctx, "Google", "/api/accounts/"+name+"/google", name, as)
+}
+
+// signInAgain starts signing an account in again at path, and goes through
+// who's sign-in as as, or as the address TritonDrive suggests.
+func (b *Bench) signInAgain(ctx context.Context, who, path, name, as string) (string, error) {
 	var start struct {
 		URL string `json:"url"`
 	}
-	if err := b.API(ctx, "POST", "/api/accounts/"+name+"/google", nil, &start); err != nil {
+	if err := b.API(ctx, "POST", path, nil, &start); err != nil {
 		return "", err
 	}
 	u, err := url.Parse(start.URL)
@@ -289,7 +366,7 @@ func (b *Bench) SignInDriveAgain(ctx context.Context, name, as string) (string, 
 	if as == "" {
 		as = hint
 	}
-	outcome, err := b.googleSignIn(ctx, start.URL, as)
+	outcome, err := b.oauthSignIn(ctx, who, start.URL, as)
 	if err != nil {
 		return hint, err
 	}
@@ -299,10 +376,11 @@ func (b *Bench) SignInDriveAgain(ctx context.Context, name, as string) (string, 
 	return hint, nil
 }
 
-// googleSignIn takes a browser through Google's sign-in from its address,
-// choosing the Google account email, and back to TritonDrive, and returns
-// the outcome TritonDrive sends the browser on to its web app with.
-func (b *Bench) googleSignIn(ctx context.Context, signIn, email string) (url.Values, error) {
+// oauthSignIn takes a browser through who's sign-in -- Google's or
+// Microsoft's -- from its address, choosing the account email, and back to
+// TritonDrive, and returns the outcome TritonDrive sends the browser on to
+// its web app with.
+func (b *Bench) oauthSignIn(ctx context.Context, who, signIn, email string) (url.Values, error) {
 	u, err := url.Parse(signIn)
 	if err != nil {
 		return nil, fmt.Errorf("the sign-in address %q: %w", signIn, err)
@@ -330,7 +408,7 @@ func (b *Bench) googleSignIn(ctx context.Context, signIn, email string) (url.Val
 	}
 	back, err := visit(u.String())
 	if err != nil {
-		return nil, fmt.Errorf("Google's sign-in: %w", err)
+		return nil, fmt.Errorf("%s's sign-in: %w", who, err)
 	}
 	done, err := visit(back)
 	if err != nil {
@@ -345,10 +423,11 @@ func (b *Bench) googleSignIn(ctx context.Context, signIn, email string) (url.Val
 }
 
 // Bootstrap sets TritonDrive up as an administrator would, through its API:
-// the administrator, every cloudsim account -- Drive accounts through
-// Google's sign-in -- a pool over all but the spare ones, a volume, a share user with
-// an SMB password and an S3 key, and a share they may write, which NFS
-// clients on the bench network may too. The credentials go to the report
+// the administrator, every cloudsim account -- Drive and OneDrive accounts
+// through Google's and Microsoft's sign-in -- a pool over all but the
+// spare ones, a volume, a share user with an SMB password and an S3 key,
+// and a share they may write, which NFS clients on the bench network may
+// too. The credentials go to the report
 // directory, nowhere else.
 func (b *Bench) Bootstrap(ctx context.Context, profile string) error {
 	c := Creds{Admin: "admin", AdminPassword: secret(), User: "bench", Password: secret(),
@@ -449,8 +528,9 @@ func (b *Bench) shareKeys(ctx context.Context, c Creds) error {
 }
 
 // accountSteps register every cloudsim account as an administrator does --
-// Drive accounts through Google's sign-in -- and name those the pool is
-// made of: all but the spare ones.
+// Drive accounts through Google's sign-in, OneDrive accounts through
+// Microsoft's -- and name those the pool is made of: all but the spare
+// ones.
 func (b *Bench) accountSteps(ctx context.Context) ([]setupStep, []string, error) {
 	var steps []setupStep
 	clouds, err := b.CloudAccounts(ctx)
@@ -458,7 +538,7 @@ func (b *Bench) accountSteps(ctx context.Context) ([]setupStep, []string, error)
 		return nil, nil, fmt.Errorf("cloudsim's accounts: %w", err)
 	}
 	var names []string
-	google := false
+	google, microsoft := false, false
 	for _, a := range clouds {
 		req := map[string]any{"name": a.Name, "quota": a.Size}
 		switch a.Kind {
@@ -480,6 +560,20 @@ func (b *Bench) accountSteps(ctx context.Context) ([]setupStep, []string, error)
 				google = true
 			}
 			steps = append(steps, setupStep{what: "sign in to " + a.Name, do: func() error { return b.signInDrive(ctx, a) }})
+			if !a.Spare {
+				names = append(names, a.Name)
+			}
+			continue
+		case "onedrive":
+			if !microsoft {
+				var app MicrosoftApp
+				if err := call(ctx, http.DefaultClient, b.Cloudsim, "GET", "/microsoft", nil, &app, false); err != nil {
+					return nil, nil, fmt.Errorf("cloudsim's Microsoft app: %w", err)
+				}
+				steps = append(steps, setupStep{what: "set the Microsoft app", do: func() error { return b.setMicrosoftApp(ctx, app) }})
+				microsoft = true
+			}
+			steps = append(steps, setupStep{what: "sign in to " + a.Name, do: func() error { return b.signInOneDrive(ctx, a) }})
 			if !a.Spare {
 				names = append(names, a.Name)
 			}

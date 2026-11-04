@@ -76,6 +76,9 @@ type Usage struct {
 	Total int64
 	// Used is the bytes in use in the account.
 	Used int64
+	// Bin is the part of Used in the provider's recycle bin: deleted
+	// objects that take room until the provider empties it (ADR-0053).
+	Bin int64
 }
 
 // UsageReporter is implemented by drivers that can report account usage, such

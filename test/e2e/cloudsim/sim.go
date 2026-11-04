@@ -16,12 +16,13 @@ import (
 type Sim struct {
 	accounts []*account
 	byName   map[string]*account
-	byEmail  map[string]*account // Drive accounts by address
+	byEmail  map[string]*account // Drive and OneDrive accounts by address
 
 	keyMu sync.Mutex
 	byKey map[string]*account // S3 accounts by active access key
 
-	google *google // Google's OAuth and tokens, for Drive accounts
+	google    *google    // Google's OAuth and tokens, for Drive accounts
+	microsoft *microsoft // Microsoft's, for OneDrive accounts
 }
 
 // account is one account: what the topology made it, and its state. Its
@@ -44,6 +45,9 @@ type account struct {
 	day      time.Time // the UTC day the daily upload cap counts in
 	upToday  int64
 	up, down *rate.Limiter
+	// refreshIssued is when a OneDrive account's newest refresh token was
+	// issued.
+	refreshIssued time.Time
 }
 
 // New makes a simulator of the accounts, keeping their data under dir.
@@ -67,6 +71,13 @@ func New(accounts []Account, dir string) (*Sim, error) {
 			}
 			a.store = ds
 			s.byEmail[info.Email] = a
+		case KindOneDrive:
+			ods, err := openOneDrive(filepath.Join(dir, "onedrive", info.Name))
+			if err != nil {
+				return nil, err
+			}
+			a.store = ods
+			s.byEmail[info.Email] = a
 		case KindDisk:
 			a.store = &dirStore{root: info.Path}
 		}
@@ -74,6 +85,7 @@ func New(accounts []Account, dir string) (*Sim, error) {
 		s.byName[info.Name] = a
 	}
 	s.google = newGoogle(s)
+	s.microsoft = newMicrosoft(s)
 	return s, nil
 }
 
@@ -164,6 +176,7 @@ func (a *account) report() Account {
 	a.mu.Lock()
 	r := a.Account
 	r.Conditions, r.Revoked = a.cond, a.revoked
+	r.RefreshIssued = a.refreshIssued
 	if a.outage.active(time.Now()) {
 		o := *a.outage
 		r.Outage = &o
@@ -177,6 +190,9 @@ func (a *account) report() Account {
 	r.Counters.BytesIn, r.Counters.BytesOut = a.bytesIn.Load(), a.bytesOut.Load()
 	if a.store != nil {
 		r.Stored, r.Objects = a.store.usage()
+	}
+	if b, ok := a.store.(interface{ bin() int64 }); ok {
+		r.Bin = b.bin()
 	}
 	return r
 }

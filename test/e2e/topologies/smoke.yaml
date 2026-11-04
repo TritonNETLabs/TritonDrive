@@ -1,8 +1,10 @@
 # The smoke bench: three S3 accounts, two Google Drive accounts signed in
-# through Google's sign-in, and two disks -- seven failure domains --
-# answering at LAN speed. Drive tokens last a minute, so TritonDrive
-# refreshes them during the run. S3 and these Drive accounts report no
-# size, so TritonDrive is given one for each; the disks report theirs.
+# through Google's sign-in, a OneDrive account signed in through
+# Microsoft's, and two disks -- eight failure domains -- answering at LAN
+# speed. Drive and OneDrive tokens last a minute, so TritonDrive refreshes
+# them during the run, and saves each refresh token Microsoft replaces. S3
+# and these Drive accounts report no size, so TritonDrive is given one for
+# each; OneDrive and the disks report theirs.
 accounts:
   - kind: s3
     count: 3
@@ -11,6 +13,11 @@ accounts:
   - kind: drive
     count: 2
     size: 1TiB
+    token_lifetime: 1m
+    conditions: { latency: 10ms, jitter: 3ms }
+  - kind: onedrive
+    count: 1
+    quota: 1TiB
     token_lifetime: 1m
     conditions: { latency: 10ms, jitter: 3ms }
   - kind: disk

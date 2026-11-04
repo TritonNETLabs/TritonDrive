@@ -14,6 +14,9 @@
 //   - Google Drive accounts are Drive v3 and Google's OAuth, written here,
 //     served over HTTPS for Google's own host names with certificates from a
 //     test CA (drive.go, google.go).
+//   - OneDrive accounts are Microsoft Graph's app folder and Microsoft's
+//     sign-in for personal accounts, written here too, over HTTPS for
+//     Microsoft's own host names (onedrive.go, microsoft.go).
 //   - Disk accounts are folders on a volume TritonDrive mounts too, for its
 //     folder provider. TritonDrive reaches them without cloudsim, so only
 //     data faults apply.
@@ -37,9 +40,10 @@ import (
 
 // Kinds of account.
 const (
-	KindS3    = "s3"
-	KindDrive = "drive"
-	KindDisk  = "disk"
+	KindS3       = "s3"
+	KindDrive    = "drive"
+	KindOneDrive = "onedrive"
+	KindDisk     = "disk"
 )
 
 // Topology is a bench's accounts, as a topology file gives them:
@@ -58,6 +62,8 @@ const (
 //	    count: 2
 //	  - kind: drive
 //	    spare: true
+//	  - kind: onedrive
+//	    quota: 1TiB
 type Topology struct {
 	Accounts []Group `yaml:"accounts"`
 }
@@ -73,8 +79,9 @@ type Group struct {
 	// account that reports no size -- S3, or Drive without a Quota -- needs
 	// one (ADR-0014).
 	Size Size `yaml:"size"`
-	// TokenLifetime is how long a Drive account's access tokens last;
-	// short ones make TritonDrive refresh often. Default 10 minutes.
+	// TokenLifetime is how long a Drive or OneDrive account's access
+	// tokens last; short ones make TritonDrive refresh often. Default 10
+	// minutes for Drive, an hour for OneDrive.
 	TokenLifetime Duration   `yaml:"token_lifetime"`
 	Conditions    Conditions `yaml:"conditions"`
 	// Spare accounts are registered in TritonDrive but kept out of the
@@ -111,11 +118,15 @@ type Account struct {
 	AccessKey string `json:"access_key,omitempty"`
 	SecretKey string `json:"secret_key,omitempty"`
 
-	// A Drive account's address, and the refresh token a sign-in gives:
-	// tests that skip the sign-in use it.
+	// A Drive or OneDrive account's address, and a refresh token for it:
+	// tests that skip the sign-in use it. (A Drive account's sign-in gives
+	// this one; a OneDrive account's gives a new one each time.)
 	Email         string   `json:"email,omitempty"`
 	RefreshToken  string   `json:"refresh_token,omitempty"`
 	TokenLifetime Duration `json:"token_lifetime,omitempty"`
+	// RefreshIssued is when a OneDrive account's newest refresh token was
+	// issued: Microsoft gives a new one at every refresh.
+	RefreshIssued time.Time `json:"refresh_issued,omitzero"`
 
 	// A disk account's folder, as TritonDrive and cloudsim both see it.
 	Path string `json:"path,omitempty"`
@@ -129,9 +140,12 @@ type Account struct {
 	Outage  *Outage `json:"outage,omitempty"`
 	Revoked bool    `json:"revoked,omitempty"`
 
-	// Stored and Objects are what the account holds.
+	// Stored and Objects are what the account holds; Bin is what a
+	// OneDrive account's recycle bin holds besides, which counts against
+	// its space.
 	Stored  int64 `json:"stored"`
 	Objects int   `json:"objects"`
+	Bin     int64 `json:"bin,omitempty"`
 	// Counters are what it has served and the faults it injected.
 	Counters Counters `json:"counters"`
 }
@@ -149,7 +163,8 @@ type Counters struct {
 }
 
 // Expand expands the topology into accounts named for their kind and
-// number: s3-1, drive-2, disk-1. Keys and tokens follow from the name, so
+// number: s3-1, drive-2, onedrive-1, disk-1. Keys and tokens follow from
+// the name, so
 // they are the same at every start.
 func (t Topology) Expand(s3Endpoint, disks string) ([]Account, error) {
 	var out []Account
@@ -177,10 +192,17 @@ func (t Topology) Expand(s3Endpoint, disks string) ([]Account, error) {
 				if a.TokenLifetime == 0 {
 					a.TokenLifetime = Duration(10 * time.Minute)
 				}
+			case KindOneDrive:
+				a.Email = name + "@cloudsim.test"
+				a.RefreshToken = "M.C5" + derive(name, "refresh")
+				a.TokenLifetime = g.TokenLifetime
+				if a.TokenLifetime == 0 {
+					a.TokenLifetime = Duration(time.Hour)
+				}
 			case KindDisk:
 				a.Path = filepath.ToSlash(filepath.Join(disks, name))
 			default:
-				return nil, fmt.Errorf("topology: unknown kind %q (s3, drive, disk)", g.Kind)
+				return nil, fmt.Errorf("topology: unknown kind %q (s3, drive, onedrive, disk)", g.Kind)
 			}
 			out = append(out, a)
 		}

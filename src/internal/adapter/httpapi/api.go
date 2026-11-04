@@ -96,8 +96,10 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/accounts", a.addAccount)
 	auth("POST /api/accounts/test", a.testAccount)
 	auth("POST /api/accounts/google", a.startGoogle)
+	auth("POST /api/accounts/microsoft", a.startMicrosoft)
 	auth("POST /api/accounts/{name}/refresh", a.refreshAccount)
 	auth("POST /api/accounts/{name}/google", a.startGoogleAgain)
+	auth("POST /api/accounts/{name}/microsoft", a.startMicrosoftAgain)
 	auth("PUT /api/accounts/{name}/credentials", a.changeCredentials)
 	auth("POST /api/accounts/{name}/speedtest", a.speedTest)
 	auth("GET /api/performance", a.performance)
@@ -105,8 +107,11 @@ func (a *API) Handler() http.Handler {
 	auth("GET /api/accounts/{name}/traffic", a.traffic)
 	auth("DELETE /api/accounts/{name}", a.deleteAccount)
 	auth("GET /api/oauth/google/callback", a.googleCallback)
+	auth("GET /api/oauth/microsoft/callback", a.microsoftCallback)
 	auth("GET /api/settings/google", a.google)
 	auth("PUT /api/settings/google", a.setGoogle)
+	auth("GET /api/settings/microsoft", a.microsoft)
+	auth("PUT /api/settings/microsoft", a.setMicrosoft)
 
 	auth("GET /api/pool", a.pool)
 	auth("POST /api/pool", a.createPool)
@@ -963,11 +968,29 @@ func (a *API) startGoogle(w http.ResponseWriter, r *http.Request) {
 // googleCallback is where Google sends the browser back. It always
 // redirects to the web application, with the outcome in the fragment.
 func (a *API) googleCallback(w http.ResponseWriter, r *http.Request) {
+	signInCallback(w, r, "Google", func(state, code string) (server.Account, bool, error) {
+		return a.S.FinishGoogle(r.Context(), userOf(r).Name, state, code)
+	})
+}
+
+// microsoftCallback is where Microsoft sends the browser back, the same
+// way (ADR-0053).
+func (a *API) microsoftCallback(w http.ResponseWriter, r *http.Request) {
+	signInCallback(w, r, "Microsoft", func(state, code string) (server.Account, bool, error) {
+		return a.S.FinishMicrosoft(r.Context(), userOf(r).Name, state, code)
+	})
+}
+
+func signInCallback(w http.ResponseWriter, r *http.Request, who string, finish func(state, code string) (server.Account, bool, error)) {
 	q := r.URL.Query()
 	dest := "/#/accounts?"
 	if e := q.Get("error"); e != "" {
-		dest += "error=" + url.QueryEscape("Google sign-in was not completed: "+e)
-	} else if acct, again, err := a.S.FinishGoogle(r.Context(), userOf(r).Name, q.Get("state"), q.Get("code")); err != nil {
+		why := e
+		if d := q.Get("error_description"); d != "" && who == "Microsoft" {
+			why += ": " + d
+		}
+		dest += "error=" + url.QueryEscape(who+" sign-in was not completed: "+why)
+	} else if acct, again, err := finish(q.Get("state"), q.Get("code")); err != nil {
 		dest += "error=" + url.QueryEscape(err.Error())
 	} else if again {
 		dest += "signed_in=" + url.QueryEscape(acct.Name)
@@ -975,6 +998,40 @@ func (a *API) googleCallback(w http.ResponseWriter, r *http.Request) {
 		dest += "added=" + url.QueryEscape(acct.Name)
 	}
 	http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+
+func (a *API) startMicrosoft(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name  string `json:"name"`
+		Quota int64  `json:"quota"`
+	}
+	if decode(w, r, &body) {
+		u, err := a.S.StartMicrosoft(r.Context(), userOf(r).Name, body.Name, body.Quota)
+		a.respond(w, r, http.StatusOK, map[string]string{"url": u}, err)
+	}
+}
+
+// startMicrosoftAgain begins signing a OneDrive account in again
+// (ADR-0042).
+func (a *API) startMicrosoftAgain(w http.ResponseWriter, r *http.Request) {
+	u, err := a.S.StartMicrosoftAgain(r.Context(), userOf(r).Name, r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]string{"url": u}, err)
+}
+
+func (a *API) microsoft(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Microsoft(r.Context())
+	a.respond(w, r, http.StatusOK, v, err)
+}
+
+func (a *API) setMicrosoft(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ClientID     string    `json:"client_id"`
+		ClientSecret string    `json:"client_secret"`
+		Expires      time.Time `json:"expires"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, 0, nil, a.S.SetMicrosoft(r.Context(), body.ClientID, body.ClientSecret, body.Expires))
+	}
 }
 
 func (a *API) google(w http.ResponseWriter, r *http.Request) {

@@ -20,8 +20,8 @@ import (
 
 var ctx = context.Background()
 
-// bench is a simulator under test: its accounts, the control API and
-// Google on test servers, and S3 when the topology has S3 accounts. Only
+// bench is a simulator under test: its accounts, the control API, Google
+// and Microsoft on test servers, and S3 when the topology has S3 accounts. Only
 // one versitygw runs in a process, so tests that serve S3 do not run in
 // parallel.
 type bench struct {
@@ -31,7 +31,10 @@ type bench struct {
 	dir     string
 	control string
 	google  string
-	s3      string
+	// microsoft is where Microsoft's sign-in, Graph, uploads and downloads
+	// are served.
+	microsoft string
+	s3        string
 }
 
 func start(t *testing.T, groups ...Group) *bench {
@@ -54,7 +57,10 @@ func start(t *testing.T, groups ...Group) *bench {
 	google := httptest.NewServer(sim.GoogleHandler())
 	t.Cleanup(google.Close)
 	sim.SetGoogleBase(google.URL)
-	b.control, b.google = control.URL, google.URL
+	microsoft := httptest.NewServer(sim.MicrosoftHandler())
+	t.Cleanup(microsoft.Close)
+	sim.SetMicrosoftBase(microsoft.URL)
+	b.control, b.google, b.microsoft = control.URL, google.URL, microsoft.URL
 	for _, g := range groups {
 		if g.Kind != KindS3 {
 			continue

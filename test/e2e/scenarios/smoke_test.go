@@ -39,10 +39,11 @@ func TestSmokeS3Rclone(t *testing.T) { bench.Smoke(t, bench.S3Rclone(t)) }
 
 // TestSmokeDataReachesTheClouds: once nothing waits to go up, every cloud
 // account holds some of the data, by TritonDrive's count and by cloudsim's,
-// and cloudsim answered TritonDrive's requests to every S3 and Drive account.
+// and cloudsim answered TritonDrive's requests to every S3, Drive and
+// OneDrive account.
 func TestSmokeDataReachesTheClouds(t *testing.T) {
 	ctx := context.Background()
-	res := runner.Result{Scenario: t.Name(), Protocol: "clouds", Client: "tritond"}
+	res := runner.Result{Scenario: t.Name(), Group: "smoke", Protocol: "clouds", Client: "tritond"}
 	defer func() {
 		res.Passed = !t.Failed()
 		bench.Results.Add(res)

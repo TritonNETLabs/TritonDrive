@@ -23,7 +23,7 @@ import {
 } from "../components";
 import { formatAgo, formatBytes, parseSize } from "../format";
 import { AccountSpeed, usePerformance } from "../speed";
-import { TroubleBadge, troubleOf, troubleText } from "../trouble";
+import { TroubleBadge, oauthProviders, secretRefused, troubleOf, troubleText } from "../trouble";
 import { TodayLine, restText } from "./Space";
 import { TrafficDialog } from "./Traffic";
 
@@ -55,7 +55,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const providerOf = (a: Account) => providers.data?.find((p) => p.id === a.provider);
   /** renew is how an account gets new credentials, if it can (ADR-0042). */
   const renew = (a: Account) => {
-    if (a.provider === "gdrive") return { label: "Sign in again", icon: LogIn, onSelect: () => signInAgain(a) };
+    if (oauthProviders.includes(a.provider)) return { label: "Sign in again", icon: LogIn, onSelect: () => signInAgain(a) };
     if (providerOf(a)?.fields?.some((f) => f.credential)) return { label: a.provider === "s3" ? "Change key" : "Change credentials", icon: KeyRound, onSelect: () => setRekeying(a) };
     return null;
   };
@@ -63,14 +63,14 @@ export function Accounts({ query }: { query: URLSearchParams }) {
   const signInAgain = async (a: Account) => {
     setError(null);
     try {
-      const { url } = await api.startGoogleAgain(a.name);
+      const { url } = a.provider === "onedrive" ? await api.startMicrosoftAgain(a.name) : await api.startGoogleAgain(a.name);
       window.location.assign(url);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  // A Google account that reports no limit is added after the sign-in;
+  // A Google or Microsoft account that reports no limit is added after the sign-in;
   // its size is asked for at once (ADR-0014).
   const [askedSize, setAskedSize] = useState(false);
   const addedAccount = accounts.data?.find((a) => a.name === added);
@@ -120,7 +120,7 @@ export function Accounts({ query }: { query: URLSearchParams }) {
             </Button>
           }
         >
-          Google Drive accounts, S3-compatible buckets, or local folders. Then combine them into a storage pool.
+          Google Drive and OneDrive accounts, S3-compatible buckets, or local folders. Then combine them into a storage pool.
         </Empty>
       )}
       {accounts.data && accounts.data.length > 0 && (
@@ -158,6 +158,11 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   <span className="muted small">{a.total > 0 ? `${formatBytes(a.used)} of ${formatBytes(a.total)} used` : `${formatBytes(a.used)} used`}</span>
                 </div>
                 <CapacityMeter total={a.total} used={a.used} pool={a.in_pool ? a.stored : 0} />
+                {(a.bin ?? 0) > 0 && (
+                  <div className="muted small" style={{ marginTop: 6 }}>
+                    {formatBytes(a.bin!)} of the used space is in the recycle bin. Microsoft empties it after 30 days.
+                  </div>
+                )}
               </div>
               <div className="facts">
                 <div>
@@ -194,11 +199,17 @@ export function Accounts({ query }: { query: URLSearchParams }) {
                   tone={troubleOf(a)!.tone === "bad" ? "bad" : "warn"}
                   action={
                     a.problem?.kind === "refused" &&
-                    renew(a) && (
-                      <Button size="sm" icon={renew(a)!.icon} onClick={renew(a)!.onSelect}>
-                        {renew(a)!.label}
+                    (secretRefused(a) ? (
+                      <Button size="sm" icon={KeyRound} onClick={() => (window.location.hash = "#/settings")}>
+                        Open Settings
                       </Button>
-                    )
+                    ) : (
+                      renew(a) && (
+                        <Button size="sm" icon={renew(a)!.icon} onClick={renew(a)!.onSelect}>
+                          {renew(a)!.label}
+                        </Button>
+                      )
+                    ))
                   }
                 >
                   {troubleText(a)}
@@ -509,13 +520,16 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
   const allHelp =
     provider.id === "gdrive"
       ? `As much as Google reports free, less 2% (at least 1 GB) kept for the owner. If Google reports no limit, you'll be asked for a size. ${workspace}`
-      : "As much as the account reports free, less 2% (at least 1 GB) kept for the owner.";
+      : provider.id === "onedrive"
+        ? "As much as Microsoft reports free, less 2% (at least 1 GB) kept for the owner. The account's Outlook.com mail uses the same space."
+        : "As much as the account reports free, less 2% (at least 1 GB) kept for the owner.";
+  const who = provider.id === "onedrive" ? "Microsoft" : "Google";
   const test = () => act.run(async () => setProbe(await api.testAccount(provider.id, values())));
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (provider.oauth) {
       await act.run(async () => {
-        const { url } = await api.startGoogle(name.trim(), limit());
+        const { url } = provider.id === "onedrive" ? await api.startMicrosoft(name.trim(), limit()) : await api.startGoogle(name.trim(), limit());
         window.location.assign(url);
       });
       return;
@@ -527,7 +541,7 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
     <Modal title={`Add ${provider.label}`} description={provider.description} icon={providerIcon(provider.id)} onClose={onClose}>
       <form onSubmit={submit}>
         <div className="modal-body">
-          <TextField label="Account name" value={name} onChange={setName} required autoFocus placeholder="gdrive-alex" help="A short name for this account. It can't be changed later." />
+          <TextField label="Account name" value={name} onChange={setName} required autoFocus placeholder={provider.id === "onedrive" ? "onedrive-alex" : "gdrive-alex"} help="A short name for this account. It can't be changed later." />
           {(provider.fields ?? []).map((f) =>
             f.kind === "bool" ? (
               <Checkbox key={f.key} label={f.label} help={f.help} checked={settings[f.key] === "true"} onChange={(v) => set(f.key, v ? "true" : "false")} />
@@ -554,7 +568,7 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
             allHelp={allHelp}
             sizeHelp={`${provider.label} reports no size, so set how much TritonDrive may store in the account, for example 500 GB.`}
           />
-          {provider.oauth && <Alert>You'll be sent to Google to sign in and allow access, then brought back here.</Alert>}
+          {provider.oauth && <Alert>You'll be sent to {who} to sign in and allow access, then brought back here.</Alert>}
           {probe && (
             <Alert tone="ok" title="Connected.">
               {probe.total > 0 ? `${formatBytes(probe.free)} free of ${formatBytes(probe.total)}.` : "It reports no size, so the pool needs one."}
@@ -573,7 +587,7 @@ export function AddAccount({ providers, onClose, onAdded }: { providers: Provide
             </Button>
           )}
           <Button variant="primary" loading={act.busy}>
-            {provider.oauth ? "Sign in with Google" : "Add account"}
+            {provider.oauth ? `Sign in with ${who}` : "Add account"}
           </Button>
         </div>
       </form>

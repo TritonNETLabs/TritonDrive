@@ -852,7 +852,7 @@ func states(t *testing.T, s systemstore.Store) {
 		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o1", UserID: uid, Name: "drive", Quota: 5, Expires: t0.Add(time.Minute)}, t0); err != nil {
 			return err
 		}
-		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o2", UserID: uid, Name: "drive", Again: true, Expires: t0.Add(time.Minute)}, t0); err != nil {
+		if err := tx.PutOAuthState(systemstore.OAuthState{State: "o2", UserID: uid, Name: "drive", Again: true, Provider: "onedrive", Expires: t0.Add(time.Minute)}, t0); err != nil {
 			return err
 		}
 		if err := tx.PutSSOState(systemstore.SSOState{State: "s1", Nonce: "n", Verifier: "v", Reauth: true, ReturnTo: "settings", Created: t0, Expires: t0.Add(time.Minute)}, t0); err != nil {
@@ -876,10 +876,10 @@ func states(t *testing.T, s systemstore.Store) {
 		l, err = tx.TakeLoginLink([]byte("l1"))
 		return err
 	})
-	if o.Owner != "admin" || o.UserID != uid || o.Name != "drive" || o.Quota != 5 || !o.Expires.Equal(t0.Add(time.Minute)) || o.Again {
+	if o.Owner != "admin" || o.UserID != uid || o.Name != "drive" || o.Quota != 5 || !o.Expires.Equal(t0.Add(time.Minute)) || o.Again || o.Provider != "gdrive" {
 		t.Errorf("OAuth state = %+v", o)
 	}
-	if again.Name != "drive" || !again.Again {
+	if again.Name != "drive" || !again.Again || again.Provider != "onedrive" {
 		t.Errorf("OAuth state signing in again = %+v", again)
 	}
 	if sso.Nonce != "n" || sso.Verifier != "v" || !sso.Reauth || sso.ReturnTo != "settings" || !sso.Created.Equal(t0) {

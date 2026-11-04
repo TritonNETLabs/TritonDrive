@@ -24,7 +24,7 @@ export function Dashboard() {
   }
   const { accounts, pool, volumes, shares } = data;
   const steps = [
-    { done: accounts.length > 0, title: "Register your cloud storage accounts", hint: "Google Drive, S3-compatible buckets, or local folders.", href: "#/accounts", cta: "Add accounts" },
+    { done: accounts.length > 0, title: "Register your cloud storage accounts", hint: "Google Drive, OneDrive, S3-compatible buckets, or local folders.", href: "#/accounts", cta: "Add accounts" },
     { done: pool.exists, title: "Create the storage pool", hint: "Combine the accounts into one pool with redundancy.", href: "#/pool", cta: "Create pool" },
     { done: volumes.length > 0, title: "Create a volume", hint: "Choose how many account failures it should survive.", href: "#/volumes", cta: "Create volume" },
     { done: shares.length > 0, title: "Share a folder", hint: "Map it as a network drive over WebDAV, or use SFTP.", href: "#/shares", cta: "Create share" },

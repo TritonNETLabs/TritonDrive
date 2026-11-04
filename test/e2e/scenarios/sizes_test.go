@@ -10,8 +10,9 @@ import (
 )
 
 // TestSmokeAccountsHaveASize: every account in the pool has a size the
-// pool can count -- the disks report theirs, and the S3 and Drive accounts,
-// which report none, were added with the topology's -- and TritonDrive
+// pool can count -- the disks and the OneDrive account report theirs, and
+// the S3 and Drive accounts, which report none, were added with the
+// topology's -- and TritonDrive
 // refuses an S3 account without one, and clearing the size of an account
 // that reports none (ADR-0014).
 func TestSmokeAccountsHaveASize(t *testing.T) {
@@ -35,12 +36,13 @@ func TestSmokeAccountsHaveASize(t *testing.T) {
 			r.Fatalf("%s is not in the pool", c.Name)
 		}
 		r.T.Logf("%s: the provider reports %s, the pool may store %s", c.Name, mib(a.Total), mib(a.Quota))
+		reports := c.Kind == "disk" || c.Kind == "onedrive"
 		switch {
 		case a.NeedsSize:
 			r.Errorf("%s has no size", c.Name)
-		case c.Kind == "disk" && (a.Total <= 0 || a.Quota != 0):
-			r.Errorf("disk %s: reports %d, the pool may store %d; want its size, and all of it", c.Name, a.Total, a.Quota)
-		case c.Kind != "disk" && (a.Total != 0 || a.Quota != c.Size || c.Size == 0):
+		case reports && (a.Total <= 0 || a.Quota != 0):
+			r.Errorf("%s %s: reports %d, the pool may store %d; want its size, and all of it", c.Kind, c.Name, a.Total, a.Quota)
+		case !reports && (a.Total != 0 || a.Quota != c.Size || c.Size == 0):
 			r.Errorf("%s %s: reports %d, the pool may store %d; want no size reported, and the topology's %d", c.Kind, c.Name, a.Total, a.Quota, c.Size)
 		}
 		if c.Kind == "s3" && s3 == nil {

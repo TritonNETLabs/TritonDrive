@@ -125,6 +125,11 @@ func damage(st store, fault string, sel Selection) (Damage, error) {
 			}
 		}
 	}
+	// A store with more than its objects -- OneDrive's folders and recycle
+	// bin -- is emptied of it too.
+	if e, ok := st.(interface{ emptied() error }); ok && d.Fault == FaultWipe {
+		return d, e.emptied()
+	}
 	return d, nil
 }
 

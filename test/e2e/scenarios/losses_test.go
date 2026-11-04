@@ -20,7 +20,7 @@ import (
 
 // The losses suite (run.sh losses, topologies/losses.yaml; PLAN.md, phase
 // 4): what the clouds lose, damage and refuse, and TritonDrive killed.
-// Seven accounts hold a volume of the parity profile -- two data shards
+// Eight accounts hold a volume of the parity profile -- two data shards
 // and one parity a block, each on another account -- so one account can be
 // lost.
 //
@@ -452,6 +452,95 @@ func TestLossS3CredentialsRevoked(t *testing.T) {
 	}
 	renewed(r, name, written)
 	alerted(r, hook, "Fixed: Account "+name+" works again", back, name+" was given its new key", 2*time.Minute)
+}
+
+// TestLossOneDriveSignInRevoked: the owner of a OneDrive account removes
+// TritonDrive's access at Microsoft, and its refresh tokens stop working
+// for good, as Drive's do when Google revokes them. The pool page says
+// Microsoft refuses it (ADR-0041); files go on being written to the others,
+// and the data set reads. Refreshing the account does not end it. Signed
+// in again as itself, the Microsoft account TritonDrive suggests, it is
+// healthy at once, the files written meanwhile read, and it takes new data
+// again (ADR-0042, ADR-0053). The administrators are told it refuses its
+// sign-in, then "Fixed:", each measured (ADR-0050).
+func TestLossOneDriveSignInRevoked(t *testing.T) {
+	r, set := lossStart(t, "onedrive-1 revoked")
+	const name = "onedrive-1"
+	own, err := r.B.CloudAccount(r.Ctx, name)
+	if err != nil {
+		r.Fatalf("%s: %v", name, err)
+	}
+	hook := alertHook(r)
+	revoked := time.Now()
+	if err := r.B.Revoke(r.Ctx, name, true); err != nil {
+		r.Fatalf("revoking %s: %v", name, err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			bench.SignInOneDriveAgain(context.Background(), name, "")
+		}
+	})
+	written := refused(r, set, name)
+	refusedAlert(r, hook, name, revoked, "Microsoft refuses TritonDrive's access to it.")
+
+	back := time.Now()
+	hint, err := r.B.SignInOneDriveAgain(r.Ctx, name, "")
+	if err != nil {
+		r.Fatalf("signing %s in again: %v", name, err)
+	}
+	if hint != own.Email {
+		r.Errorf("signing %s in again, TritonDrive suggests the Microsoft account %q, not its own, %s", name, hint, own.Email)
+	}
+	renewed(r, name, written)
+	alerted(r, hook, "Fixed: Account "+name+" works again", back, name+" was signed in again", 2*time.Minute)
+}
+
+// TestLossMicrosoftClientSecretExpired: the client secret of the Microsoft
+// app TritonDrive signs OneDrive accounts in with expires -- two years at
+// most after it was made -- and its administrator adds a new one in
+// Microsoft Entra. Microsoft refuses the old one, so once a OneDrive
+// account's access token runs out TritonDrive gets no other. The pool page
+// says Microsoft refuses the app's secret, and the administrators are told
+// to enter a new one in Settings; files go on being written to the others,
+// and the data set reads. Refreshing the account does not end it. The new
+// secret entered in Settings, the account is healthy at once, with no new
+// sign-in; the files written meanwhile read, it takes new data again, and
+// the administrators are told it works again (ADR-0053).
+func TestLossMicrosoftClientSecretExpired(t *testing.T) {
+	r, set := lossStart(t, "the Microsoft app's secret expired")
+	const name = "onedrive-1"
+	hook := alertHook(r)
+	expired := time.Now()
+	app, err := r.B.NewMicrosoftSecret(r.Ctx)
+	if err != nil {
+		r.Fatalf("a new secret for the Microsoft app: %v", err)
+	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			bench.SetMicrosoftApp(context.Background(), app)
+		}
+	})
+	// The access token TritonDrive holds lasts a minute (losses.yaml).
+	r.Measure("until the access token runs out", 0, 0, func() (runner.Ops, error) {
+		select {
+		case <-r.Ctx.Done():
+			return nil, r.Ctx.Err()
+		case <-time.After(70 * time.Second):
+			return nil, nil
+		}
+	})
+	written := refused(r, set, name)
+	if a, _ := health(r).Account(name); a.Problem == nil || !strings.Contains(a.Problem.Message, "client secret") {
+		r.Errorf("the pool page does not say Microsoft refuses the app's secret: %+v", a.Problem)
+	}
+	refusedAlert(r, hook, name, expired, "Microsoft refuses the app's client secret")
+
+	back := time.Now()
+	if err := r.B.SetMicrosoftApp(r.Ctx, app); err != nil {
+		r.Fatalf("entering the new secret: %v", err)
+	}
+	renewed(r, name, written)
+	alerted(r, hook, "Fixed: Account "+name+" works again", back, "the new secret was entered", 2*time.Minute)
 }
 
 // refused checks TritonDrive works on without an account the provider

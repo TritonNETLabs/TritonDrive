@@ -39,7 +39,7 @@ everything else is set up in the web application and kept in the
 | `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
-| `TD_PUBLIC_URL` | none | How people reach the node; needed for Google sign-in and an identity provider |
+| `TD_PUBLIC_URL` | none | How people reach the node; needed for Google and Microsoft sign-in and an identity provider |
 | `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR`. Only at the Automatic security level |
 | `TD_SECURITY_LEVEL` | none: chosen in the web app | How TritonDrive unlocks after a restart: `automatic`, `network`, `admin` or `recovery` ([Security level](#security-level-unlocking-after-a-restart)). Set here, the web app can't change it |
 | `TD_UNLOCK_ALSO` | neither | Who else may unlock it, at `network` and `admin`: `services`, `users`, or both, comma-separated |
@@ -153,15 +153,49 @@ rescues a forgotten password.
        while it was in *Testing* may still end after 7 days.
      - **Google Workspace:** an *Internal* consent screen, for your
        organisation's accounts only, has no 7-day limit either.
+   - **OneDrive** (personal Microsoft accounts): first, in *Settings*, under
+     *OneDrive sign-in*, enter a Microsoft app (ADR-0053). To make one:
+     1. Sign in to the Microsoft Entra admin center (entra.microsoft.com).
+        You need a directory to register the app in; a free Azure account
+        has one.
+     2. *App registrations → New registration*. The name is up to you:
+        OneDrive names TritonDrive's folder after it. *Supported account
+        types*: *Personal Microsoft accounts only*. *Redirect URI*: platform
+        *Web*, the address Settings shows
+        (`<TD_PUBLIC_URL>/api/oauth/microsoft/callback`). Microsoft takes
+        `http://` only for `localhost`; anywhere else use `https://`.
+     3. *Certificates & secrets → New client secret*. Choose how long it
+        lasts: 24 months at most. Copy its *Value*, not its *Secret ID*.
+        Microsoft shows the value only once.
+     4. In TritonDrive's Settings, enter the *Application (client) ID*
+        from the app's *Overview*, the secret's value, and the date it
+        expires.
+
+     Then add each account by signing in with its Microsoft account.
+     TritonDrive asks only for its own folder. The account's owner sees it
+     in their OneDrive as *Apps → (the app's name)*: ask them not to move or
+     delete it. TritonDrive cannot see their other files.
+     - **The secret expires.** 14 days before, an alert says so. Make a new
+       secret in the same place and enter it in Settings. Every OneDrive
+       account takes it at once, with no new sign-in. Once the old one has
+       expired, OneDrive accounts stop until you do.
+     - **Microsoft 365 Family** gives each of its six people 1 TB. Each
+       account is a failure domain of its own, but all six hang on one
+       payment. If the plan lapses, all six drop to 5 GB at once: each is
+       then full, and takes no new data. Keep enough other accounts in the
+       pool for the volumes' protection without them, or renew in time.
+       Microsoft says it may delete the files of an account that stays
+       over its space for months.
+     - The space is shared with the account's Outlook.com mail.
    - **S3-compatible**: endpoint, bucket, access key and secret, and the
      most the pool may store in the bucket: S3 cannot say how much a bucket
      holds. *Test connection* shows whether it works.
    - **Folder**: a directory as the container sees it — mount disks into the
      container (see `deployments/compose.yaml`).
-   Each account shows its capacity, used and free space. For Google Drive
-   and folders the pool may use **all the space the account has free**, less
-   2% (at least 1 GB) kept for its owner, or **up to a size** you set; change
-   it later under the account's *Limits*. An account that reports no size --
+   Each account shows its capacity, used and free space. For Google Drive,
+   OneDrive and folders the pool may use **all the space the account has
+   free**, less 2% (at least 1 GB) kept for its owner, or **up to a size**
+   you set; change it later under the account's *Limits*. An account that reports no size --
    S3, or a Google account with unlimited storage, which TritonDrive asks
    about right after the sign-in -- needs a size, and joins the pool only
    with one (ADR-0038). A Google Workspace account reports its whole
@@ -989,16 +1023,22 @@ removed until no volume uses it.
   a copy; the repair worker is restoring them) or *Needs attention* (an
   account is unreachable, full or refuses its credentials; its card says
   which).
-- **An account refuses its credentials** -- *Sign-in refused* or *Key
-  refused* on its card. TritonDrive goes on without it: new data goes to the
-  other accounts, and what it holds is read from them. Google ends a sign-in
-  when its user removes the app's access, and, while the OAuth client's
-  consent screen is in *Testing*, after 7 days (publish it: see *Setting up
-  the NAS*); S3 refuses a key that was deactivated or replaced. Give the
-  account new credentials from its card or its menu (ADR-0042):
+- **An account refuses its credentials** -- *Sign-in refused*, *Key
+  refused* or *App secret refused* on its card. TritonDrive goes on without
+  it: new data goes to the other accounts, and what it holds is read from
+  them. Google ends a sign-in when its user removes the app's access, and,
+  while the OAuth client's consent screen is in *Testing*, after 7 days
+  (publish it: see *Setting up the NAS*); Microsoft when its user removes
+  the app's access; S3 refuses a key that was deactivated or replaced. Give
+  the account new credentials from its card or its menu (ADR-0042):
   - **Google Drive**: *Sign in again*, as the same Google account --
     TritonDrive suggests it. Another Google account is refused: it is other
     storage, to add as an account of its own.
+  - **OneDrive**: *Sign in again*, as the same Microsoft account, in the
+    same way. *App secret refused* needs no new sign-in: the Microsoft
+    app's secret expired or was replaced. Enter a new one in Settings,
+    under *OneDrive sign-in*; *Open Settings* on the card goes there
+    (ADR-0053).
   - **S3**: *Change key*: the new access key and secret, for the same
     bucket. TritonDrive checks the key reaches the bucket and sees the
     pool's data there before it keeps it.
@@ -1014,7 +1054,11 @@ removed until no volume uses it.
   refuses to drain below what the volumes' profiles need.
 - **Space**: deleted files' blocks are kept for at least three snapshot
   intervals (ADR-0013), then deleted -- or, if a volume snapshot saw them,
-  until the last such snapshot is deleted.
+  until the last such snapshot is deleted. On OneDrive TritonDrive deletes
+  for good, so nothing it deletes fills the recycle bin. Where OneDrive
+  refuses that, what it deletes goes to the bin, which counts as used
+  space until Microsoft empties it, 30 days on. The account's card says
+  how much the bin holds.
 
 ## Alerts
 
@@ -1030,8 +1074,11 @@ it noticing the problem, and again each day until fixed:
 - **TritonDrive is locked** after a restart. At *Your network*, only once
   it has asked the Tang servers and they couldn't unlock it.
 - **Some files can't be read**: too few copies of their data are left.
-- **An account refuses its sign-in**: Google ended TritonDrive's access, or
-  an S3 key was replaced.
+- **An account refuses its sign-in**: Google or Microsoft ended
+  TritonDrive's access, the Microsoft app's secret expired, or an S3 key
+  was replaced.
+- **The Microsoft app's secret has expired**, while there are OneDrive
+  accounts.
 - **The pool's records aren't being saved**: no metadata snapshot reached
   the accounts for 2 hours. Those records are what bring the pool back on
   a new machine.
@@ -1042,6 +1089,7 @@ Warnings go out once:
 - The pool, or a volume, is 90% full.
 - Some data has had fewer copies than it should for an hour.
 - A Tang server hasn't answered for 15 minutes, or its keys changed.
+- The Microsoft app's secret expires within 14 days.
 - A check, repair or clean-up has kept failing for an hour.
 
 When a problem goes, you get "Fixed: …". For 10 minutes after a restart,
@@ -1136,7 +1184,9 @@ can use: every block needs room in several accounts at once.
   stored without that account's piece, and completed when the account
   takes data again. An account that keeps refusing uploads -- its owner's
   own uploads count against Google's limit too -- rests the same way, for
-  up to an hour at a time. Rebalancing stops at 90% of a limit, keeping the
+  up to an hour at a time. OneDrive accounts start with no limits:
+  Microsoft publishes none for personal accounts, and slows down one that
+  sends too much, which TritonDrive waits out. Rebalancing stops at 90% of a limit, keeping the
   rest for your files, and goes on the next UTC day.
 - **Traffic**: each account card shows what it moved today, and *Traffic
   history* shows it by day -- uploads and downloads, the part TritonDrive

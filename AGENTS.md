@@ -28,7 +28,8 @@ ordinary NAS protocols.
 All four layers work end to end (November 2026); `tritond` is a usable NAS.
 
 - **Layer 1 (the pool)**: `docs/architecture/layer1.md`, R1–R15. Providers:
-  `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014).
+  `memory` (mock), `folder`, `s3`, `gdrive` (ADR-0014), `onedrive`
+  (ADR-0053).
 - **Layer 2 (encryption)**: `docs/architecture/layer2.md`, L2-R1–R11. Local
   and mock KEKs, kept in key slots and rotated from Settings (ADR-0044);
   private volumes with keys of their own (ADR-0045), opened by service
@@ -345,6 +346,27 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `changeVolumeKey` to re-wrap. Web: *Change protection*, *Rename* and
   *Make private* on `pages/Volumes.tsx`'s cards. The bench's
   `runner/volumes.go`.
+- **OneDrive** (ADR-0053): `backend/onedrive`, over Microsoft Graph, for
+  personal accounts (the `/consumers` authority), in the app's folder
+  (`Files.ReadWrite.AppFolder`): 256 folders by a hash of the name, one
+  request up to 4 MiB and upload sessions of 10 MiB pieces above it, reads
+  through the download address, `permanentDelete` falling back to the
+  recycle bin (`backend.Usage.Bin`, `ProviderBin`, the account's `bin`).
+  Microsoft replaces the refresh token at each use: the driver's
+  `savingSource` hands each new one to `backend.Config.SaveSettings`, which
+  `server.saveSettings` keeps only where the account still holds the old
+  one. Google's and Microsoft's sign-ins share `server/signin.go` (`signIn`:
+  `googleSignIn`, `microsoftSignIn`); Google's routes are unchanged,
+  Microsoft's are `/api/accounts/microsoft`,
+  `/api/accounts/{name}/microsoft`, `/api/oauth/microsoft/callback` and
+  `/api/settings/microsoft`. The app's secret: its expiry from Settings,
+  `microsoftSecretAlert` 14 days before, `onedrive.SecretRefused` in a
+  refused one's error, and `newSecret` giving a new one to every account,
+  each checked (`checkAccount`). Web: *OneDrive sign-in* in
+  `pages/Settings.tsx`, `secretRefused` in `trouble.tsx`. cloudsim's
+  Microsoft (`cloudsim/microsoft.go`, `onedrive.go`) replaces refresh
+  tokens, lapses old ones, replaces the secret and refuses permanent
+  deletes (`recycle_only`).
 - Not done yet, in rough priority order:
   - **Key slots, what is left** (ADR-0044, ADR-0049): a TPM, two secrets
     needed together (Shamir), a *Lock now* button, disk encryption for the
@@ -359,6 +381,11 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   - **Users, what is left** (ADR-0051): locking an account after wrong
     passwords and limits on tries; restores for users; a switch to keep
     one user out of the web app.
+  - **OneDrive, what is left** (ADR-0053): checking four things against a
+    real personal account -- whether an upload makes a missing folder,
+    whether `permanentDelete` works on free accounts, whether *used*
+    includes the recycle bin, and how big a one-request upload may be;
+    work and school accounts; a certificate instead of a client secret.
   - A **server database driver** (PostgreSQL) and what multi-node needs
     beyond it: shared per-file locks, cache coherence, one maintenance
     leader (ADR-0016), and nodes telling each other of changes, since each
@@ -393,14 +420,14 @@ sh test/e2e/run.sh smoke                                                 # the e
 E2E_SCALE=0.05 sh test/e2e/run.sh speed                                  # speed and browsing, quick (make e2e-speed: under two hours)
 sh test/e2e/run.sh pool                                                  # rebalancing and daily limits on Drive accounts that fill up (make e2e-pool: about five minutes)
 sh test/e2e/run.sh k8s                                                   # the CSI driver in a kind cluster (make e2e-k8s: about ten minutes)
-sh test/e2e/run.sh conformance                                           # the S3 and Drive drivers against cloudsim
+sh test/e2e/run.sh conformance                                           # the S3, Drive and OneDrive drivers against cloudsim
 ```
 
 The end-to-end bench (`test/e2e/`, its README and PLAN.md) is a Go module
 of its own: TritonDrive from the outside, a container built from the
 checkout, cloudsim's simulated accounts (S3 on an embedded versitygw over
-its file-system backend; Google Drive and Google's OAuth, served for
-Google's own host names from a test CA; disks as folders; every condition,
+its file-system backend; Google Drive and Google's OAuth, OneDrive and
+Microsoft's sign-in, served for their own host names from a test CA; disks as folders; every condition,
 outage and data fault through its control API and `cloudsim` command), and
 a privileged client container running the scenarios with real clients. Keep
 it free of TritonDrive's imports. The client has Docker's socket so the

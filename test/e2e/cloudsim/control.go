@@ -13,7 +13,7 @@ import (
 )
 
 // Handler is the control API. A target is an account's name, a kind (s3,
-// drive, disk) for all of that kind, or "all".
+// drive, onedrive, disk) for all of that kind, or "all".
 //
 //	GET    /healthz
 //	GET    /accounts                         every account, with state and counters
@@ -24,12 +24,17 @@ import (
 //	PUT    /accounts/{target}/outage         {"for": "30s", "mode": "refuse|hang|error"} or {"until": ...}
 //	DELETE /accounts/{target}/outage
 //	PUT    /accounts/{target}/revoked        refuse the credentials: an S3 key made inactive,
-//	                                         a Drive account's grant revoked for good
-//	DELETE /accounts/{target}/revoked        an S3 key active again; a Drive account signs in again instead
+//	                                         a Drive or OneDrive account's access removed for good
+//	DELETE /accounts/{target}/revoked        an S3 key active again; a Drive or OneDrive account
+//	                                         signs in again instead
+//	POST   /accounts/{target}/lapse          {"before": time}: OneDrive refresh tokens issued before then
+//	                                         lapse, as Microsoft's do 90 days on; no body for now
 //	POST   /accounts/{name}/keys             a new S3 access key, the old one deleted
 //	POST   /accounts/{target}/damage/{fault} delete|corrupt|truncate|stale|wipe, a Selection as the body
 //	DELETE /counters                         zero every account's counters
 //	GET    /google                           the OAuth client and Google's URLs
+//	GET    /microsoft                        the Microsoft app, its secret, and Microsoft's URLs
+//	POST   /microsoft/secret                 the app's secret expires; the app gets a new one
 //	GET    /metrics                          Prometheus metrics
 func (s *Sim) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -97,6 +102,10 @@ func (s *Sim) Handler() http.Handler {
 				case a.Kind == KindDrive:
 					// A revoked grant stays revoked, as Google's do: the
 					// account's user signs in again for a new one.
+				case a.Kind == KindOneDrive && v:
+					s.microsoft.revoke(a)
+				case a.Kind == KindOneDrive:
+					// As Drive's: the account signs in again.
 				default:
 					a.mu.Lock()
 					a.revoked = v
@@ -108,6 +117,24 @@ func (s *Sim) Handler() http.Handler {
 	}
 	mux.HandleFunc("PUT /accounts/{target}/revoked", revoke(true))
 	mux.HandleFunc("DELETE /accounts/{target}/revoked", revoke(false))
+	mux.HandleFunc("POST /accounts/{target}/lapse", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Before time.Time `json:"before"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		if in.Before.IsZero() {
+			in.Before = time.Now()
+		}
+		s.each(w, r, func(a *account) error {
+			if a.Kind != KindOneDrive {
+				return fmt.Errorf("only OneDrive refresh tokens lapse")
+			}
+			s.microsoft.lapse(a, in.Before)
+			return nil
+		})
+	})
 	mux.HandleFunc("POST /accounts/{name}/keys", func(w http.ResponseWriter, r *http.Request) {
 		a, ok := s.account(r.PathValue("name"))
 		if !ok {
@@ -155,6 +182,8 @@ func (s *Sim) Handler() http.Handler {
 		reply(w, http.StatusOK, reports(s.accounts))
 	})
 	mux.HandleFunc("GET /google", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, s.Google()) })
+	mux.HandleFunc("GET /microsoft", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, s.Microsoft()) })
+	mux.HandleFunc("POST /microsoft/secret", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, s.newSecret()) })
 	mux.HandleFunc("GET /metrics", s.metrics)
 	return mux
 }
@@ -170,7 +199,7 @@ func (s *Sim) targets(t string) ([]*account, error) {
 			out = append(out, a)
 		}
 	}
-	if len(out) == 0 && t != KindS3 && t != KindDrive && t != KindDisk {
+	if len(out) == 0 && t != KindS3 && t != KindDrive && t != KindOneDrive && t != KindDisk {
 		return nil, fmt.Errorf("no account %q", t)
 	}
 	return out, nil
@@ -288,6 +317,9 @@ func (s *Sim) metrics(w http.ResponseWriter, r *http.Request) {
 	family("cloudsim_sent_bytes_total", "counter", "Bytes downloaded from the account.", func(a Account) (float64, bool) { return float64(a.Counters.BytesOut), served(a) })
 	family("cloudsim_stored_bytes", "gauge", "Bytes the account stores.", func(a Account) (float64, bool) { return float64(a.Stored), true })
 	family("cloudsim_objects", "gauge", "Objects the account stores.", func(a Account) (float64, bool) { return float64(a.Objects), true })
+	family("cloudsim_recycle_bin_bytes", "gauge", "Bytes a OneDrive account's recycle bin holds.", func(a Account) (float64, bool) {
+		return float64(a.Bin), a.Kind == KindOneDrive
+	})
 	family("cloudsim_up", "gauge", "1 unless the account is in an outage or its credentials are revoked.", func(a Account) (float64, bool) {
 		if a.Outage != nil || a.Revoked {
 			return 0, true

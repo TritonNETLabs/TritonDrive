@@ -670,11 +670,11 @@ func TestCertificates(t *testing.T) {
 	sctx, cancel := context.WithCancel(ctx)
 	at := make(chan net.Addr, 1)
 	stopped := make(chan error, 1)
-	go func() { stopped <- b.sim.ServeGoogle(sctx, "127.0.0.1:0", cfg, func(a net.Addr) { at <- a }) }()
+	go func() { stopped <- b.sim.ServeClouds(sctx, "127.0.0.1:0", cfg, func(a net.Addr) { at <- a }) }()
 	defer func() {
 		cancel()
 		if err := <-stopped; err != nil {
-			t.Errorf("ServeGoogle: %v", err)
+			t.Errorf("ServeClouds: %v", err)
 		}
 	}()
 	addr := (<-at).String()

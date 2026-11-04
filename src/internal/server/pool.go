@@ -263,6 +263,7 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 		cfg.Backends = append(cfg.Backends, backend.Config{
 			Name: a.Name, Provider: a.Provider, Domain: a.Domain, Settings: settings, Quota: a.Quota, Drain: a.Draining,
 			DailyUpload: a.DailyUpload, DailyDownload: a.DailyDownload, AutoRebalance: a.AutoRebalance,
+			SaveSettings: s.saveSettings(a.Name),
 		})
 	}
 	return cfg, nil

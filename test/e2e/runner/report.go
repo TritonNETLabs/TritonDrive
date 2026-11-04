@@ -188,7 +188,11 @@ func (r *Results) write(dir string) error {
 		if g == "smoke" || len(byGroup[g]) == 0 {
 			continue
 		}
-		fmt.Fprintf(&b, "\n## %s%s\n\n", strings.ToUpper(g[:1]), g[1:])
+		title := "Other"
+		if g != "" {
+			title = strings.ToUpper(g[:1]) + g[1:]
+		}
+		fmt.Fprintf(&b, "\n## %s\n\n", title)
 		b.WriteString("| Scenario | Client | Result | Measure | Data | Time | MiB/s | Files/s | p50 | p95 | p99 | Cloud requests | Deletes | Up | Down |\n")
 		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, x := range byGroup[g] {

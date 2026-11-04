@@ -202,6 +202,9 @@ type OAuthState struct {
 	// Again: Name is an account already registered, signing in again for
 	// new credentials (ADR-0042).
 	Again bool
+	// Provider is the kind of account signing in: gdrive or onedrive
+	// (ADR-0053).
+	Provider string
 }
 
 // SSOState is a sign-in at the identity provider in progress.

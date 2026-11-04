@@ -6,13 +6,14 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
 // face is a provider's own answers to the faults: S3's XML errors, Drive's
-// JSON ones.
+// and Graph's JSON ones.
 type face interface {
 	serverError(w http.ResponseWriter)
 	throttled(w http.ResponseWriter, retryAfter time.Duration)
@@ -240,8 +241,15 @@ func (m *metered) Flush() {
 
 func (m *metered) Unwrap() http.ResponseWriter { return m.ResponseWriter }
 
-// deletes reports whether a request deletes: an HTTP DELETE, or S3's
-// DeleteObjects, a POST to ?delete.
+// deletes reports whether a request deletes: an HTTP DELETE, but for a
+// OneDrive upload session's end; S3's DeleteObjects, a POST to ?delete; or
+// Graph's permanentDelete.
 func deletes(r *http.Request) bool {
-	return r.Method == http.MethodDelete || r.Method == http.MethodPost && r.URL.Query().Has("delete")
+	switch r.Method {
+	case http.MethodDelete:
+		return !strings.HasPrefix(r.URL.Path, "/rup/")
+	case http.MethodPost:
+		return r.URL.Query().Has("delete") || strings.HasSuffix(r.URL.Path, "/permanentDelete")
+	}
+	return false
 }

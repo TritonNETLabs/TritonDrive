@@ -1,9 +1,11 @@
-# The losses bench (PLAN.md, phase 4): the smoke bench's seven failure
+# The losses bench (PLAN.md, phase 4): the smoke bench's eight failure
 # domains -- three S3 accounts, two Google Drive accounts signed in through
-# Google's sign-in, and two disks -- at LAN speed, for the parity profile
-# (two data shards and one parity, so one account can be lost). The
-# scenarios damage them, take them down, throttle, fill and revoke them.
-# Drive tokens last a minute, so TritonDrive refreshes them during the run.
+# Google's sign-in, a OneDrive account through Microsoft's, and two disks
+# -- at LAN speed, for the parity profile (two data shards and one parity,
+# so one account can be lost). The scenarios damage them, take them down,
+# throttle, fill and revoke them, and replace the Microsoft app's secret.
+# Drive and OneDrive tokens last a minute, so TritonDrive refreshes them
+# during the run.
 accounts:
   - kind: s3
     count: 3
@@ -12,6 +14,11 @@ accounts:
   - kind: drive
     count: 2
     size: 1TiB
+    token_lifetime: 1m
+    conditions: { latency: 10ms, jitter: 3ms }
+  - kind: onedrive
+    count: 1
+    quota: 1TiB
     token_lifetime: 1m
     conditions: { latency: 10ms, jitter: 3ms }
   - kind: disk

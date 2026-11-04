@@ -181,7 +181,7 @@ func TestNASWorkflow(t *testing.T) {
 	e.signIn()
 	var provs []server.Provider
 	e.call("GET", "/api/providers", nil, http.StatusOK, &provs)
-	if len(provs) != 3 {
+	if len(provs) != 4 {
 		t.Fatalf("providers = %+v", provs)
 	}
 	// Before a pool: volumes are empty, creating one says why not.
@@ -700,6 +700,81 @@ func TestGoogleSignInRedirects(t *testing.T) {
 	}
 	e.call("POST", "/api/accounts/nobody/google", nil, http.StatusNotFound, nil)
 	e.call("PUT", "/api/accounts/g/credentials", map[string]any{"settings": map[string]string{"refresh_token": "x"}}, http.StatusBadRequest, nil)
+}
+
+// TestMicrosoftSignInRedirects (ADR-0053): the Microsoft app is set with
+// when its secret expires; a OneDrive account is added and signed in
+// again through Microsoft's sign-in, which comes back to its own address.
+func TestMicrosoftSignInRedirects(t *testing.T) {
+	m := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/token":
+			r.ParseForm()
+			if r.Form.Get("code") == "good" || r.Form.Get("refresh_token") != "" {
+				fmt.Fprint(w, `{"access_token":"at","token_type":"Bearer","expires_in":3600,"refresh_token":"rt"}`)
+				return
+			}
+			w.WriteHeader(400)
+			fmt.Fprint(w, `{"error":"invalid_grant"}`)
+		case r.URL.Path == "/v1.0/me":
+			fmt.Fprint(w, `{"userPrincipalName":"me@outlook.example"}`)
+		case r.URL.Path == "/v1.0/me/drive":
+			fmt.Fprint(w, `{"quota":{"total":1099511627776,"used":5,"remaining":1099511627771,"deleted":0}}`)
+		case r.URL.Path == "/v1.0/me/drive/special/approot":
+			fmt.Fprint(w, `{"id":"approot"}`)
+		default:
+			w.WriteHeader(404)
+			fmt.Fprint(w, `{"error":{"code":"itemNotFound"}}`)
+		}
+	}))
+	defer m.Close()
+	e := newEnv(t, func(c *server.Config) {
+		c.Microsoft = server.CloudEndpoints{AuthURL: "https://login.example/authorize", TokenURL: m.URL + "/token", APIBase: m.URL}
+	})
+	e.signIn()
+	var ms server.MicrosoftSettings
+	e.call("GET", "/api/settings/microsoft", nil, http.StatusOK, &ms)
+	if ms.Configured || ms.RedirectURL == "" || !strings.HasSuffix(ms.RedirectURL, "/api/oauth/microsoft/callback") {
+		t.Fatalf("before it's set: %+v", ms)
+	}
+	e.call("POST", "/api/accounts/microsoft", map[string]any{"name": "od"}, http.StatusBadRequest, nil)
+	e.call("PUT", "/api/settings/microsoft", map[string]string{"client_id": "id", "client_secret": "s"}, http.StatusBadRequest, nil)
+	expires := time.Now().Add(400 * 24 * time.Hour).UTC().Truncate(time.Second)
+	e.call("PUT", "/api/settings/microsoft", map[string]any{"client_id": "id", "client_secret": "s", "expires": expires}, http.StatusNoContent, nil)
+	e.call("GET", "/api/settings/microsoft", nil, http.StatusOK, &ms)
+	if !ms.Configured || ms.ClientID != "id" || ms.Expires == nil || !ms.Expires.Equal(expires) {
+		t.Fatalf("set: %+v", ms)
+	}
+	var out map[string]string
+	e.call("POST", "/api/accounts/microsoft", map[string]any{"name": "od"}, http.StatusOK, &out)
+	u, _ := url.Parse(out["url"])
+	for query, want := range map[string]string{
+		"error=access_denied&error_description=The+user+cancelled": "/#/accounts?error=Microsoft+sign-in+was+not+completed%3A+access_denied%3A+The+user+cancelled",
+		"state=bogus&code=good":                          "/#/accounts?error=",
+		"state=" + u.Query().Get("state") + "&code=good": "/#/accounts?added=od",
+	} {
+		resp := e.call("GET", "/api/oauth/microsoft/callback?"+query, nil, http.StatusSeeOther, nil)
+		if loc := resp.Header.Get("Location"); !strings.HasPrefix(loc, want) {
+			t.Errorf("%s: redirected to %s", query, loc)
+		}
+	}
+	var accts []server.Account
+	e.call("GET", "/api/accounts", nil, http.StatusOK, &accts)
+	if len(accts) != 1 || accts[0].Provider != "onedrive" || accts[0].Domain != "microsoft/me@outlook.example" || accts[0].Total != 1<<40 {
+		t.Fatalf("accounts = %+v", accts)
+	}
+	var again map[string]string
+	e.call("POST", "/api/accounts/od/microsoft", nil, http.StatusOK, &again)
+	u, _ = url.Parse(again["url"])
+	if u.Query().Get("login_hint") != "me@outlook.example" {
+		t.Fatalf("signing in again: %s", again["url"])
+	}
+	resp := e.call("GET", "/api/oauth/microsoft/callback?state="+u.Query().Get("state")+"&code=good", nil, http.StatusSeeOther, nil)
+	if loc := resp.Header.Get("Location"); loc != "/#/accounts?signed_in=od" {
+		t.Fatalf("signed in again: redirected to %s", loc)
+	}
+	e.call("POST", "/api/accounts/od/google", nil, http.StatusBadRequest, nil)
 }
 
 func TestStatusMapping(t *testing.T) {

@@ -11,7 +11,8 @@
 </div>
 
 You probably have storage scattered everywhere: 15 GB free in every Google
-account, a bucket on S3 or Backblaze, an old USB disk. TritonDrive combines
+account, a terabyte of OneDrive with Microsoft 365, a bucket on S3 or
+Backblaze, an old USB disk. TritonDrive combines
 them into **one storage pool**, encrypts everything **before it leaves your
 machine**, spreads it with **mirroring or parity** so a lost account loses
 nothing, and serves it back as **network drives** your computers already know
@@ -29,7 +30,8 @@ how to use.
 - **Private by design.** Files are encrypted with AES-256-GCM on your own
   machine, under a key only you hold. A provider, or anyone who breaks into
   one of your accounts, sees nothing but random-looking blocks. TritonDrive
-  keeps to its own hidden folder in Google Drive and can't see your files.
+  keeps to its own folder in Google Drive and OneDrive and can't see your
+  other files.
 - **No single point of failure.** Pick the protection per volume: a mirror
   across two accounts (like RAID 1), parity across three (like RAID 5), or
   double parity across six (like RAID 6). Change it later, and its files
@@ -45,9 +47,10 @@ how to use.
   set from Windows' Security tab or the web app. A file locked over one protocol is locked
   for all of them, so nobody overwrites what someone else has open. Manage everything from a clean web app, and sign in
   with authentik or any OpenID Connect provider if you run one.
-- **Use storage you already pay for, or get free.** Mix Google Drive, any
-  S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO) and
-  local or USB disks. Add accounts as you grow; drain one to retire it.
+- **Use storage you already pay for, or get free.** Mix Google Drive,
+  OneDrive, any S3-compatible service (AWS, Cloudflare R2, Backblaze B2,
+  Wasabi, MinIO) and local or USB disks. Add accounts as you grow; drain one
+  to retire it.
 - **Never locked in.** Lose the machine? Start TritonDrive anywhere, point it
   at your accounts with your recovery key, and import the whole pool:
   volumes, files, shares and users come back from the cloud.
@@ -63,9 +66,9 @@ how to use.
 
 ## How it works
 
-1. **Add your accounts.** Sign in to Google Drive, enter an S3 bucket's keys,
-   or point at a folder. TritonDrive tests each one and shows its total and
-   free space.
+1. **Add your accounts.** Sign in to Google Drive or OneDrive, enter an S3
+   bucket's keys, or point at a folder. TritonDrive tests each one and shows
+   its total and free space.
 2. **Create a pool, then volumes.** The pool combines your accounts. Each
    volume chooses how much protection it needs:
 
@@ -135,8 +138,8 @@ Before you rely on it:
 - **Use HTTPS** for access beyond your own machine: put TritonDrive behind a
   reverse proxy with TLS and set `TD_PUBLIC_URL` to its `https://` address.
   Windows only maps WebDAV drives with a password over HTTPS.
-- **Google Drive** accounts need a free Google OAuth client; the web app's
-  *Settings* page walks you through it.
+- **Google Drive** and **OneDrive** accounts need a free Google OAuth client
+  or Microsoft app; the web app's *Settings* page walks you through each.
 - **Single sign-on (optional):** to sign in with authentik or another OpenID
   Connect provider, set the `TD_OIDC_*` options. Members of the group you
   name are administrators, so there is no administrator to create.
@@ -151,7 +154,7 @@ Before you rely on it:
   for a few days, so even a stolen administrator sign-in can't delete them
   ([operations guide](docs/operations/README.md#volume-snapshots)).
 
-All options, HTTPS, Google sign-in, authentik, Prometheus, and moving to new
+All options, HTTPS, Google and Microsoft sign-in, authentik, Prometheus, and moving to new
 hardware are covered in the [operations guide](docs/operations/README.md).
 
 ## Status
@@ -205,8 +208,8 @@ docs/        Architecture, decision records, operations, session history
 src/         Go module sources
   cmd/         tritond (daemon), tritonctl (admin CLI, not written yet)
   internal/
-    blockstore/  L1  backends (memory, folder, s3, gdrive), redundancy,
-                     cache, pool format, stack lifecycle
+    blockstore/  L1  backends (memory, folder, s3, gdrive, onedrive),
+                     redundancy, cache, pool format, stack lifecycle
     crypto/      L2  framed AEAD, per-file keys, sealed blobs; keys/ for KEKs
     vfs/         L3a volumes, files, copy-on-write; meta/ is the namespace DB
     adapter/     L3b webdav/, sftp/, nfs/, smb/ (Samba over fuse/) shares;

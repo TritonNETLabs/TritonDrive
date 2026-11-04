@@ -1,7 +1,9 @@
 # The pool bench (ADR-0037): four Google Drive accounts of 4 GiB, which
 # report their size the way Google does, so TritonDrive keeps the owner's
-# reserve of 1 GiB free on each and data fills them fast; and a fifth of
-# 12 GiB, signed in but kept out of the pool, for a scenario to add.
+# reserve of 1 GiB free on each and data fills them fast; a fifth of
+# 12 GiB, signed in but kept out of the pool, for a scenario to add; and a
+# OneDrive account of 4 GiB kept out too, which the last scenario adds,
+# fills and drains, to see where OneDrive's deletes go (ADR-0053).
 accounts:
   - kind: drive
     count: 4
@@ -10,5 +12,10 @@ accounts:
   - kind: drive
     count: 1
     quota: 12GiB
+    spare: true
+    conditions: { latency: 5ms, jitter: 2ms }
+  - kind: onedrive
+    count: 1
+    quota: 4GiB
     spare: true
     conditions: { latency: 5ms, jitter: 2ms }

@@ -32,6 +32,8 @@ type CloudsimAccount struct {
 	SecretKey    string `json:"secret_key"`
 	Email        string `json:"email"`
 	RefreshToken string `json:"refresh_token"`
+	// Bin is what a OneDrive account's recycle bin holds.
+	Bin int64 `json:"bin"`
 }
 
 // CloudsimGoogle is the OAuth client Drive accounts sign in with, and where
@@ -42,6 +44,17 @@ type CloudsimGoogle struct {
 	AuthURL      string `json:"auth_url"`
 	TokenURL     string `json:"token_url"`
 	APIBase      string `json:"api_base"`
+}
+
+// CloudsimMicrosoft is the app OneDrive accounts sign in with, and where
+// cloudsim answers as Microsoft.
+type CloudsimMicrosoft struct {
+	ClientID      string    `json:"client_id"`
+	ClientSecret  string    `json:"client_secret"`
+	SecretExpires time.Time `json:"secret_expires"`
+	AuthURL       string    `json:"auth_url"`
+	TokenURL      string    `json:"token_url"`
+	APIBase       string    `json:"api_base"`
 }
 
 // NewCloudsim connects to cloudsim, or skips the test without
@@ -77,7 +90,7 @@ func (c *Cloudsim) call(method, path, body string, out any) {
 	}
 }
 
-// Account is the first account of a kind: s3 or drive.
+// Account is the first account of a kind: s3, drive or onedrive.
 func (c *Cloudsim) Account(kind string) CloudsimAccount {
 	c.t.Helper()
 	var list []CloudsimAccount
@@ -94,6 +107,31 @@ func (c *Cloudsim) Google() CloudsimGoogle {
 	var g CloudsimGoogle
 	c.call("GET", "/google", "", &g)
 	return g
+}
+
+// Microsoft is the app for OneDrive accounts.
+func (c *Cloudsim) Microsoft() CloudsimMicrosoft {
+	c.t.Helper()
+	var m CloudsimMicrosoft
+	c.call("GET", "/microsoft", "", &m)
+	return m
+}
+
+// NewMicrosoftSecret ends the Microsoft app's client secret, as when it
+// expires, and returns the app with the new one its administrator adds.
+func (c *Cloudsim) NewMicrosoftSecret() CloudsimMicrosoft {
+	c.t.Helper()
+	var m CloudsimMicrosoft
+	c.call("POST", "/microsoft/secret", "", &m)
+	return m
+}
+
+// Report is an account as cloudsim reports it now.
+func (c *Cloudsim) Report(account string) CloudsimAccount {
+	c.t.Helper()
+	var a CloudsimAccount
+	c.call("GET", "/accounts/"+account, "", &a)
+	return a
 }
 
 // Set changes an account's conditions, as JSON such as {"errors": 1},
@@ -113,8 +151,9 @@ func (c *Cloudsim) Outage(t *testing.T, account, mode string) {
 }
 
 // Revoke refuses an account's credentials until the test ends: an S3
-// account's key is accepted again then. A Drive account's grant is revoked
-// for good, as Google's are: only signing in again gives it a new one.
+// account's key is accepted again then. A Drive or OneDrive account's
+// access is removed for good, as Google's and Microsoft's are: only signing
+// in again gives it new tokens.
 func (c *Cloudsim) Revoke(t *testing.T, account string) {
 	t.Helper()
 	c.call("PUT", "/accounts/"+account+"/revoked", "", nil)

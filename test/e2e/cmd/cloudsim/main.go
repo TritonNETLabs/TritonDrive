@@ -1,6 +1,6 @@
 // Command cloudsim runs the end-to-end bench's simulated cloud accounts
 // (package cloudsim) and changes them while tests run. A target is an
-// account (s3-2), a kind (s3, drive, disk) or all.
+// account (s3-2), a kind (s3, drive, onedrive, disk) or all.
 //
 //	cloudsim serve [flags]                       serve the accounts of a topology
 //	cloudsim accounts                            list them: state, conditions, traffic, data
@@ -10,15 +10,19 @@
 //	cloudsim outage <target> 30s [refuse|hang|error]
 //	cloudsim outage <target> off
 //	cloudsim revoke|unrevoke <target>            refuse or accept the credentials again
+//	cloudsim lapse <target>                      OneDrive refresh tokens issued so far lapse
 //	cloudsim delete|corrupt|truncate|stale <target> <all|N|N%> [prefix=p] [since=10m|RFC3339] [until=...] [seed=n]
 //	cloudsim wipe <target>                       empty the accounts
 //	cloudsim reset-counters
 //	cloudsim google                              the OAuth client for Drive sign-in
+//	cloudsim microsoft                           the Microsoft app for OneDrive sign-in
+//	cloudsim new-secret                          the Microsoft app's secret expires; it gets a new one
 //	cloudsim healthcheck                         exit 0 if the control API answers
 //
 // Conditions for set: latency, jitter, retry_after (durations); up, down
 // (bandwidths: 20Mbit, 5MB); quota (a size); errors, throttle, resets,
-// hangs (shares: 0.02 or 2%); rpm (requests a minute).
+// hangs (shares: 0.02 or 2%); rpm (requests a minute); recycle_only (true or
+// false: a OneDrive account deletes only to its recycle bin).
 //
 // The commands other than serve talk to the control API at $CLOUDSIM
 // (default http://localhost:9101).
@@ -68,6 +72,8 @@ func main() {
 		err = onTarget(args, "PUT", "/revoked", nil)
 	case "unrevoke":
 		err = onTarget(args, "DELETE", "/revoked", nil)
+	case "lapse":
+		err = onTarget(args, "POST", "/lapse", map[string]any{})
 	case cloudsim.FaultDelete, cloudsim.FaultCorrupt, cloudsim.FaultTruncate, cloudsim.FaultStale, cloudsim.FaultWipe:
 		err = damage(cmd, args)
 	case "reset-counters":
@@ -75,6 +81,16 @@ func main() {
 	case "google":
 		var b []byte
 		if b, err = call("GET", "/google", nil); err == nil {
+			os.Stdout.Write(b)
+		}
+	case "microsoft":
+		var b []byte
+		if b, err = call("GET", "/microsoft", nil); err == nil {
+			os.Stdout.Write(b)
+		}
+	case "new-secret":
+		var b []byte
+		if b, err = call("POST", "/microsoft/secret", nil); err == nil {
 			os.Stdout.Write(b)
 		}
 	case "healthcheck":
@@ -89,7 +105,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cloudsim serve|accounts|set|clear|outage|revoke|unrevoke|delete|corrupt|truncate|stale|wipe|reset-counters|google|healthcheck")
+	fmt.Fprintln(os.Stderr, "usage: cloudsim serve|accounts|set|clear|outage|revoke|unrevoke|lapse|delete|corrupt|truncate|stale|wipe|reset-counters|google|microsoft|new-secret|healthcheck")
 	os.Exit(2)
 }
 
@@ -101,9 +117,9 @@ func serve(args []string) error {
 	s3Listen := fs.String("s3-listen", ":9100", "S3 address")
 	s3Endpoint := fs.String("s3-endpoint", "http://cloudsim:9100", "the S3 endpoint as TritonDrive reaches it")
 	control := fs.String("control", ":9101", "control API address")
-	googleListen := fs.String("google-listen", ":443", `Google's address, over TLS; "off" for none`)
+	googleListen := fs.String("google-listen", ":443", `Google's and Microsoft's address, over TLS; "off" for none`)
 	certs := fs.String("certs", "/certs", "where to publish the test CA's certificate (ca.pem) for clients to trust")
-	names := fs.String("tls-names", "cloudsim,localhost,127.0.0.1", "names besides Google's the certificate covers")
+	names := fs.String("tls-names", "cloudsim,localhost,127.0.0.1", "names besides Google's and Microsoft's the certificate covers")
 	fs.Parse(args)
 
 	t, err := cloudsim.LoadTopology(*topology)
@@ -130,7 +146,7 @@ func serve(args []string) error {
 		errs <- sim.ServeS3(ctx, *s3Listen, *data, func(a net.Addr) { log.Printf("cloudsim: S3 on %s", a) })
 	}()
 	if *googleListen != "" && *googleListen != "off" {
-		all := append([]string{}, cloudsim.GoogleNames...)
+		all := append(append([]string{}, cloudsim.GoogleNames...), cloudsim.MicrosoftNames...)
 		for _, n := range strings.Split(*names, ",") {
 			if n = strings.TrimSpace(n); n != "" {
 				all = append(all, n)
@@ -142,7 +158,7 @@ func serve(args []string) error {
 		}
 		running++
 		go func() {
-			errs <- sim.ServeGoogle(ctx, *googleListen, cfg, func(a net.Addr) { log.Printf("cloudsim: Google on %s", a) })
+			errs <- sim.ServeClouds(ctx, *googleListen, cfg, func(a net.Addr) { log.Printf("cloudsim: Google and Microsoft on %s", a) })
 		}()
 	}
 	// The control API last: its health check means everything is up.
@@ -334,6 +350,12 @@ func set(args []string) error {
 				return fmt.Errorf("rpm: %v", err)
 			}
 			c[k] = n
+		case "recycle_only":
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return fmt.Errorf("recycle_only: %v", err)
+			}
+			c[k] = b
 		default:
 			return fmt.Errorf("unknown condition %q", k)
 		}

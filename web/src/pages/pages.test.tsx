@@ -38,6 +38,7 @@ const s3: Provider = {
   ],
 };
 const google: Provider = { id: "gdrive", label: "Google Drive", description: "Sign in with Google.", oauth: true, fields: null, reports_size: true };
+const onedrive: Provider = { id: "onedrive", label: "OneDrive", description: "Sign in with a personal Microsoft account.", oauth: true, fields: null, reports_size: true };
 
 function account(name: string, extra: Partial<Account> = {}): Account {
   return {
@@ -142,6 +143,28 @@ describe("Accounts", () => {
     expect(screen.getByRole("radio", { name: /All the space the account has free/ })).toHaveAccessibleName(/Google Workspace/);
     await user.click(screen.getByRole("button", { name: "Sign in with Google" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o?x"));
+  });
+
+  it("sends OneDrive accounts to sign in with Microsoft (ADR-0053)", async () => {
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
+    const calls = fakeServer({
+      "GET /api/accounts": [],
+      "GET /api/providers": [google, onedrive],
+      "POST /api/accounts/microsoft": { url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?x" },
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const user = userEvent.setup();
+    await user.click((await screen.findAllByRole("button", { name: "Add account" }))[0]);
+    await user.click(screen.getByRole("button", { name: /OneDrive/ }));
+    expect(screen.getByLabelText(/Account name/)).toHaveAttribute("placeholder", "onedrive-alex");
+    await user.type(screen.getByLabelText(/Account name/), "onedrive-alex");
+    expect(screen.getByRole("radio", { name: /All the space the account has free/ })).toHaveAccessibleName(/Outlook\.com mail uses the same space/);
+    expect(screen.getByText(/You'll be sent to Microsoft to sign in/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Sign in with Microsoft" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?x"));
+    expect(calls.find((c) => c.path === "/api/accounts/microsoft")?.body).toEqual({ name: "onedrive-alex", quota: 0 });
+    expect(calls.some((c) => c.path === "/api/accounts/google")).toBe(false);
   });
 
   it("adds an S3 account only with a size", async () => {
@@ -325,6 +348,49 @@ describe("Accounts", () => {
     await waitFor(() => expect(assign).toHaveBeenCalledTimes(2));
     await user.click(screen.getByRole("button", { name: "Actions for disk1" }));
     expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: /Sign in again|Change/ })).not.toBeInTheDocument();
+  });
+
+  it("signs a refused OneDrive account in again, and sends an expired app secret to Settings (ADR-0053)", async () => {
+    const assign = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign } as Location);
+    const since = new Date(Date.now() - 5 * 60_000).toISOString();
+    const calls = fakeServer({
+      "GET /api/accounts": [
+        account("od-1", {
+          provider: "onedrive", domain: "microsoft/one@outlook.com", in_pool: true, healthy: false,
+          problem: { kind: "refused", since, message: "Microsoft refused the account's sign-in: invalid_grant" },
+        }),
+        account("od-2", {
+          provider: "onedrive", domain: "microsoft/two@outlook.com", in_pool: true, healthy: false,
+          problem: { kind: "refused", since, message: "Microsoft refuses the app's client secret: invalid_client" },
+        }),
+        account("od-3", { provider: "onedrive", domain: "microsoft/three@outlook.com", in_pool: true, bin: 3 * GB }),
+      ],
+      "GET /api/providers": [onedrive],
+      "POST /api/accounts/od-1/microsoft": { url: "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?login_hint=one" },
+    });
+    render(<Accounts query={new URLSearchParams()} />);
+    const one = await screen.findByRole("article", { name: "od-1" });
+    expect(within(one).getByText("Sign-in refused")).toBeInTheDocument();
+    expect(within(one).getByText(/Microsoft refuses this account's sign-in \(first refused 5 min ago\).*Sign in again as the same Microsoft account/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(within(one).getByRole("button", { name: "Sign in again" }));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?login_hint=one"));
+    expect(calls.some((c) => c.method === "POST" && c.path === "/api/accounts/od-1/microsoft")).toBe(true);
+
+    // A refused app secret is mended in Settings, not by signing in again.
+    const two = screen.getByRole("article", { name: "od-2" });
+    expect(within(two).getByText("App secret refused")).toBeInTheDocument();
+    expect(within(two).getByText(/Microsoft refuses the app's client secret \(first refused 5 min ago\): it has expired, or was replaced\..*Settings, under OneDrive sign-in\. The account needs no new sign-in\./)).toBeInTheDocument();
+    expect(within(two).queryByRole("button", { name: "Sign in again" })).not.toBeInTheDocument();
+    await user.click(within(two).getByRole("button", { name: "Open Settings" }));
+    expect(window.location.hash).toBe("#/settings");
+    window.location.hash = "";
+
+    // The recycle bin's part of the used space is shown.
+    const three = screen.getByRole("article", { name: "od-3" });
+    expect(within(three).getByText("3.00 GB of the used space is in the recycle bin. Microsoft empties it after 30 days.")).toBeInTheDocument();
+    expect(within(one).queryByText(/recycle bin/)).not.toBeInTheDocument();
   });
 
   it("says a Drive account is signed in again once Google sends the browser back", async () => {
@@ -1258,6 +1324,7 @@ describe("Settings and Dashboard", () => {
     let slots: KeySlot[] = [nodeSlot];
     const calls = fakeServer({
       "GET /api/settings/google": { client_id: "old-id", configured: true, redirect_url: "https://nas/api/oauth/google/callback" },
+      "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/microsoft/callback" },
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
@@ -1281,8 +1348,9 @@ describe("Settings and Dashboard", () => {
     expect(screen.getByRole("button", { name: "System" })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: "Dark" }));
     expect(setTheme).toHaveBeenCalledWith("dark");
-    await user.type(screen.getByLabelText(/Client ID/), "id");
-    await user.type(screen.getByLabelText(/Client secret/), "secret");
+    const googleForm = screen.getByRole("button", { name: "Save Google client" }).closest("form")!;
+    await user.type(within(googleForm).getByLabelText(/Client ID/), "id");
+    await user.type(within(googleForm).getByLabelText(/Client secret/), "secret");
     await user.click(screen.getByRole("button", { name: "Save Google client" }));
     expect(await screen.findByText("Saved.")).toBeInTheDocument();
     expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ client_id: "id", client_secret: "secret" });
@@ -1308,10 +1376,52 @@ describe("Settings and Dashboard", () => {
     expect(screen.queryByText("TDRK1-ABCD-EFGH")).not.toBeInTheDocument();
   });
 
+  it("saves the Microsoft app with when its secret expires (ADR-0053)", async () => {
+    const calls = fakeServer({
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/microsoft": { client_id: "app-id", configured: true, redirect_url: "http://nas.lan/api/oauth/microsoft/callback", expires: "2026-01-10T00:00:00Z" },
+      "PUT /api/settings/microsoft": undefined,
+      "GET /api/tang": [],
+      "GET /api/alerts": { channels: [], problems: [], log: [] },
+      "GET /api/security": { level: "automatic", also: [], env: false },
+      "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
+    });
+    render(<Settings user={localAdmin} onSignOut={() => {}} />);
+    expect(await screen.findByText("http://nas.lan/api/oauth/microsoft/callback")).toBeInTheDocument();
+    expect(screen.getByText(/Microsoft only returns to https addresses, apart from localhost/)).toBeInTheDocument();
+    expect(screen.getByText(/The app's secret expired on .*2026\. Add a new secret in Microsoft Entra/)).toBeInTheDocument();
+    const form = screen.getByRole("button", { name: "Save Microsoft app" }).closest("form")!;
+    // The app's ID stays: a new secret is the usual change.
+    await waitFor(() => expect(within(form).getByLabelText(/Application \(client\) ID/)).toHaveValue("app-id"));
+    const user = userEvent.setup();
+    await user.type(within(form).getByLabelText(/Client secret/), "new-secret");
+    fireEvent.change(within(form).getByLabelText(/Secret expires/), { target: { value: "2028-03-20" } });
+    await user.click(screen.getByRole("button", { name: "Save Microsoft app" }));
+    expect(await within(form).findByText("Saved.")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "PUT" && c.path === "/api/settings/microsoft")?.body).toEqual({
+      client_id: "app-id", client_secret: "new-secret", expires: "2028-03-20T00:00:00Z",
+    });
+  });
+
+  it("warns two weeks before the Microsoft app's secret expires (ADR-0053)", async () => {
+    const soon = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    fakeServer({
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/microsoft": { client_id: "app-id", configured: true, redirect_url: "https://nas.example.com/api/oauth/microsoft/callback", expires: soon },
+      "GET /api/tang": [],
+      "GET /api/alerts": { channels: [], problems: [], log: [] },
+      "GET /api/security": { level: "automatic", also: [], env: false },
+      "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
+    });
+    render(<Settings user={localAdmin} onSignOut={() => {}} />);
+    expect(await screen.findByText(/The app's secret expires on .*\. Then OneDrive accounts stop working/)).toBeInTheDocument();
+    expect(screen.queryByText(/An app is set up/)).not.toBeInTheDocument();
+  });
+
   it("adds a passphrase, and keeps the last way in", async () => {
     let slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: "2026-12-01T00:00:00Z" }];
     const calls = fakeServer({
-      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
@@ -1358,7 +1468,7 @@ describe("Settings and Dashboard", () => {
     let gets = 0;
     const slots: KeySlot[] = [nodeSlot, { id: "r1", kind: "recovery", label: "in the safe", created: then }];
     const calls = fakeServer({
-      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
@@ -1403,6 +1513,7 @@ describe("Settings and Dashboard", () => {
     let fresh = false;
     fakeServer({
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/google/callback" },
+      "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "https://nas/api/oauth/microsoft/callback" },
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
@@ -1436,7 +1547,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("shows a failed confirmation, and hides administrator settings from share users", async () => {
-    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "GET /api/security": { level: "automatic", also: [], env: false }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "GET /api/security": { level: "automatic", also: [], env: false }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
     expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
     unmount();
@@ -1447,10 +1558,11 @@ describe("Settings and Dashboard", () => {
   });
 
   it("warns when there is no public URL, and signs out", async () => {
-    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "POST /api/logout": undefined });
+    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "POST /api/logout": undefined });
     const onSignOut = vi.fn();
     render(<Settings user={localAdmin} onSignOut={onSignOut} />);
-    expect(await screen.findByText(/Set the server's public URL/)).toBeInTheDocument();
+    expect(await screen.findByText(/Set the server's public URL .*Google needs/)).toBeInTheDocument();
+    expect(screen.getByText(/Set the server's public URL .*Microsoft needs/)).toBeInTheDocument();
     expect(screen.queryByText("Appearance")).not.toBeInTheDocument();
     await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(onSignOut).toHaveBeenCalled());

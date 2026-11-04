@@ -204,6 +204,10 @@ var migrations = []string{
 	// locked (ADR-0046).
 	`ALTER TABLE users ADD COLUMN service INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE shares ADD COLUMN nfs_wait INTEGER NOT NULL DEFAULT 0;`,
+
+	// 12: sign-ins of OneDrive accounts as well as Google Drive's
+	// (ADR-0053).
+	`ALTER TABLE oauth_states ADD COLUMN provider TEXT NOT NULL DEFAULT 'gdrive';`,
 }
 
 // Store is the SQLite system store.
@@ -1307,16 +1311,20 @@ func (t *txn) PutOAuthState(st systemstore.OAuthState, now time.Time) error {
 	if _, err := t.exec(`DELETE FROM oauth_states WHERE expires < ?`, ns(now)); err != nil {
 		return err
 	}
-	_, err := t.exec(`INSERT INTO oauth_states (state, user_id, name, quota, expires, again) VALUES (?, ?, ?, ?, ?, ?)`,
-		st.State, st.UserID, st.Name, st.Quota, ns(st.Expires), st.Again)
+	provider := st.Provider
+	if provider == "" {
+		provider = "gdrive"
+	}
+	_, err := t.exec(`INSERT INTO oauth_states (state, user_id, name, quota, expires, again, provider) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		st.State, st.UserID, st.Name, st.Quota, ns(st.Expires), st.Again, provider)
 	return err
 }
 
 func (t *txn) TakeOAuthState(state string) (systemstore.OAuthState, error) {
 	st := systemstore.OAuthState{State: state}
 	var expires int64
-	err := t.row(`SELECT o.user_id, COALESCE(u.name, ''), o.name, o.quota, o.expires, o.again FROM oauth_states o LEFT JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
-		state).Scan(&st.UserID, &st.Owner, &st.Name, &st.Quota, &expires, &st.Again)
+	err := t.row(`SELECT o.user_id, COALESCE(u.name, ''), o.name, o.quota, o.expires, o.again, o.provider FROM oauth_states o LEFT JOIN users u ON u.id = o.user_id WHERE o.state = ?`,
+		state).Scan(&st.UserID, &st.Owner, &st.Name, &st.Quota, &expires, &st.Again, &st.Provider)
 	if err != nil {
 		return systemstore.OAuthState{}, notFound(err, "sign-in state")
 	}

@@ -102,7 +102,7 @@ describe("App", () => {
       "GET /api/providers": [],
       "GET /api/users": [admin],
       "GET /api/profiles": [],
-      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
     });
     render(<App />);
     await screen.findByText("Getting started");
@@ -276,7 +276,7 @@ describe("An imported pool's old security level (ADR-0049)", () => {
     fakeServer({
       "GET /api/state": signedIn,
       ...emptyNAS,
-      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [], saved: true },
       "GET /api/security": () => sec,

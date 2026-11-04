@@ -14,6 +14,7 @@ import {
   CircleAlert,
   CircleCheck,
   Cloud,
+  Cloudy,
   Copy,
   Ellipsis,
   HardDrive,
@@ -218,7 +219,7 @@ export function Avatar({ name, size }: { name: string; size?: "sm" }) {
   );
 }
 
-const providerIcons: Record<string, LucideIcon> = { gdrive: Cloud, s3: Package, folder: HardDrive };
+const providerIcons: Record<string, LucideIcon> = { gdrive: Cloud, onedrive: Cloudy, s3: Package, folder: HardDrive };
 
 /** providerIcon is the icon component for a provider. */
 export function providerIcon(provider: string): LucideIcon {

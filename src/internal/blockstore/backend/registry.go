@@ -34,6 +34,13 @@ type Config struct {
 	// it: pool settings too (ADR-0037).
 	DailyUpload, DailyDownload int64
 	AutoRebalance              bool
+
+	// SaveSettings, when set, keeps settings a driver replaces on its own,
+	// such as a sign-in token the provider replaces each time it is used
+	// (ADR-0053). old holds the values the driver had, new the values to
+	// keep; the owner keeps them only where it still holds old, so a
+	// driver opened with older settings never overwrites newer ones.
+	SaveSettings func(ctx context.Context, old, new map[string]string) error
 }
 
 // Factory builds a Backend from its configuration. It validates the

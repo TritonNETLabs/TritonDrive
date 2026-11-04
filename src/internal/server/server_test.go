@@ -197,7 +197,7 @@ func TestProvidersAndAccounts(t *testing.T) {
 	})
 	s := x.s
 	ps := s.Providers()
-	if len(ps) != 4 || ps[0].ID != "gdrive" || ps[len(ps)-1].ID != "extra" {
+	if len(ps) != 5 || ps[0].ID != "gdrive" || ps[2].ID != "onedrive" || ps[len(ps)-1].ID != "extra" {
 		t.Fatalf("providers = %+v", ps)
 	}
 

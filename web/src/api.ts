@@ -198,6 +198,8 @@ export interface Account {
   total: number;
   used: number;
   free: number;
+  /** The part of used in the provider's recycle bin (OneDrive, ADR-0053). */
+  bin?: number;
   /** It reports no size and has none set: it cannot join the pool until it has one. */
   needs_size: boolean;
   checked?: string;
@@ -673,6 +675,15 @@ export interface GoogleSettings {
   redirect_url: string;
 }
 
+/** The Microsoft app OneDrive accounts sign in through (ADR-0053). */
+export interface MicrosoftSettings {
+  client_id: string;
+  configured: boolean;
+  redirect_url: string;
+  /** When the app's client secret stops working. */
+  expires?: string;
+}
+
 /** A period of one account's (or the pool's) traffic. Speeds are bytes per
  * second of data requests; latencies are seconds; 0 means no traffic. */
 export interface SpeedWindow {
@@ -792,6 +803,13 @@ export const api = {
   google: () => request<GoogleSettings>("GET", "/api/settings/google"),
   setGoogle: (client_id: string, client_secret: string) =>
     request<void>("PUT", "/api/settings/google", { client_id, client_secret }),
+  startMicrosoft: (name: string, quota: number) => request<{ url: string }>("POST", "/api/accounts/microsoft", { name, quota }),
+  /** startMicrosoftAgain signs a OneDrive account in again (ADR-0053). */
+  startMicrosoftAgain: (name: string) => request<{ url: string }>("POST", `/api/accounts/${enc(name)}/microsoft`),
+  microsoft: () => request<MicrosoftSettings>("GET", "/api/settings/microsoft"),
+  /** setMicrosoft stores the Microsoft app; expires is when its secret stops working. */
+  setMicrosoft: (client_id: string, client_secret: string, expires: string) =>
+    request<void>("PUT", "/api/settings/microsoft", { client_id, client_secret, expires }),
 
   pool: () => request<PoolStatus>("GET", "/api/pool"),
   createPool: (name: string, accounts: string[]) => request<PoolStatus>("POST", "/api/pool", { name, accounts }),

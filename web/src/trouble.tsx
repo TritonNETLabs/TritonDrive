@@ -14,10 +14,24 @@ export interface Trouble {
  * nothing is.
  */
 export function troubleOf(a: Account): Trouble | null {
-  if (a.problem?.kind === "refused") return { label: a.provider === "gdrive" ? "Sign-in refused" : a.provider === "s3" ? "Key refused" : "Credentials refused", tone: "bad" };
+  if (a.problem?.kind === "refused") {
+    if (secretRefused(a)) return { label: "App secret refused", tone: "bad" };
+    return { label: oauthProviders.includes(a.provider) ? "Sign-in refused" : a.provider === "s3" ? "Key refused" : "Credentials refused", tone: "bad" };
+  }
   if (!a.healthy) return { label: "Unreachable", tone: "bad" };
   if (a.full) return { label: "Full", tone: "warn" };
   return null;
+}
+
+/** The providers whose accounts are signed in to, not given keys. */
+export const oauthProviders = ["gdrive", "onedrive"];
+
+/**
+ * secretRefused says Microsoft refuses the node's app secret for a OneDrive
+ * account: a new secret in Settings mends it, not a new sign-in (ADR-0053).
+ */
+export function secretRefused(a: Account): boolean {
+  return a.provider === "onedrive" && a.problem?.kind === "refused" && !!a.problem.message?.includes("client secret");
 }
 
 /** troubleText says what is wrong with a pool member, and what TritonDrive does about it, on its card. */
@@ -28,6 +42,10 @@ export function troubleText(a: Account): string | null {
     const when = `first refused ${agoInSentence(p.since)}`;
     if (a.provider === "gdrive")
       return `Google refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Sign in again as the same Google account to give TritonDrive access back.`;
+    if (secretRefused(a))
+      return `Microsoft refuses the app's client secret (${when}): it has expired, or was replaced. New data goes to the other accounts. Enter a new secret in Settings, under OneDrive sign-in. The account needs no new sign-in.`;
+    if (a.provider === "onedrive")
+      return `Microsoft refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Sign in again as the same Microsoft account to give TritonDrive access back.`;
     if (a.provider === "s3")
       return `The provider refuses this account's key (${when})${said}. New data goes to the other accounts. If the key was replaced or deleted, give TritonDrive the new one; otherwise check that it is active and may use the bucket.`;
     return `The provider refuses this account's credentials (${when})${said}. New data goes to the other accounts. Give TritonDrive new ones if they changed.`;

@@ -54,7 +54,8 @@ func (s *Server) SpeedTest(ctx context.Context, name string) (observability.Spee
 	}
 	defer mu.(*sync.Mutex).Unlock()
 
-	b, err := backend.Open(ctx, backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings})
+	b, err := backend.Open(ctx, backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings,
+		SaveSettings: s.saveSettings(r.Name)})
 	if err != nil {
 		return observability.SpeedTest{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}

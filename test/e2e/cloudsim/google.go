@@ -124,14 +124,14 @@ func (s *Sim) GoogleHandler() http.Handler {
 	return mux
 }
 
-// ServeGoogle serves GoogleHandler on listen until ctx ends, over TLS with
-// cfg (from Certificates), as Google is reached.
-func (s *Sim) ServeGoogle(ctx context.Context, listen string, cfg *tls.Config, listening func(net.Addr)) error {
+// ServeClouds serves Google and Microsoft (CloudsHandler) on listen until
+// ctx ends, over TLS with cfg (from Certificates), as they are reached.
+func (s *Sim) ServeClouds(ctx context.Context, listen string, cfg *tls.Config, listening func(net.Addr)) error {
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
 	}
-	hs := &http.Server{Handler: s.GoogleHandler(), TLSConfig: cfg, ReadHeaderTimeout: 30 * time.Second}
+	hs := &http.Server{Handler: s.CloudsHandler(), TLSConfig: cfg, ReadHeaderTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()
 		hs.Close()
@@ -322,6 +322,9 @@ func (g *google) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a := g.s.byEmail[hint]
+	if a != nil && a.Kind != KindDrive {
+		a = nil
+	}
 	if a == nil {
 		type choice struct{ Email, URL string }
 		var page struct {

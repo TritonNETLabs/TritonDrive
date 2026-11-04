@@ -60,9 +60,10 @@ type BackendStatus struct {
 	// Available is the room left for new shards; -1 when no limit is known.
 	Available int64
 	// ProviderTotal and ProviderUsed are the provider's own report (0 when
-	// it does not report); Quota is the operator's limit (0 when none);
-	// Reserve what the pool leaves free for the account's owner.
-	ProviderTotal, ProviderUsed, Quota, Reserve int64
+	// it does not report), ProviderBin the part of ProviderUsed in its
+	// recycle bin; Quota is the operator's limit (0 when none); Reserve
+	// what the pool leaves free for the account's owner.
+	ProviderTotal, ProviderUsed, ProviderBin, Quota, Reserve int64
 	// Limits are its daily transfer limits; Up and Down what it moved
 	// today (UTC), UpkeepUp and UpkeepDown the part that was upkeep.
 	Limits                         Limits
@@ -119,6 +120,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			Available:     s.availableLocked(name),
 			ProviderTotal: s.cap.usage[name].Total,
 			ProviderUsed:  s.cap.usage[name].Used,
+			ProviderBin:   s.cap.usage[name].Bin,
 			Quota:         s.cap.quota[name],
 			Reserve:       s.reserveOf(s.cap.usage[name].Total),
 		}

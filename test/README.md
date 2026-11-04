@@ -47,7 +47,8 @@ Windows, `-race` needs cgo and a C compiler, so drop it there or use Docker.
 
 `test/e2e/` tests TritonDrive as people use it, from outside: a TritonDrive
 container built from the checkout, cloudsim's simulated cloud accounts (S3,
-Google Drive with Google's sign-in, disks; conditions, outages and data
+Google Drive with Google's sign-in, OneDrive with Microsoft's, disks;
+conditions, outages and data
 faults on demand), and real clients over every protocol, in a Go module of
 its own that never imports TritonDrive's code. `make e2e-smoke` (or
 `sh test/e2e/run.sh`) runs it and writes a report to `test/e2e/reports/`.
@@ -58,7 +59,7 @@ quick run); `test/e2e/baselines/` keeps a run's figures.
 `make e2e-pool` fills four Drive accounts and checks rebalancing and the
 daily limits: after adding an account, after an account grows, pausing at
 a day's limit, and automatic rebalancing, in about five minutes.
-`make e2e-conformance` runs TritonDrive's S3 and Drive drivers against
+`make e2e-conformance` runs TritonDrive's S3, Drive and OneDrive drivers against
 cloudsim: `backendtest`, and the error each fault becomes (`TestCloudsim`,
 which skips without `TD_CLOUDSIM`). Its [README](e2e/README.md) says what
 runs and how, and its [PLAN](e2e/PLAN.md) what comes next.
@@ -200,6 +201,7 @@ through the table rebuild, so the statement carrying it over is a guard.
 | `backend/folder` | The contract suite on a real directory; atomic writes; usage from the filesystem; listings walk only the prefix asked for. |
 | `backend/s3` | The contract suite against an in-process S3 server (gofakes3); settings validation; error mapping. |
 | `backend/gdrive` | The contract suite against a fake Drive API (simple and resumable uploads); the name cache healing; duplicate names; throttling with `Retry-After`; quota errors; usage; paging; revoked credentials; the OAuth sign-in exchange. |
+| `backend/onedrive` | The contract suite against a fake Graph API, with one-request uploads and with upload sessions; which objects go up how; object names that give their id back, case kept apart, spread evenly over the folders; folders made once, before the first upload, and again when gone; list pages; permanent deletes, and the recycle bin when they are refused; refresh tokens Microsoft replaces handed to `SaveSettings`, a failed save tried again with the next; error mapping, the refused client secret named; usage with the bin; requests that never answer; the sign-in exchange (ADR-0053). |
 
 ## Layer 3 and Layer 4 test maps
 

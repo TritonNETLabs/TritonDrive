@@ -35,6 +35,10 @@ type Conditions struct {
 	// before refusing new ones as rate-limited until the next, as Drive's
 	// 750 GB a day; uploads under way finish. 0 for no limit.
 	DailyUpload Size `json:"daily_upload,omitempty" yaml:"daily_upload"`
+	// RecycleOnly makes a OneDrive account refuse to delete for good:
+	// what is deleted goes to its recycle bin, which counts against its
+	// space.
+	RecycleOnly bool `json:"recycle_only,omitempty" yaml:"recycle_only"`
 }
 
 // Validate checks the rates.

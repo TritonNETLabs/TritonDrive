@@ -133,8 +133,9 @@ type Config struct {
 	// as long, so the newest snapshot always restores intact.
 	SnapshotEvery time.Duration
 
-	// Google overrides Google's endpoints, for tests.
-	Google GoogleEndpoints
+	// Google and Microsoft override Google's and Microsoft's endpoints,
+	// for tests.
+	Google, Microsoft CloudEndpoints
 
 	// ExtraProviders are offered in addition to the built-in ones; tests
 	// use it for in-memory accounts.
@@ -151,10 +152,14 @@ type Config struct {
 	Metrics *observability.Metrics
 }
 
-// GoogleEndpoints locate Google's OAuth and Drive APIs.
-type GoogleEndpoints struct {
+// CloudEndpoints locate a cloud's OAuth sign-in and its API: Google's and
+// Drive, or Microsoft's and Graph.
+type CloudEndpoints struct {
 	AuthURL, TokenURL, APIBase string
 }
+
+// GoogleEndpoints locate Google's OAuth and Drive APIs.
+type GoogleEndpoints = CloudEndpoints
 
 // Server is one node's control plane. It is safe for concurrent use.
 type Server struct {

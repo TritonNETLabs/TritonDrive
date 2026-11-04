@@ -2,7 +2,7 @@
 
 TritonDrive tested the way people use it: real clients over every protocol
 it serves, a TritonDrive container built from this checkout, and simulated
-cloud accounts -- S3, Google Drive and local disks -- whose conditions and
+cloud accounts -- S3, Google Drive, OneDrive and local disks -- whose conditions and
 data can be changed while it runs. [PLAN.md](PLAN.md) is the design and what
 comes next.
 
@@ -22,7 +22,8 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
 
 - **smoke** builds the images, starts cloudsim and TritonDrive on fresh
   volumes, signs TritonDrive in to every cloud account -- Drive accounts
-  through Google's sign-in, as an administrator would -- and runs the
+  through Google's sign-in, OneDrive through Microsoft's, as an
+  administrator would -- and runs the
   scenarios from the client container. A few minutes.
 - **speed** does the same with the speed topology and runs the speed and
   browsing scenarios: large and small files through every client, cold and
@@ -45,10 +46,11 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   one node, on the bench network: a pod's private volume through a restart
   of TritonDrive, and tokens refused. Each scenario makes its own cluster
   and deletes it. About ten minutes.
-- **conformance** runs TritonDrive's own S3 and Google Drive drivers against
-  cloudsim: the backend contract suite every driver passes, Google's sign-in,
-  and how each driver reports each of cloudsim's faults (`TestCloudsim` in
-  `src/internal/blockstore/backend/s3` and `.../gdrive`).
+- **conformance** runs TritonDrive's own S3, Google Drive and OneDrive
+  drivers against cloudsim: the backend contract suite every driver
+  passes, Google's and Microsoft's sign-in, and how each driver reports
+  each of cloudsim's faults (`TestCloudsim` in
+  `src/internal/blockstore/backend/s3`, `.../gdrive` and `.../onedrive`).
 
 Each run writes a report to `test/e2e/reports/<time>-<suite>/`:
 
@@ -101,11 +103,15 @@ accounts:
     count: 3
     size: 1TiB           # the most TritonDrive may store in each
     conditions: { latency: 40ms }
+  - kind: onedrive       # OneDrive, personal accounts
+    count: 1
+    quota: 1TiB          # reported to TritonDrive, as Microsoft does
+    token_lifetime: 1m
   - kind: disk           # a folder for TritonDrive's folder provider
     count: 2
 ```
 
-Accounts are named for their kind and number (`s3-1`, `drive-2`, `disk-1`);
+Accounts are named for their kind and number (`s3-1`, `drive-2`, `onedrive-1`, `disk-1`);
 their keys and tokens follow from the name, so they are the same every run.
 A group marked `spare: true` is registered in TritonDrive but left out of
 the bench's pool, for a scenario to add. `size` is what the bench tells
@@ -126,6 +132,16 @@ to a pool only with one (ADR-0038).
   client trust through `SSL_CERT_DIR`. TritonDrive talks to it exactly as to
   Google, by Google's names. The sign-in signs in as the account
   `login_hint` names, or shows the accounts to choose from.
+- **OneDrive**: Microsoft Graph as TritonDrive uses it (the drive's quota,
+  the app's folder and its children, one-request uploads, upload sessions,
+  download addresses that take a range, `permanentDelete`, a recycle bin
+  that counts against the account's space) and Microsoft's sign-in for
+  one app registered for personal accounts, on the same listener, for
+  `login.microsoftonline.com`, `graph.microsoft.com`, `api.onedrive.com`
+  and `my.microsoftpersonalcontent.com`. As Microsoft does, it gives a new
+  refresh token at every refresh; the old ones work until they lapse,
+  which a control call makes them do at once. The app's client secret can
+  be replaced: the old one is then refused as expired (`AADSTS7000222`).
 - **Disks**: folders on a volume TritonDrive mounts too. TritonDrive reaches
   them without cloudsim, so only data faults apply.
 
@@ -143,6 +159,7 @@ moment:
 | `rpm` | requests a minute before throttling the rest of the minute |
 | `quota` | storage before writes are refused as full (XMinioStorageFull, storageQuotaExceeded) |
 | `daily_upload` | uploads a day before new ones are refused, as Drive's 750 GB a day (403 userRateLimitExceeded) |
+| `recycle_only` | a OneDrive account refuses `permanentDelete`: what is deleted goes to its recycle bin, which counts against its space |
 
 Google's token endpoint takes only an account's latency and state, not the
 error and throttle rates.
@@ -152,7 +169,8 @@ unavailable) until it ends, and *revoked* credentials: S3's
 InvalidAccessKeyId, until lifted, as a key made inactive and active again;
 Drive's invalid_grant on refresh and 401 on its tokens, for good, as
 Google's are -- lifting it gives nothing back, and only a new sign-in gives
-the account a new refresh token. An S3 account's key can be replaced
+the account a new refresh token; OneDrive's the same, as when the owner
+removes the app's access at Microsoft. An S3 account's key can be replaced
 (`POST /accounts/{name}/keys`): the old one is unknown from then on, and
 the new one reaches the same bucket.
 
@@ -173,10 +191,14 @@ $dc clear all                                  # back to the topology's
 $dc outage s3-1 2m hang                        # refuse (default), hang or error
 $dc outage s3-1 off
 $dc revoke drive-1 ; $dc unrevoke drive-1
+$dc lapse onedrive-1                           # its refresh tokens issued so far lapse
 $dc corrupt s3-2 5 seed=7                      # 5 objects, the same 5 each time
 $dc delete drive-1 10% prefix=blocks/ since=10m
 $dc wipe disk-2
 $dc google                                     # the OAuth client TritonDrive uses
+$dc microsoft                                  # the Microsoft app, its secret and when it expires
+$dc new-secret                                 # the app's secret expires; it gets a new one
+$dc set onedrive-1 recycle_only=true           # deletes go to the recycle bin
 ```
 
 The control API behind it is on port 9101 (`cloudsim/control.go` lists its
@@ -188,7 +210,7 @@ and bytes stored, faults by kind, and whether each account is up.
 | Container | What it is |
 | --- | --- |
 | `tritond` | The `runtime-smb` image built from this checkout: SMB, NFS (4.2, 4.1, 3), WebDAV, SFTP, S3 and the web app, on a fresh data volume |
-| `cloudsim` | The simulated accounts: S3 on 9100, Google on 443, the control API on 9101 |
+| `cloudsim` | The simulated accounts: S3 on 9100, Google and Microsoft on 443, the control API on 9101 |
 | `client` | Debian with the kernel's SMB and NFS clients, smbclient, davfs2, curl, OpenSSH's sftp, the AWS CLI, rclone, fio, rsync; privileged, for mounts, with an init to reap what mounts leave behind. It runs the scenarios with Go, and has Docker's socket to restart TritonDrive |
 | `conformance` | TritonDrive's development image, running its drivers' tests against cloudsim |
 | `tang` | Debian's tang on port 80 (recovery suite), its keys made at its first start; the runner stops and starts it, and runs `tang-show-keys` and `tangd-rotate-keys` in it with Docker's command line |
@@ -196,9 +218,9 @@ and bytes stored, faults by kind, and whether each account is up.
 | `tritondrive-e2e-k8s-control-plane` | The k8s suite's kind node, made by the runner with kind and Docker's command line, which the client has: Kubernetes 1.37 on the bench network, running the driver with `deployments/kubernetes`'s manifests, which the client mounts |
 
 The runner sets TritonDrive up through its API, as an administrator would:
-the Google OAuth client cloudsim accepts, every cloudsim account (Drive
-accounts through the sign-in, following Google's redirect back to
-TritonDrive), a pool over all but the spare ones, a volume with the `parity` profile, a
+the Google OAuth client and the Microsoft app cloudsim accepts, every
+cloudsim account (Drive and OneDrive accounts through the sign-in,
+following Google's or Microsoft's redirect back to TritonDrive), a pool over all but the spare ones, a volume with the `parity` profile, a
 share user with an SMB password and an S3 key, and a share they may write,
 which NFS clients on the bench network may use too.
 
@@ -240,17 +262,18 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeNFS42Kernel`, `TestSmokeNFS41Kernel`, `TestSmokeNFS3Kernel` | `mount -t nfs` at each version |
 | `TestSmokeS3AWSCLI` | The AWS CLI |
 | `TestSmokeS3Rclone` | rclone's S3 backend |
-| `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3 and Drive account answered TritonDrive |
+| `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3, Drive and OneDrive account answered TritonDrive |
 | `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
 | `TestSmokeDailyUploadLimit` (`limits_test.go`) | A Drive account given a daily upload limit in TritonDrive, 16 MiB over what it took today: it rests until midnight UTC before its cloud refuses anything, takes nothing while it rests as writes go on, and raising the limit ends the rest at once |
-| `TestSmokeAccountsHaveASize` (`sizes_test.go`) | Every account in the pool has a size: the disks report theirs, and the S3 and Drive accounts, which report none, carry the topology's. Adding an S3 account without one, and clearing one's size, are refused (ADR-0038) |
+| `TestSmokeAccountsHaveASize` (`sizes_test.go`) | Every account in the pool has a size: the disks and the OneDrive account report theirs, and the S3 and Drive accounts, which report none, carry the topology's. Adding an S3 account without one, and clearing one's size, are refused (ADR-0038) |
 | `TestSmokeVolumeRenamed` (`rename_test.go`) | A volume renamed (ADR-0052) while its share is in use: a WebDAV lock held, an SMB file open half written, an NFS 4.2 mount. The WebDAV lock still holds -- 423 without its token, written with it -- the SMB file finishes whole, both mounts read every file, the web app finds them under the new name, and the old name makes a new volume |
 | `TestSmokeWebAppUserRules` (`users_test.go`) | A user of its own who isn't an administrator (ADR-0051): the administrators' routes refused; a read-only share read whole, every change refused; their password changed while their private volume is locked -- the old one refused in the web app and over WebDAV, the volume still locked -- then the volume opened with the new one, its file whole |
-| `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3 and Drive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
+| `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Pool** (`pool_test.go`, topology `pool.yaml`: four Drive accounts of
 4 GiB, which report their size as Google does, so TritonDrive keeps the
-owner's reserve of 1 GiB free on each; and a spare of 12 GiB). Each scenario
+owner's reserve of 1 GiB free on each; a spare of 12 GiB; and a spare
+OneDrive account of 4 GiB). Each scenario
 writes its own files, makes its own room to gain, works from the pool's
 figures as it finds them, reads its files back cold at the end, and checks
 every byte. Its measures are the write, each run and the cold read, with the
@@ -265,6 +288,7 @@ clouds' bytes.
 | `TestPoolProtectionChangeThroughARestart` | The same, changed with every account's uploads slowed to 40 Mbit/s, and TritonDrive killed a quarter of the way through: after the restart the card shows the move from where it was, and with the clouds fast again it ends, having uploaded the volume at Mirror about once |
 | `TestPoolProtectionChangePausesAtDailyLimits` | The same, on accounts whose daily limits let half the move through today: it pauses until midnight UTC at 90% of each limit, no account rests, and raising the limits lets it go on at once and finish |
 | `TestPoolAutoRebalance` | `drive-3` grown, and `drive-1`, `drive-4` and `drive-3` ticked: an automatic run starts within a minute of the ticks, not on the hour, moves data only between the ticked accounts' clouds, and adds at least the 1 GiB of room it waits for |
+| `TestPoolOneDriveDeletesLeaveNoRecycleBin` (runs last) | The spare OneDrive account added, 256 MiB written, some of whose shards it takes, and the account drained: what TritonDrive moves off it is deleted for good, so its recycle bin stays empty, by cloudsim's count and on the account's card. Again with OneDrive refusing permanent deletes (`recycle_only`): the bin holds at least what was moved off, and the card says as much once the account is refreshed (ADR-0053). The account leaves the pool each time, and every file reads back |
 
 **Speed** (`speed_test.go`, topology `speed.yaml`: four S3 and three Drive
 accounts at 5 ms, no disks, so the clouds' conditions show in every read).
@@ -306,8 +330,8 @@ and with it the lease and the old content. A read right after the change
 can also get the old content from Samba, before the mount drops the
 kernel's cache, and keep it.
 
-**Losses** (`losses_test.go`, topology `losses.yaml`: three S3 and two
-Drive accounts and two disks, the volume on the `parity` profile, two data
+**Losses** (`losses_test.go`, topology `losses.yaml`: three S3 accounts,
+two Drive accounts, a OneDrive account and two disks, the volume on the `parity` profile, two data
 shards and one parity, each on another account). Each scenario starts once
 the pool is healthy -- what the one before it did repaired -- and reads
 back, cold, a data set written once: 300 files of 20 KiB, 20 of 3 MiB and
@@ -324,6 +348,8 @@ scenario did to the clouds without waiting; the next scenario waits.
 | `TestLossThrottlingStorm` | Half of every account's requests throttled, Retry-After 1 s, while files are written and the data set read: no client sees an error. Measured: how much slower |
 | `TestLossAccountFull` | `s3-3` refuses writes as full: files go to the others, and the pool page says `s3-3` is full |
 | `TestLossDriveCredentialsRevoked`, `TestLossS3CredentialsRevoked` | `drive-2`'s grant revoked, or `s3-1`'s key replaced: the data set reads, files are written to the others, and the pool page says within a minute that the account refuses its credentials; refreshing it does not end that. Signed in again as another Google account, or given the new key mistyped: refused, nothing changed. Signed in again as itself, or given the new key (ADR-0042): healthy at once, the files written meanwhile read, and it takes new data. The webhook gets "Account … refuses its sign-in", urgent, measured from the revocation, then "Fixed: Account … works again", measured from the new credentials (ADR-0050) |
+| `TestLossOneDriveSignInRevoked` | `onedrive-1`'s refresh tokens revoked, as when its owner removes the app's access at Microsoft: checked as `TestLossDriveCredentialsRevoked` -- the data set reads, files go to the others, the pool page says Microsoft refuses it, a refresh doesn't end it; signed in again as itself, the address TritonDrive suggests, it is healthy at once, the files written meanwhile read, and it takes new data. The webhook gets the urgent alert, then "Fixed:" (ADR-0053) |
+| `TestLossMicrosoftClientSecretExpired` | The Microsoft app's client secret replaced at Microsoft, as when it expires: once `onedrive-1`'s access token runs out, Microsoft refuses the old secret. The pool page says Microsoft refuses the app's secret, and the webhook's urgent alert says to enter a new one in Settings; the data set reads and files go to the others; a refresh doesn't end it. The new secret saved in Settings: the account is healthy at once, with no new sign-in, the files written meanwhile read, it takes new data, and the webhook gets "Fixed:" (ADR-0053) |
 | `TestLossKilledMidUpload` | TritonDrive killed while WebDAV, S3 and NFS 4.2 write, with an NFS client holding a lock: every acknowledged file reads right after the restart, the SMB mount works again, and the NFS client has its lock back after the grace period |
 | `TestLossBeyondTolerance` (runs last) | `s3-1` and `drive-2` lose the shards of 90 files written in one window: every protocol fails the same files with an error and reads the rest, none wrong; the pool page says "lost" and lists exactly the files that failed (ADR-0040). The alert "Some files can't be read" reaches the webhook, urgent, linking to the pool page, measured from the damage (ADR-0050) |
 
@@ -332,6 +358,7 @@ one).
 
 | Scenario | What |
 | --- | --- |
+| `TestRecoveryOneDriveTokenRotatedThroughARestart` (runs first) | Files written until Microsoft has given `onedrive-1` a new refresh token, then every token issued before the scenario lapsed at once, as they do 90 days on, and TritonDrive killed and started again: it reaches the account with the newest token it kept (ADR-0053), never offers Microsoft a lapsed one, and the account is healthy, takes new data, and every file reads |
 | `TestRecoveryPrivateVolumeAfterARestart` | A private volume (ADR-0045) with a share the bench user may write, from NFS clients too; ten files written through the web app, then TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked`, NFS 4.2 and 3 are refused their mounts, and SMB's finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB, NFS 4.2 and NFS 3 then read every file. Locked from the web app, NFS 4.2 is refused again; the administrator's password opens it, and NFS 4.2 reads every file |
 | `TestRecoveryVolumeMadePrivateAfterARestart` | A normal volume with ten files made private (ADR-0052), its files read on; TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked` and SMB finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB then reads every file |
 | `TestRecoveryServiceAccountAfterARestart` | A private volume whose share's NFS clients act as a service account and wait while it is locked (ADR-0046); ten files written through the web app, and NFS 4.2 and NFS 3 clients mount the share; then TritonDrive killed and started again. While the volume is locked both read through their mounts, and another NFS 4.2 client mounts the share and reads it: half a minute later all three are still waiting, and the volume still locked. A new NFS 3 mount is recorded (Linux does not wait at one). The service account's token opens the volume with nobody signing in, and all three go on to read every file right |

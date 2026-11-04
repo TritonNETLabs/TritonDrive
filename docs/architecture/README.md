@@ -146,7 +146,8 @@ process.
 
 Bottom up, and resist adding adapters early:
 
-1. `backend` — memory ✅, folder ✅, S3 ✅, Google Drive ✅
+1. `backend` — memory ✅, folder ✅, S3 ✅, Google Drive ✅, OneDrive ✅
+   (ADR-0053)
 2. `redundancy` — replication ✅, Reed-Solomon ✅, repair ✅
 3. `cache` ✅
 4. `crypto` ✅ — see [layer2.md](layer2.md)

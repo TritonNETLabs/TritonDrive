@@ -283,7 +283,7 @@ describe("Settings after a level change", () => {
   it("shows the key slots again", async () => {
     let slots = [{ id: "a1", kind: "admin", label: "admin", created: "" }];
     const calls = fakeServer({
-      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
       "GET /api/tang": [],
       "GET /api/security": { level: "admin", also: [], env: false },
       "PUT /api/security": () => {

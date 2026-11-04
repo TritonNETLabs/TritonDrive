@@ -337,14 +337,16 @@ func (s *Server) resealSecrets(ctx context.Context, check bool) (int, error) {
 				}
 			}
 		}
-		if v, ok, err := tx.Setting(googleSetting); err != nil {
-			return err
-		} else if ok {
-			if out, ok, err := again(v); err != nil {
-				return fmt.Errorf("the Google client: %w", err)
+		for _, p := range []*signIn{googleSignIn, microsoftSignIn} {
+			if v, ok, err := tx.Setting(p.setting); err != nil {
+				return err
 			} else if ok {
-				if err := tx.SetSetting(googleSetting, out); err != nil {
-					return err
+				if out, ok, err := again(v); err != nil {
+					return fmt.Errorf("the %s: %w", p.client, err)
+				} else if ok {
+					if err := tx.SetSetting(p.setting, out); err != nil {
+						return err
+					}
 				}
 			}
 		}

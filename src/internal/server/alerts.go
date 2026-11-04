@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/alert"
+	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/onedrive"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 )
@@ -613,8 +614,13 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 		case a.Problem != nil && a.Problem.Kind == "refused":
 			accountTrouble = true
 			how := "Its storage refuses TritonDrive's key. Enter a new one on the Accounts page."
-			if a.Provider == "gdrive" {
+			switch {
+			case a.Provider == "gdrive":
 				how = "Google refuses TritonDrive's access to it. Sign in to it again on the Accounts page."
+			case a.Provider == onedrive.Provider && strings.Contains(a.Problem.Message, onedrive.SecretRefused):
+				how = "Microsoft refuses the app's client secret: it has expired, or was replaced. Enter a new one in Settings, under OneDrive sign-in. The account needs no new sign-in."
+			case a.Provider == onedrive.Provider:
+				how = "Microsoft refuses TritonDrive's access to it. Sign in to it again on the Accounts page."
 			}
 			add(alertCond{key: "account-refused:" + a.Name, kind: "account-refused", subject: a.Name, urgent: true, page: "accounts",
 				title: fmt.Sprintf("Account %s refuses its sign-in", a.Name),
@@ -634,6 +640,10 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 				text:  "New data goes to the other accounts. To give the pool more room, add an account, or give this one more on the Accounts page.",
 				fixed: fmt.Sprintf("Account %s has room again", a.Name)})
 		}
+	}
+	oneDrive := slices.ContainsFunc(ps.Accounts, func(a Account) bool { return a.Provider == onedrive.Provider })
+	if c, ok := s.microsoftSecretAlert(ctx, now, oneDrive); ok {
+		add(c)
 	}
 	// With an account in trouble, missing copies and failing tasks are
 	// its doing: told about the account alone.

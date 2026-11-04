@@ -78,10 +78,11 @@ func (b *Bench) EndOutage(ctx context.Context, target string) error {
 	return call(ctx, http.DefaultClient, b.Cloudsim, "DELETE", "/accounts/"+target+"/outage", nil, nil, false)
 }
 
-// Revoke revokes a target's credentials, or gives them back: Drive answers
-// invalid_grant, S3 InvalidAccessKeyId. Disks have none. A Drive account's
-// grant is revoked for good, as Google's are: giving it back does nothing,
-// and the account signs in again instead (SignInDriveAgain).
+// Revoke revokes a target's credentials, or gives them back: Drive and
+// OneDrive answer invalid_grant, S3 InvalidAccessKeyId. Disks have none. A
+// Drive or OneDrive account's access is removed for good, as Google's and
+// Microsoft's is: giving it back does nothing, and the account signs in
+// again instead (SignInDriveAgain, SignInOneDriveAgain).
 func (b *Bench) Revoke(ctx context.Context, target string, revoked bool) error {
 	method := "PUT"
 	if !revoked {
@@ -483,9 +484,10 @@ type ImportReport struct {
 
 // BootstrapImport sets a new machine up as the operations guide has it
 // after a lost one: an administrator, every account registered under the
-// name it had -- Drive accounts signed in again -- then the pool found in
-// them, needing a recovery key, and imported with recoveryKey. Imports
-// don't carry SMB passwords or S3 keys, so the share user gets new ones.
+// name it had -- Drive and OneDrive accounts signed in again -- then the
+// pool found in them, needing a recovery key, and imported with
+// recoveryKey. Imports don't carry SMB passwords or S3 keys, so the share
+// user gets new ones.
 func (b *Bench) BootstrapImport(ctx context.Context, poolID, recoveryKey string) (ImportReport, error) {
 	var rep ImportReport
 	c := b.Creds

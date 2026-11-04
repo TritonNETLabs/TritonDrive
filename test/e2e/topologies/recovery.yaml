@@ -1,7 +1,8 @@
-# The recovery bench (PLAN.md, phase 4): the smoke bench's seven failure
+# The recovery bench (PLAN.md, phase 4): the smoke bench's eight failure
 # domains, which a new machine, with only the recovery key, finds the pool
-# in and imports it from. Drive tokens last a minute, so TritonDrive
-# refreshes them during the run.
+# in and imports it from. Drive and OneDrive tokens last a minute, so
+# TritonDrive refreshes them during the run, and a OneDrive account's
+# refresh tokens are replaced each time.
 accounts:
   - kind: s3
     count: 3
@@ -10,6 +11,11 @@ accounts:
   - kind: drive
     count: 2
     size: 1TiB
+    token_lifetime: 1m
+    conditions: { latency: 10ms, jitter: 3ms }
+  - kind: onedrive
+    count: 1
+    quota: 1TiB
     token_lifetime: 1m
     conditions: { latency: 10ms, jitter: 3ms }
   - kind: disk

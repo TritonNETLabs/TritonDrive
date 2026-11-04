@@ -7,9 +7,10 @@ name: tritondrive-e2e
 
 services:
   # The simulated clouds: S3 on 9100, the control API on 9101, and Google --
-  # sign-in, tokens and Drive -- on 443 under Google's own names, with a
-  # certificate from a test CA whose certificate it publishes in the certs
-  # volume. Everything else trusts it through SSL_CERT_DIR.
+  # sign-in, tokens and Drive -- and Microsoft -- sign-in, Graph, uploads
+  # and downloads -- on 443 under their own names, with a certificate from a
+  # test CA whose certificate it publishes in the certs volume. Everything
+  # else trusts it through SSL_CERT_DIR.
   cloudsim:
     build:
       context: .
@@ -23,7 +24,8 @@ services:
       - certs:/certs
     networks:
       bench:
-        aliases: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com]
+        aliases: [accounts.google.com, oauth2.googleapis.com, www.googleapis.com,
+          login.microsoftonline.com, graph.microsoft.com, api.onedrive.com, my.microsoftpersonalcontent.com]
 
   # The Samba image: SMB, NFS, WebDAV, SFTP, S3 and the web app.
   tritond:
@@ -127,8 +129,8 @@ services:
     profiles: [k8s]
 
   # TritonDrive's own provider drivers against cloudsim: the backend contract
-  # suite and each fault's report (TestCloudsim in the s3 and gdrive
-  # packages). ./run.sh conformance
+  # suite and each fault's report (TestCloudsim in the s3, gdrive and
+  # onedrive packages). ./run.sh conformance
   conformance:
     build:
       context: ../..
@@ -147,7 +149,8 @@ services:
       - gobuild:/root/.cache/go-build
       - certs:/certs:ro
     command: ["go", "test", "-count=1", "-timeout", "30m", "-v", "-run", "TestCloudsim",
-      "./src/internal/blockstore/backend/s3/", "./src/internal/blockstore/backend/gdrive/"]
+      "./src/internal/blockstore/backend/s3/", "./src/internal/blockstore/backend/gdrive/",
+      "./src/internal/blockstore/backend/onedrive/"]
     networks: [bench]
 
 networks:

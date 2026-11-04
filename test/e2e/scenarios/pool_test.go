@@ -381,6 +381,120 @@ func TestPoolProtectionChangePausesAtDailyLimits(t *testing.T) {
 	readVolume(r, v, set, "read every file")
 }
 
+// TestPoolOneDriveDeletesLeaveNoRecycleBin: a OneDrive account joins the
+// pool, takes some of the shards of files written next, and is drained:
+// TritonDrive deletes what it moves off for good, so nothing lands in the
+// account's recycle bin, which counts against its space (ADR-0053). Where
+// OneDrive refuses to delete for good, the same drain puts what it moves
+// off in the recycle bin, and TritonDrive's page for the account says how
+// much the bin holds. Every file reads back. It runs last: the account
+// leaves the pool, but the pool's figures move.
+func TestPoolOneDriveDeletesLeaveNoRecycleBin(t *testing.T) {
+	r := bench.Start(t, "pool", "clouds", "tritond")
+	const name = "onedrive-1"
+	if c := cloudAccount(r, name); !c.Spare || c.Kind != "onedrive" {
+		r.Fatalf("%s: %+v, want a spare OneDrive account", name, c)
+	}
+
+	// fillAndDrain adds the account to the pool, writes files, some of
+	// whose shards it takes, and drains it. It reports the files, the
+	// shards' bytes it held and the deletes the drain sent it. The account
+	// is left in the pool, drained: the pool's superblock stays on it
+	// until it leaves.
+	fillAndDrain := func(what, remote string) (set runner.Set, held, deletes int64) {
+		r.T.Helper()
+		if err := bench.API(r.Ctx, "POST", "/api/pool/accounts", map[string]string{"account": name}, nil); err != nil {
+			r.Fatalf("%s: adding %s to the pool: %v", what, name, err)
+		}
+		set = writeFiles(r, remote, 16, 16<<20) // 256 MiB
+		a, ok := pool(r).Account(name)
+		if !ok || a.Shards == 0 {
+			r.Fatalf("%s: the files put nothing on %s: %+v", what, name, a)
+		}
+		held, start := a.Stored, cloudAccount(r, name).Counters.Deletes
+		r.Measure(what+": drain "+name, 0, 0, func() (runner.Ops, error) {
+			if err := bench.API(r.Ctx, "POST", "/api/pool/accounts/"+name+"/drain", map[string]bool{"draining": true}, nil); err != nil {
+				return nil, err
+			}
+			deadline := time.Now().Add(20 * time.Minute)
+			for {
+				if a, ok := pool(r).Account(name); ok && a.Shards == 0 {
+					return nil, nil
+				}
+				if time.Now().After(deadline) {
+					return nil, fmt.Errorf("%s still holds shards after 20 minutes of draining", name)
+				}
+				time.Sleep(2 * time.Second)
+			}
+		})
+		return set, held, cloudAccount(r, name).Counters.Deletes - start
+	}
+	// leave takes the drained account out of the pool.
+	leave := func() {
+		r.T.Helper()
+		if err := bench.API(r.Ctx, "DELETE", "/api/pool/accounts/"+name, nil, nil); err != nil {
+			r.Fatalf("taking %s out of the pool: %v", name, err)
+		}
+	}
+
+	good, held, deletes := fillAndDrain("deleted for good", "pool/onedrive-good")
+	c := cloudAccount(r, name)
+	r.Record(runner.Measure{What: fmt.Sprintf("deleted for good: %s held %d bytes of shards; drained, %d bytes in the recycle bin, after %d deletes",
+		name, held, c.Bin, deletes)})
+	if c.Bin != 0 || deletes == 0 {
+		r.Errorf("drained, %s holds %d bytes in its recycle bin after %d deletes; want none there, and deletes", name, c.Bin, deletes)
+	}
+	if a := shown(r, name); a.Bin != 0 {
+		r.Errorf("TritonDrive's page for %s says its recycle bin holds %d bytes", name, a.Bin)
+	}
+	leave()
+
+	if err := r.B.SetConditions(r.Ctx, name, map[string]any{"recycle_only": true}); err != nil {
+		r.Fatalf("making %s refuse to delete for good: %v", name, err)
+	}
+	t.Cleanup(func() { bench.ClearConditions(context.Background(), name) })
+	binned, held, deletes := fillAndDrain("to the recycle bin", "pool/onedrive-bin")
+	c = cloudAccount(r, name)
+	r.Record(runner.Measure{What: fmt.Sprintf("to the recycle bin: %s held %d bytes of shards; drained, %d bytes in the recycle bin, after %d deletes",
+		name, held, c.Bin, deletes)})
+	if c.Bin < held || deletes == 0 {
+		r.Errorf("drained, %s holds %d bytes in its recycle bin after %d deletes; want the %d of shards it held", name, c.Bin, deletes, held)
+	}
+	if err := r.B.RefreshAccount(r.Ctx, name); err != nil {
+		r.Fatalf("refreshing %s: %v", name, err)
+	}
+	if a := shown(r, name); a.Bin != c.Bin || a.Used < c.Bin {
+		r.Errorf("TritonDrive's page for %s says the recycle bin holds %d of %d used; cloudsim, %d", name, a.Bin, a.Used, c.Bin)
+	}
+	leave()
+	readBack(r, good, "pool/onedrive-good")
+	readBack(r, binned, "pool/onedrive-bin")
+}
+
+// shownAccount is an account as TritonDrive's Accounts page shows it.
+type shownAccount struct {
+	Name string `json:"name"`
+	Used int64  `json:"used"`
+	// Bin is the part of Used in a OneDrive account's recycle bin.
+	Bin int64 `json:"bin"`
+}
+
+// shown is an account as TritonDrive's Accounts page shows it now.
+func shown(r *runner.Run, name string) shownAccount {
+	r.T.Helper()
+	var list []shownAccount
+	if err := r.B.API(r.Ctx, "GET", "/api/accounts", nil, &list); err != nil {
+		r.Fatalf("the accounts: %v", err)
+	}
+	for _, a := range list {
+		if a.Name == name {
+			return a
+		}
+	}
+	r.Fatalf("TritonDrive has no account %s", name)
+	return shownAccount{}
+}
+
 // singleVolume makes a volume of a single copy for the scenario, and writes
 // 256 MiB of large files and 2 MiB of small ones to it through the web app,
 // waiting until they are in the clouds. The volume goes when the scenario
@@ -582,11 +696,11 @@ func spareDrive(r *runner.Run) string {
 		r.Fatalf("cloudsim's accounts: %v", err)
 	}
 	for _, c := range clouds {
-		if c.Spare {
+		if c.Spare && c.Kind == "drive" {
 			return c.Name
 		}
 	}
-	r.T.Skip("the topology has no spare account")
+	r.T.Skip("the topology has no spare Drive account")
 	return ""
 }
 
