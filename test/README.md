@@ -19,6 +19,9 @@ docker compose -f build/docker/compose.test.yaml run --rm web
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v -run NASEndToEnd ./src/cmd/tritond/
 
+# The vfs tests again, every file with the write log (ADR-0054); in make check
+docker compose -f build/docker/compose.test.yaml run --rm test make test-writelog
+
 # Layer 1 only, verbose
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...

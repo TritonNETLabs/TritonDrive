@@ -118,6 +118,12 @@ type Config struct {
 	// pack; default 5s. Tests shorten it.
 	PackLinger time.Duration
 
+	// WriteLog logs small synced writes (ADR-0054): with a cache, a sync
+	// that changes only parts of blocks within a file appends them to a
+	// log on local disk, and they are merged into blocks within seconds.
+	// Without a cache it does nothing.
+	WriteLog bool
+
 	// Crypto tunes Layer 2. Tests use a small geometry.
 	Crypto crypto.Options
 

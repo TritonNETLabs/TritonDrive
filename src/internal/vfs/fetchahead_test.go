@@ -93,8 +93,10 @@ func TestHandlesEndFetchingAhead(t *testing.T) {
 	defer f.Close()
 	readInOrder(t, f, want, 0, 2*tBlock)
 	old := ps.take()
-	copy(want[5*tBlock:], "new bytes")
-	if _, err := f.WriteAt([]byte("new bytes"), 5*tBlock); err != nil {
+	// A whole block, so the sync commits with the write log too (ADR-0054).
+	nb := pattern(tBlock, 9)
+	copy(want[5*tBlock:], nb)
+	if _, err := f.WriteAt(nb, 5*tBlock); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Sync(); err != nil {

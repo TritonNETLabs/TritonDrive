@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -183,6 +185,164 @@ func TestRecoveryPrivateVolumeAfterARestart(t *testing.T) {
 	}
 	locked(false, "after the administrator opened it")
 	reads(p.NFSKernel(t, "4.2"), "NFS 4.2 reads every file, opened by the administrator")
+}
+
+// TestRecoverySyncedSmallWritesSurviveAKill: four writers, as a database's,
+// write 4 KiB at random places in one file over NFS 3, each write synced.
+// TritonDrive keeps such writes in its write log and merges them into the
+// file's blocks a second later (ADR-0054). It is killed straight after the
+// last write, before that merge, and started again. It takes the writes
+// back from its log: fio reads back every write it was told was stable,
+// over NFS 3 at once and over NFS 4.2 once they are merged. It runs before
+// the machine is lost.
+func TestRecoverySyncedSmallWritesSurviveAKill(t *testing.T) {
+	r := bench.Start(t, "recovery", "synced small writes", "a kill")
+	ctx := r.Ctx
+	// fio's verify_only reads back each job's writes, in the same random
+	// order, and checks the header fio wrote in each: its place and a hash.
+	const jobs, region = 4, 16 << 20
+	writes := bench.Size(2 << 20)
+	job := filepath.Join(r.Dir("fio"), "synced.fio")
+	// fio runs the job file on a client's mount; jobOn writes it for one.
+	jobOn := func(dir string) {
+		r.T.Helper()
+		work := filepath.Join(dir, "recovery", "synced")
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			r.Fatalf("%v", err)
+		}
+		text := fmt.Sprintf(syncedJob, work, region, region, jobs, writes)
+		if err := os.WriteFile(job, []byte(text), 0o644); err != nil {
+			r.Fatalf("%v", err)
+		}
+	}
+	// fio runs the job; check says whether it reads back what it wrote
+	// rather than write.
+	fio := func(check bool, args ...string) error {
+		env := []string{"FIO_DO_VERIFY=0"}
+		if check {
+			env, args = []string{"FIO_DO_VERIFY=1"}, append(args, "--verify_only")
+		}
+		_, err := r.B.Run(ctx, env, "fio", append(args, job)...)
+		return err
+	}
+	n, size := int(jobs*writes/(4<<10)), int64(jobs*writes)
+
+	nfs3 := bench.NFSKernel(t, "3")
+	dir, unmount, err := nfs3.Mount(ctx)
+	if err != nil {
+		r.Fatalf("mounting over NFS 3: %v", err)
+	}
+	defer unmount()
+	jobOn(dir)
+	// sized checks the file is whole, as the mount and TritonDrive itself
+	// (through the web app) see it.
+	sized := func(when string) {
+		r.T.Helper()
+		fi, err := os.Stat(filepath.Join(dir, "recovery", "synced", "synced.data"))
+		var mounted int64
+		if err == nil {
+			mounted = fi.Size()
+		}
+		got, derr := r.B.Download(ctx, r.B.Creds.Folder+"/recovery/synced/synced.data")
+		r.Record(runner.Measure{What: fmt.Sprintf("%s: %d bytes over NFS 3 (%v), %d through the web app (%v)", when, mounted, err, len(got), derr)})
+		if err != nil || derr != nil || mounted != jobs*region || len(got) != jobs*region {
+			r.Errorf("%s: the file is %d bytes over NFS 3 (%v) and %d through the web app (%v); want %d", when, mounted, err, len(got), derr, jobs*region)
+		}
+	}
+	r.Measure("lay out a 64 MiB file over NFS 3", 1, jobs*region, func() (runner.Ops, error) {
+		return nil, fio(false, "--create_only=1")
+	})
+	sized("laid out")
+	r.Measure("four writers write 4 KiB at random places, each synced", n, size, func() (runner.Ops, error) {
+		return nil, fio(false)
+	})
+	// The kill comes straight after the last write: a file's logged writes
+	// are merged once it has been quiet a second, and the scenario needs
+	// them still in the log.
+	r.Measure("kill TritonDrive at once and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	sized("after the restart")
+	took, err := r.B.Metric(ctx, "write_log_recovered_bytes")
+	dropped, _ := r.B.Metric(ctx, "write_log_dropped_records")
+	r.Record(runner.Measure{What: fmt.Sprintf("taken back from the write log at the start: %.0f bytes, %.0f records dropped", took, dropped)})
+	switch {
+	case err != nil:
+		r.Errorf("the write log's figures: %v", err)
+	case took <= 0:
+		r.Errorf("nothing taken back from the write log: the writes were merged before the kill, so the scenario proves nothing")
+	case dropped != 0:
+		r.Errorf("%.0f records of the write log dropped at the start; want none", dropped)
+	}
+	r.Measure("NFS 3 reads back every write and checks it", n, size, func() (runner.Ops, error) {
+		return nil, fio(true)
+	})
+
+	if err := pendingMerged(r); err != nil {
+		r.Errorf("%v", err)
+	}
+	nfs4 := bench.NFSKernel(t, "4.2")
+	dir4, unmount4, err := nfs4.Mount(ctx)
+	if err != nil {
+		r.Fatalf("mounting over NFS 4.2: %v", err)
+	}
+	defer unmount4()
+	jobOn(dir4)
+	r.Measure("merged: NFS 4.2 reads back every write and checks it", n, size, func() (runner.Ops, error) {
+		return nil, fio(true)
+	})
+}
+
+// syncedJob is TestRecoverySyncedSmallWritesSurviveAKill's fio job: jobs
+// writers, each in its own part of one file, writing 4 KiB at random
+// places, every write stable (O_SYNC) before the next, and each place
+// written once. fio checks what it wrote only in the run FIO_DO_VERIFY=1
+// says to: the writing run ends with the last write. overwrite=1 makes
+// fio lay the file out whole; without it, a writing job deletes a file
+// smaller than it needs and starts an empty one -- in the checking run
+// too, which then finds nothing. verify_state_save=0 keeps fio from
+// leaving its state files in the scenarios folder: the check goes over
+// every write anyway.
+const syncedJob = `[global]
+directory=%s
+filename=synced.data
+size=%d
+offset_increment=%d
+numjobs=%d
+io_size=%d
+overwrite=1
+direct=1
+ioengine=psync
+sync=1
+bs=4k
+randrepeat=1
+verify=crc32c
+verify_fatal=1
+verify_state_save=0
+do_verify=${FIO_DO_VERIFY}
+
+[synced]
+rw=randwrite
+`
+
+// pendingMerged waits until the write log has merged everything it holds.
+func pendingMerged(r *runner.Run) error {
+	r.T.Helper()
+	deadline := time.Now().Add(2 * time.Minute)
+	for {
+		left, err := r.B.Metric(r.Ctx, "write_log_pending_bytes")
+		if err == nil && left == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the write log still holds %.0f bytes not merged after 2 minutes: %v", left, err)
+		}
+		select {
+		case <-r.Ctx.Done():
+			return r.Ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 // TestRecoveryVolumeMadePrivateAfterARestart: a volume with files in it is

@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -116,6 +119,50 @@ func (b *Bench) SaveMetrics(ctx context.Context, file string) error {
 		err = cerr
 	}
 	return err
+}
+
+// Metric reads one of TritonDrive's metrics now, named without its
+// "tritondrive_" prefix: a gauge's value, or a counter's samples added up
+// over their labels.
+func (b *Bench) Metric(ctx context.Context, name string) (float64, error) {
+	if b.MetricsToken == "" {
+		return 0, fmt.Errorf("no metrics token: run.sh sets E2E_METRICS_TOKEN")
+	}
+	req, _ := http.NewRequestWithContext(ctx, "GET", b.URL+"/metrics", nil)
+	req.Header.Set("Authorization", "Bearer "+b.MetricsToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return 0, fmt.Errorf("/metrics: %s", resp.Status)
+	}
+	full := "tritondrive_" + name
+	sum, found := 0.0, false
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		rest, ok := strings.CutPrefix(sc.Text(), full)
+		if !ok || rest == "" || rest[0] != ' ' && rest[0] != '{' {
+			continue
+		}
+		if i := strings.LastIndexByte(rest, '}'); i >= 0 {
+			rest = rest[i+1:]
+		}
+		v, err := strconv.ParseFloat(strings.Fields(rest)[0], 64)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", full, err)
+		}
+		sum, found = sum+v, true
+	}
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, fmt.Errorf("/metrics has no %s", full)
+	}
+	return sum, nil
 }
 
 // poolState is what the runner reads of /api/pool, which TritonDrive

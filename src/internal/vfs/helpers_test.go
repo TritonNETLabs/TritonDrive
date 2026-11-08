@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -192,6 +193,10 @@ func newFixture(t *testing.T, tweak ...func(*Options)) *fixture {
 		Keys:     ring,
 		Crypto:   crypto.Options{FrameSize: 64, BlockFrames: 4},
 		Now:      x.clock.now,
+	}
+	// TD_TEST_WRITELOG=1 runs every test with the write log (ADR-0054).
+	if os.Getenv("TD_TEST_WRITELOG") != "" {
+		x.opts.WriteLog = &LogOptions{Dir: t.TempDir(), Tick: time.Hour}
 	}
 	for _, fn := range tweak {
 		fn(&x.opts)

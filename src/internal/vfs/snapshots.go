@@ -91,6 +91,11 @@ func (f *FS) TakeSnapshot(ctx context.Context, volume, name string) (Snapshot, e
 }
 
 func (f *FS) take(ctx context.Context, v meta.Volume, name string, auto bool) (Snapshot, error) {
+	// A snapshot holds what was synced: logged writes go into blocks first
+	// (ADR-0054).
+	if err := f.settle(ctx, v.ID); err != nil {
+		return Snapshot{}, fmt.Errorf("vfs: snapshot of %s: %w", v.Name, err)
+	}
 	var until time.Time
 	if d := v.Policy.LockDays; d > 0 {
 		until = f.opts.Now().Add(time.Duration(d) * 24 * time.Hour)

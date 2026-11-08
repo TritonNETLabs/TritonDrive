@@ -31,6 +31,10 @@ test: ## Run unit tests
 test-l1: ## Run only the Layer 1 (block store) tests, verbosely
 	go test -race -count=1 -v ./src/internal/blockstore/...
 
+.PHONY: test-writelog
+test-writelog: ## Run the vfs tests again, every file with the write log (ADR-0054)
+	TD_TEST_WRITELOG=1 go test -race -count=1 ./src/internal/vfs/
+
 .PHONY: test-integration
 test-integration: ## Run integration tests (needs Docker)
 	go test -race -count=1 -tags=integration ./test/...
@@ -68,7 +72,7 @@ csi-test: ## Vet and test the CSI driver, csi-sanity included
 	cd $(CSI) && go vet ./... && go test -race -count=1 ./...
 
 .PHONY: check
-check: fmt-check vet test csi-test ## Everything CI runs
+check: fmt-check vet test test-writelog csi-test ## Everything CI runs
 
 # ---- Docker: no local Go toolchain needed ---------------------------------
 

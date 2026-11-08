@@ -47,6 +47,9 @@
 //	TD_PACK          pack small blocks (ADR-0022):   on (needs the cache)
 //	                 they are acknowledged once on
 //	                 local disk, uploaded within seconds
+//	TD_WRITE_LOG     log small synced writes         on (needs the cache)
+//	                 (ADR-0054): merged into blocks
+//	                 within seconds
 //	TD_TLS_CERT,
 //	TD_TLS_KEY       serve HTTPS directly            (plain HTTP)
 //	TD_LOG_LEVEL     debug, info, warn, error        info
@@ -148,18 +151,18 @@ func main() {
 
 // options is the daemon's configuration.
 type options struct {
-	dataDir, listen, sftpListen, publicURL, kek string
-	nfsListen, smbRunDir                        string
-	s3Listen, s3PublicURL, s3Region, s3Domain   string // s3Listen "" or "off": no S3
-	smb, pack, nfsLocks, nfsDelegations         bool
-	cacheBytes                                  int64
-	sftpPublicPort, nfsPublicPort, smbPort      int
-	tlsCert, tlsKey                             string
-	logLevel                                    slog.Level
-	oidc                                        *server.OIDCConfig
-	security                                    *server.SecurityConfig
-	database, databaseURL                       string
-	metricsToken, debugListen                   string
+	dataDir, listen, sftpListen, publicURL, kek   string
+	nfsListen, smbRunDir                          string
+	s3Listen, s3PublicURL, s3Region, s3Domain     string // s3Listen "" or "off": no S3
+	smb, pack, writeLog, nfsLocks, nfsDelegations bool
+	cacheBytes                                    int64
+	sftpPublicPort, nfsPublicPort, smbPort        int
+	tlsCert, tlsKey                               string
+	logLevel                                      slog.Level
+	oidc                                          *server.OIDCConfig
+	security                                      *server.SecurityConfig
+	database, databaseURL                         string
+	metricsToken, debugListen                     string
 	// test tuning
 	crypto       crypto.Options
 	passwordCost int
@@ -200,9 +203,9 @@ func loadOptions(env func(string) string) (options, error) {
 	if o.metricsToken != "" && len(o.metricsToken) < 16 {
 		return o, errors.New("TD_METRICS_TOKEN: use at least 16 characters")
 	}
-	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack, "TD_NFS_LOCKS": &o.nfsLocks, "TD_NFS_DELEGATIONS": &o.nfsDelegations} {
+	for name, dst := range map[string]*bool{"TD_SMB": &o.smb, "TD_PACK": &o.pack, "TD_WRITE_LOG": &o.writeLog, "TD_NFS_LOCKS": &o.nfsLocks, "TD_NFS_DELEGATIONS": &o.nfsDelegations} {
 		def := "off"
-		if name == "TD_PACK" || name == "TD_NFS_LOCKS" || name == "TD_NFS_DELEGATIONS" {
+		if name == "TD_PACK" || name == "TD_WRITE_LOG" || name == "TD_NFS_LOCKS" || name == "TD_NFS_DELEGATIONS" {
 			def = "on"
 		}
 		switch v := get(name, def); v {
@@ -539,7 +542,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keeper: keeper, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
-		CacheBytes: o.cacheBytes, Pack: o.pack, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
+		CacheBytes: o.cacheBytes, Pack: o.pack, WriteLog: o.writeLog, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics, Security: o.security,
 	})
 	if err != nil {

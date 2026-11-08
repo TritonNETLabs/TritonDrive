@@ -54,6 +54,9 @@ services:
       # NFSv4 read delegations, on unless E2E_NFS_DELEGATIONS=off: a run
       # without them to compare with (ADR-0043).
       TD_NFS_DELEGATIONS: ${E2E_NFS_DELEGATIONS:-on}
+      # The write log for small synced writes, on unless E2E_WRITE_LOG=off:
+      # a run without it to compare with (ADR-0054).
+      TD_WRITE_LOG: ${E2E_WRITE_LOG:-on}
       # /metrics for the runner: run.sh makes a token a run.
       TD_METRICS_TOKEN: ${E2E_METRICS_TOKEN:-}
       # pprof, for profiling a scenario: E2E_DEBUG_LISTEN=:6060, then

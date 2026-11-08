@@ -102,6 +102,16 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   id through the `pieces` table, so nothing above changes. Compaction and
   purging of retired packs run in maintenance; snapshots flush the cache
   first (rule 16).
+- **Small synced writes are logged** (ADR-0054) in Layer 3: with the cache
+  and `TD_WRITE_LOG` (on by default), a write to part of a block is a
+  patch, and a sync of patches alone appends them, sealed with the file's
+  key, to `vfs/writelog` in the data directory's `writelog` folder; the
+  file's logged writes live per file in `vfs/logged.go`, read by every
+  handle, and are merged into blocks when the file is quiet or something
+  needs them there, and at start after a crash. Private volumes don't log.
+  NFS lets go of its shared handle while a stable write or COMMIT waits
+  for the log (`File.SyncLater`). `TD_TEST_WRITELOG=1` runs the vfs tests
+  with a log (`make test-writelog`, part of `make check`).
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;

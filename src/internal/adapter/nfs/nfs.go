@@ -575,6 +575,13 @@ func (of *openFile) wrote() {
 	}
 }
 
+// changed reports whether e, the file's entry, says it changed since the
+// handle recorded it, or the handle cannot write as needed. Called with
+// of.mu held.
+func (of *openFile) changed(e vfs.Entry, write bool) bool {
+	return of.size != e.Size || !of.mod.Equal(e.ModTime) || (write && !of.writable)
+}
+
 // committed records that the handle's writes are stable, and the size and
 // time the file now has, so the next request does not take the commit for
 // a change made elsewhere. Called with of.mu held.
@@ -623,9 +630,19 @@ func (h *handler) open(sf *shareFS, rel string, e vfs.Entry, write bool) (*openF
 			of.mu.Unlock()
 			continue
 		}
-		if of.f != nil && !of.dirty && (of.size != e.Size || !of.mod.Equal(e.ModTime) || (write && !of.writable)) {
-			of.f.Close()
-			of.f = nil
+		if of.f != nil && !of.dirty && of.changed(e, write) {
+			// e was read before the lock: a request writing through the
+			// file since -- NFSv4 serves a client's requests at once --
+			// may be all that changed. Read it again, now that nothing
+			// can write through the file, before taking it for a change
+			// made elsewhere: closing merges and commits (ADR-0054).
+			if fresh, err := sf.stat(rel); err == nil && fresh.ID == e.ID {
+				e = fresh
+			}
+			if of.changed(e, write) {
+				of.f.Close()
+				of.f = nil
+			}
 		}
 		if of.f == nil {
 			flag := os.O_RDONLY
@@ -818,18 +835,26 @@ func (h *handler) writeAt(ctx context.Context, sf *shareFS, rel string, data []b
 	if err != nil {
 		return 0, false, err
 	}
-	defer of.mu.Unlock()
 	n, err := of.f.WriteAtContext(ctx, data, off)
 	if n > 0 {
 		of.wrote()
 	}
 	if err != nil || !stable {
+		of.mu.Unlock()
 		return n, false, err
 	}
-	if err := of.f.SyncContext(vfs.WithCommitCause(ctx, "nfs-stable")); err != nil {
+	wait, err := of.f.SyncLater(vfs.WithCommitCause(ctx, "nfs-stable"))
+	if err != nil {
+		of.mu.Unlock()
 		return n, false, err
 	}
 	of.committed()
+	// A logged sync waits for the write log's fsync without the file: the
+	// other clients' requests use it meanwhile (ADR-0054).
+	of.mu.Unlock()
+	if err := wait(); err != nil {
+		return n, false, err
+	}
 	return n, true, nil
 }
 
@@ -854,15 +879,18 @@ func (h *handler) commit(ctx context.Context, sf *shareFS, rel string) error {
 	if of == nil {
 		return nil
 	}
-	defer of.mu.Unlock()
 	if !of.dirty {
+		of.mu.Unlock()
 		return nil
 	}
-	if err := of.f.SyncContext(vfs.WithCommitCause(ctx, "nfs-commit")); err != nil {
+	wait, err := of.f.SyncLater(vfs.WithCommitCause(ctx, "nfs-commit"))
+	if err != nil {
+		of.mu.Unlock()
 		return err
 	}
 	of.committed()
-	return nil
+	of.mu.Unlock() // as for a stable write
+	return wait()
 }
 
 // fsErr turns VFS errors into the errno values the NFS code maps to

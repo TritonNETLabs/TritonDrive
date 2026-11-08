@@ -46,6 +46,7 @@ everything else is set up in the web application and kept in the
 | `TD_TANG` | none | Tang servers for `network`: `http://tang.lan#<thumbprint>`, comma-separated |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_PACK` | `on` | Pack small files together ([below](#small-files)); needs the cache |
+| `TD_WRITE_LOG` | `on` | Keep small synced writes in a log on this node's disk, and put them into the file's blocks a second later ([below](#small-files)); needs the cache |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
 | `TD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `TD_DATABASE` | `sqlite` | Database driver for the system records, the namespace and the placements (ADR-0016); SQLite keeps one file each in the data directory |
@@ -682,6 +683,33 @@ left before the close returns, as before. Until then, those seconds of
 synced writes exist only on this node's disk
 (`tritondrive_cache_bytes{state="dirty"}`).
 
+**Small synced writes.** Databases, virtual machine disks and mail stores
+write a few KiB at a time, all over a file, and sync after each write.
+Each of those syncs used to re-encrypt a whole 4 MiB block: about 30 a
+second for one file. With `TD_WRITE_LOG=on` (the default, with the cache
+on), a sync of such writes adds them, encrypted with the file's own key,
+to a log in the `writelog` folder of the data directory, and returns once
+the log is on disk. Syncs that arrive together share one flush to disk.
+Every client reads the writes at once, whatever the protocol. They are put
+into the file's blocks (*merged*) once the file has been quiet for a
+second, at the latest after 10 seconds, and before a snapshot, a closed
+file or a change of its time. Then they go up as other synced blocks do.
+
+- **What it costs.** As with other synced writes, until they are merged
+  and uploaded -- seconds -- they exist only on this node's disk. Up to
+  256 MiB of them are kept in memory; past that, syncs re-encrypt blocks
+  as before.
+- **After a crash or a kill,** TritonDrive reads back what the log holds
+  when it starts and merges it within a second. It logs how many bytes it
+  took back (`took back synced writes not merged before the node
+  stopped`).
+- **Private volumes** don't use the log: their keys may be locked at the
+  next start.
+- **If the log's disk fails,** the log stops taking writes and syncs
+  re-encrypt blocks as before (`tritondrive_write_log_broken`).
+
+Set `TD_WRITE_LOG=off` to turn it off.
+
 **Reading them back.** When two small files from one pack are read within
 30 seconds of each other, the whole pack is downloaded at once and kept in
 the cache, so the rest of a folder being copied out comes from this node's
@@ -1256,7 +1284,13 @@ start with `tritondrive_`:
 | `pool_events_total` | `event` | Degraded writes, reconstructed reads, reads that waited for accounts refusing for rate (`throttled_read`, ADR-0041), corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`), and misses that took their piece from a whole read already running (`pack_read_shared`, ADR-0034) |
 | `pool_bytes_total` | `direction` (read, write) | Block traffic through the pool, cache hits included |
 | `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); first reads that fetched only their range (`range_fetched`, ADR-0034); blocks a sync stored that never went up, nothing referring to them any more (`upload_canceled`), and held ones that went up after all (`held_uploaded`, ADR-0035); used, dirty, waiting, held and maximum bytes; bytes read from disk to answer hits |
-| `file_commits_total`, `file_blocks_committed_total`, `file_blocks_read_back_total` | `cause`, `kind` | Commits of files' writes by cause -- close, sync, a full buffer, and the protocols' syncs (`nfs-commit`, `nfs-stable`, `flush`, `fsync`, `pause`, `s3-part`) -- the blocks they stored, whole (`full`), a file's last (`tail`) or with bytes never written (`partial`), and blocks read back to change part of them (ADR-0035) |
+| `file_commits_total`, `file_blocks_committed_total`, `file_blocks_read_back_total` | `cause`, `kind` | Commits of files' writes by cause -- close, sync, a full buffer, logged writes merged (`merge`), and the protocols' syncs (`nfs-commit`, `nfs-stable`, `flush`, `fsync`, `pause`, `s3-part`) -- the blocks they stored, whole (`full`), a file's last (`tail`), with bytes never written (`partial`) or with written parts over the block's latest version (`patched`), and blocks read back to change part of them (ADR-0035) |
+| `write_log_syncs_total`, `write_log_written_bytes_total`, `write_log_fsyncs_total` | | Syncs the write log took instead of re-encrypting blocks, the bytes, and the log's flushes to disk, which syncs arriving together share (ADR-0054) |
+| `write_log_merges_total` | `outcome` (ok, failed) | Logged writes merged into files' blocks; a failed merge is tried again |
+| `write_log_pending_bytes`, `write_log_disk_bytes` | | Logged bytes not merged yet, on this node's disk alone; the log's size on disk |
+| `write_log_recovered_bytes`, `write_log_dropped_records` | | At this start: bytes taken back from the log, and writes to files deleted since, which go nowhere |
+| `write_log_lost_blocks_total` | | Blocks a merge couldn't read, lost from the pool; the writes logged to them are dropped |
+| `write_log_broken` | | 1 if the log failed and takes no more writes |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
 | `node_locked` | | 1 while TritonDrive waits to be unlocked (ADR-0049) |
 | `pool_lost_blocks` | | Blocks that can't be rebuilt, which a file or snapshot still uses (ADR-0040) |
@@ -1297,6 +1331,8 @@ groups:
         expr: increase(tritondrive_cache_events_total{event="lost_dirty"}[1h]) > 0
       - alert: TritonDriveAlertsFailing
         expr: increase(tritondrive_alerts_total{result="failed"}[1h]) > 0
+      - alert: TritonDriveWriteLogBroken
+        expr: tritondrive_write_log_broken == 1
 ```
 
 ### Profiling

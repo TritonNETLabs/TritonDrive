@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -250,7 +251,14 @@ func (r *Run) Fio(c Client) {
 	out := filepath.Join(filepath.Dir(job), "fio.json")
 	before := r.B.counters(r.Ctx)
 	if _, err := r.B.Run(r.Ctx, nil, "fio", "--output-format=json", "--output="+out, job); err != nil {
-		r.Fatalf("fio: %v", err)
+		// fio writes its errors to its output file, not to stderr.
+		said, _ := os.ReadFile(out)
+		if i := bytes.IndexByte(said, '{'); i > 0 {
+			said = said[:i] // the messages before the JSON
+		} else if len(said) > 4000 {
+			said = said[len(said)-4000:]
+		}
+		r.Fatalf("fio: %v\n%s", err, said)
 	}
 	usage := r.B.counters(r.Ctx).since(before)
 	raw, err := os.ReadFile(out)

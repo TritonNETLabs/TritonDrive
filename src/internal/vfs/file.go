@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
 	"github.com/TritonNET/TritonDrive/src/internal/crypto"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/writelog"
 )
 
 // File is an open file. ReadAt and WriteAt may be called concurrently;
@@ -27,6 +29,11 @@ import (
 // commit for a full buffer takes only the blocks whose every byte the handle
 // knows, keeping the ones still being written: a block stored before it is
 // complete is stored again once it is.
+//
+// With the write log (ADR-0054), a write to part of a block within the
+// file is kept as a patch, the rest of the block not loaded, and a sync of
+// patches alone logs them rather than commit: every handle reads them at
+// once, over the latest committed version.
 type File struct {
 	v     *Volume
 	ino   int64
@@ -60,9 +67,23 @@ type File struct {
 	changed  bool
 	closed   bool
 
+	// The write log's (ADR-0054). node is the file's, nil for a snapshot's;
+	// a handle that has seen logged writes follows the latest version, pver
+	// being the node's count of commits its own version is at.
+	node       *node
+	pver       uint64
+	follows    bool
+	logged     bool             // the handle logged writes: Close and Flush merge them
+	small      map[int64]*patch // parts of blocks written, not buffered
+	smallBytes int64
+
 	pos sync.Mutex
 	off int64
 }
+
+// maxSmall is how many bytes of patches a handle keeps before it commits
+// them.
+const maxSmall = 16 << 20
 
 func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) (*File, error) {
 	acc := flag & (os.O_RDONLY | os.O_WRONLY | os.O_RDWR)
@@ -70,10 +91,13 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 		v: v, ino: n.ID, path: p, mode: fs.FileMode(n.Mode) & fs.ModePerm,
 		read: acc != os.O_WRONLY, write: acc != os.O_RDONLY, app: flag&os.O_APPEND != 0,
 		ctx: context.WithoutCancel(ctx), truncTo: -1, dirty: map[int64][]byte{}, filled: map[int64]spans{}, waits: map[blockstore.BlockID]bool{}, rewrites: map[int64]bool{}, halves: map[int64]spans{}, mtime: n.MTime,
-		protocol: ActorOf(ctx).Protocol, checked: v.at == nil,
+		protocol: ActorOf(ctx).Protocol, checked: v.at == nil, small: map[int64]*patch{},
 	}
 	if err := f.setBase(ctx, n.Content); err != nil {
 		return nil, err
+	}
+	if v.at == nil && v.fs.wlog != nil {
+		f.node = v.fs.nodes.ensure(n.ID, v.rec.ID, true)
 	}
 	if f.write && flag&os.O_TRUNC != 0 && f.size > 0 {
 		f.truncTo, f.size, f.changed, f.mtime = 0, 0, true, v.fs.opts.Now()
@@ -98,6 +122,60 @@ func (f *File) setBase(ctx context.Context, content []byte) error {
 		f.reader, f.ahead, f.baseSize, f.block = r, r.ReadAhead(), m.Size, m.BlockPlainSize()
 	}
 	f.size = f.baseSize
+	return nil
+}
+
+// current reports whether the handle's committed version is the one the
+// file's logged writes lie over: while any are logged, or once it has seen
+// some, a handle reads the latest version (ADR-0054). Called with f.mu held.
+func (f *File) current() bool {
+	n := f.node
+	if n == nil {
+		return true
+	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return !(f.follows || n.logged()) || n.ver == f.pver
+}
+
+// catchUp makes the handle read the latest version. Called with f.mu held
+// for writing.
+func (f *File) catchUp(ctx context.Context) error {
+	n := f.node
+	n.mu.RLock()
+	ver := n.ver
+	n.mu.RUnlock()
+	in, err := f.v.fs.meta.Get(ctx, f.ino)
+	if errors.Is(err, fs.ErrNotExist) {
+		f.pver, f.follows = ver, true // deleted: what the handle has stays
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := f.rebase(ctx, in.Content); err != nil {
+		return err
+	}
+	f.pver, f.follows = ver, true
+	return nil
+}
+
+// rebase makes content the committed version the handle reads, keeping
+// what it buffered: its own size stands if it changed it.
+func (f *File) rebase(ctx context.Context, content []byte) error {
+	if bytes.Equal(content, f.content) {
+		return nil
+	}
+	old, size := f.baseSize, f.size
+	if err := f.setBase(ctx, content); err != nil {
+		return err
+	}
+	switch {
+	case f.truncTo >= 0:
+		f.size = size
+	case size != old:
+		f.size = max(size, f.baseSize)
+	}
 	return nil
 }
 
@@ -144,28 +222,49 @@ func (f *File) ReadAt(p []byte, off int64) (int, error) { return f.ReadAtContext
 // ReadAtContext reads len(p) bytes at off, returning io.EOF with fewer bytes
 // at the end of the file.
 func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	for {
+		f.mu.RLock()
+		n, err, again := f.readAt(ctx, p, off)
+		f.mu.RUnlock()
+		if !again {
+			return n, err
+		}
+		f.mu.Lock()
+		if !f.closed && !f.current() {
+			err = f.catchUp(ctx)
+		}
+		f.mu.Unlock()
+		if err != nil {
+			return 0, f.err("read", err)
+		}
+	}
+}
+
+// readAt is ReadAtContext with f.mu held. again says the handle must catch
+// up with the latest version first.
+func (f *File) readAt(ctx context.Context, p []byte, off int64) (_ int, _ error, again bool) {
 	locked := f.v.unlocked()
 	switch {
 	case f.closed:
-		return 0, f.err("read", fs.ErrClosed)
+		return 0, f.err("read", fs.ErrClosed), false
 	case locked != nil:
-		return 0, f.err("read", locked)
+		return 0, f.err("read", locked), false
 	case !f.read:
-		return 0, f.err("read", fs.ErrPermission)
+		return 0, f.err("read", fs.ErrPermission), false
 	case off < 0:
-		return 0, f.err("read", fs.ErrInvalid)
+		return 0, f.err("read", fs.ErrInvalid), false
 	case off >= f.size:
 		if len(p) == 0 {
-			return 0, nil
+			return 0, nil, false
 		}
-		return 0, io.EOF
+		return 0, io.EOF, false
+	case !f.current():
+		return 0, nil, true
 	}
 	n := min(int64(len(p)), f.size-off)
 	if f.checked {
 		if err := f.v.fs.filelocks.check(f.ino, f.protocol, off, off+n-1, false); err != nil {
-			return 0, f.err("read", err)
+			return 0, f.err("read", err), false
 		}
 	}
 	end, valid := off+n, f.validBase()
@@ -183,7 +282,10 @@ func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, err
 			m := max(0, min(valid-pos, hi-pos))
 			if m > 0 {
 				if _, err := f.ahead.ReadAtContext(ctx, dst[:m], pos); err != nil && err != io.EOF {
-					return int(pos - off), f.err("read", err)
+					return int(pos - off), f.err("read", err), false
+				}
+				if !f.overlay(dst[:m], start/f.block, pos-start) {
+					return 0, nil, true // a merge moved the version meanwhile
 				}
 			}
 			clear(dst[m:])
@@ -191,9 +293,29 @@ func (f *File) ReadAtContext(ctx context.Context, p []byte, off int64) (int, err
 		pos = hi
 	}
 	if n < int64(len(p)) {
-		return int(n), io.EOF
+		return int(n), io.EOF, false
 	}
-	return int(n), nil
+	return int(n), nil, false
+}
+
+// overlay copies the file's logged writes and the handle's patches of
+// block i in [off, off+len(dst)) of the block over dst, read from the
+// committed version. It reports false if that is no longer the version the
+// logged writes lie over. Called with f.mu held.
+func (f *File) overlay(dst []byte, i, off int64) bool {
+	if n := f.node; n != nil {
+		n.mu.RLock()
+		if (f.follows || n.logged()) && n.ver != f.pver {
+			n.mu.RUnlock()
+			return false
+		}
+		n.overlay(dst, i, off)
+		n.mu.RUnlock()
+	}
+	if p := f.small[i]; p != nil {
+		p.read(dst, off)
+	}
+	return true
 }
 
 // Read implements io.Reader.
@@ -262,13 +384,39 @@ func (f *File) buffer(ctx context.Context, i int64, load bool) ([]byte, error) {
 	f.filled[i] = nil
 	delete(f.rewrites, i)
 	n := max(0, min(keep, f.validBase()-start))
+	if load && n > 0 && !f.current() {
+		if err := f.catchUp(ctx); err != nil {
+			return nil, err
+		}
+		n = max(0, min(keep, f.validBase()-start))
+	}
 	switch {
 	case !load || n == 0:
 	case f.reader.IsHole(i):
 		f.filled[i] = f.halves[i].clip(n) // zeros, as buf is
+		if nd := f.node; nd != nil {
+			nd.mu.RLock()
+			for _, l := range []*layer{nd.merging, nd.active} {
+				if p := l.patchOf(i); p != nil {
+					p.read(buf[:n], 0)
+					for _, x := range p.spans() {
+						f.filled[i] = f.filled[i].add(x.lo, min(x.hi, n))
+					}
+				}
+			}
+			nd.mu.RUnlock()
+		}
 	default:
-		if _, err := f.reader.ReadAtContext(ctx, buf[:n], start); err != nil && err != io.EOF {
-			return nil, err
+		for {
+			if _, err := f.reader.ReadAtContext(ctx, buf[:n], start); err != nil && err != io.EOF {
+				return nil, err
+			}
+			if f.overlayLogged(buf[:n], i) {
+				break
+			}
+			if err := f.catchUp(ctx); err != nil {
+				return nil, err
+			}
 		}
 		if s, ok := f.halves[i]; ok {
 			f.filled[i] = s.clip(n)
@@ -278,7 +426,42 @@ func (f *File) buffer(ctx context.Context, i int64, load bool) ([]byte, error) {
 		}
 		f.v.fs.writes.readBack.Add(1)
 	}
+	// The handle's patch of the block is newer than what was loaded; a
+	// write over all of the block replaces it.
+	if p := f.small[i]; p != nil {
+		if load {
+			p.read(buf[:n], 0)
+			for _, x := range p.spans() {
+				f.filled[i] = f.filled[i].add(x.lo, x.hi)
+			}
+		}
+		f.smallBytes -= p.bytes
+		delete(f.small, i)
+	}
 	return buf, nil
+}
+
+// overlayLogged copies the file's logged writes of block i over buf, block
+// i as the committed version has it. It reports false if that is no longer
+// the version they lie over. Called with f.mu held.
+func (f *File) overlayLogged(buf []byte, i int64) bool {
+	n := f.node
+	if n == nil {
+		return true
+	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if (f.follows || n.logged()) && n.ver != f.pver {
+		return false
+	}
+	n.overlay(buf, i, 0)
+	return true
+}
+
+// patching reports whether the handle keeps writes to parts of blocks as
+// patches: with the write log, in a volume that is not private (ADR-0054).
+func (f *File) patching() bool {
+	return f.node != nil && f.v.fs.keyOf(f.v.rec.ID) == ""
 }
 
 // WriteAt implements io.WriterAt.
@@ -313,11 +496,34 @@ func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, er
 			return 0, f.err("write", err)
 		}
 	}
+	patching := f.patching()
 	for start := off / f.block * f.block; start < end; start += f.block {
 		lo, hi := max(off, start), min(end, start+f.block)
 		held := max(0, min(f.block, f.size-start))
+		i := start / f.block
+		if _, ok := f.dirty[i]; !ok && patching && hi <= f.validBase() && (lo > start || hi < start+held) {
+			// Part of a block within the committed version: a patch, the
+			// rest of the block not loaded (ADR-0054).
+			pt := f.small[i]
+			if pt == nil {
+				pt = &patch{}
+				f.small[i] = pt
+			}
+			before := pt.bytes
+			pt.put(lo-start, p[lo-off:hi-off])
+			f.smallBytes += pt.bytes - before
+			if pt.covers(held) { // the whole block: buffered, nothing to load
+				buf := make([]byte, held)
+				pt.read(buf, 0)
+				f.dirty[i], f.filled[i] = buf, spans{{0, held}}
+				delete(f.rewrites, i)
+				f.smallBytes -= pt.bytes
+				delete(f.small, i)
+			}
+			continue
+		}
 		// Load committed content unless this write replaces all of it.
-		buf, err := f.buffer(ctx, start/f.block, lo > start || hi < start+held)
+		buf, err := f.buffer(ctx, i, lo > start || hi < start+held)
 		if err != nil {
 			return int(lo - off), f.err("write", err)
 		}
@@ -328,6 +534,11 @@ func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, er
 	}
 	f.size = max(f.size, end)
 	f.changed, f.mtime = true, f.v.fs.opts.Now()
+	if f.smallBytes > maxSmall {
+		if err := f.commit(ctx, CauseFull, nil, f.synced); err != nil {
+			return len(p), f.err("write", err)
+		}
+	}
 	if len(f.dirty) > f.v.fs.opts.MaxDirtyBlocks {
 		if err := f.commitFull(ctx); err != nil {
 			return len(p), f.err("write", err)
@@ -430,6 +641,16 @@ func (f *File) Truncate(size int64) error {
 				f.halves[i] = s.clip(size - start)
 			}
 		}
+		for i, p := range f.small {
+			before := p.bytes
+			if start := i * f.block; start >= size {
+				delete(f.small, i)
+				f.smallBytes -= before
+			} else {
+				p.clip(size - start)
+				f.smallBytes -= before - p.bytes
+			}
+		}
 		for i, buf := range f.dirty {
 			start := i * f.block
 			if start >= size {
@@ -458,14 +679,128 @@ func (f *File) Sync() error { return f.SyncContext(f.ctx) }
 // before they go up (ADR-0035): a writer that syncs before it is done may
 // replace them, and those it replaces never go up. Close and Flush store
 // what is still waiting.
+//
+// With the write log, a sync of patches alone -- writes to parts of blocks
+// within the file -- logs them instead (ADR-0054): they are durable once the
+// log's next fsync is done, which syncs on other files share.
 func (f *File) SyncContext(ctx context.Context) error {
+	wait, err := f.SyncLater(ctx)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// SyncLater is SyncContext in two halves: it commits or logs, holding the
+// handle, and returns wait, which waits for a logged sync to be durable
+// holding nothing. A caller that shares the handle lets others use it
+// while it waits.
+func (f *File) SyncLater(ctx context.Context) (wait func() error, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return f.err("sync", fs.ErrClosed)
+		return nil, f.err("sync", fs.ErrClosed)
 	}
 	f.synced = true
-	return f.err("sync", f.commit(ctx, causeOf(ctx, CauseSync), nil, true))
+	seq, logged, err := f.logSmall(ctx)
+	if err != nil {
+		return nil, f.err("sync", err)
+	}
+	if logged {
+		l := f.v.fs.wlog
+		return func() error { return f.err("sync", l.Wait(seq)) }, nil
+	}
+	if err := f.commit(ctx, causeOf(ctx, CauseSync), nil, true); err != nil {
+		return nil, f.err("sync", err)
+	}
+	return func() error { return nil }, nil
+}
+
+// logSmall logs the handle's patches, if they are all it has to commit and
+// the log takes them: sealed by the file's key, appended to the log, and
+// added to the file's logged writes, which every handle reads. It returns
+// the log's seq, durable once the log has synced through it. Called with
+// f.mu held.
+func (f *File) logSmall(ctx context.Context) (seq uint64, logged bool, err error) {
+	fsys := f.v.fs
+	if !f.changed || len(f.small) == 0 || len(f.dirty) > 0 || f.truncTo >= 0 || f.reader == nil || !f.patching() ||
+		fsys.wlog.Broken() != nil || fsys.nodes.total.Load() >= fsys.logOpts.MaxTotal {
+		return 0, false, nil
+	}
+	done, gerr := fsys.guard(context.WithoutCancel(ctx), f.ino)
+	if gerr != nil {
+		done = unguarded
+	}
+	defer done()
+	if err := f.v.unlocked(); err != nil {
+		return 0, false, err
+	}
+	idx := make([]int64, 0, len(f.small))
+	for i := range f.small {
+		idx = append(idx, i)
+	}
+	slices.Sort(idx)
+	var recs []writelog.Record
+	for _, i := range idx {
+		for _, e := range f.small[i].ext {
+			off := i*f.block + e.off
+			sealed, err := f.reader.SealRecord(e.data, recordAAD(f.ino, off))
+			if err != nil {
+				return 0, false, err
+			}
+			recs = append(recs, writelog.Record{Kind: writelog.KindData, Ino: f.ino, Off: off, Time: f.mtime.UnixNano(), Data: sealed})
+		}
+	}
+	n := f.node
+	now := fsys.opts.Now()
+	// Appended and added under the node's lock: the log's order is the
+	// order the writes lie in, after a crash too.
+	n.mu.Lock()
+	seq, err = fsys.wlog.Append(recs...)
+	if err != nil {
+		n.mu.Unlock()
+		return 0, false, nil // the log is broken: commit instead
+	}
+	a := n.active
+	before := a.bytes
+	for _, i := range idx {
+		for _, e := range f.small[i].ext {
+			a.put(i, e.off, e.data)
+		}
+	}
+	a.hi = seq
+	if a.first.IsZero() {
+		a.first = now
+	}
+	a.last = now
+	if f.mtime.After(n.mtime) {
+		n.mtime = f.mtime
+	}
+	grown, big := a.bytes-before, a.bytes >= fsys.logOpts.MaxBytes
+	n.mu.Unlock()
+	if fsys.nodes.total.Add(grown) > fsys.logOpts.MaxTotal/2 || big {
+		fsys.kickMerge()
+	}
+	fsys.logCount.syncs.Add(1)
+	fsys.logCount.written.Add(uint64(f.smallBytes))
+	f.small, f.smallBytes, f.changed, f.follows, f.logged = map[int64]*patch{}, 0, false, true, true
+	fsys.tell(f.ctx, Change{Inode: f.ino, Content: true})
+	return seq, true, nil
+}
+
+// settleLogged merges what the handle logged, and stores in the pool what
+// the merge left waiting, as Close and Flush do for the handle's own syncs.
+// Called with f.mu held.
+func (f *File) settleLogged(ctx context.Context) error {
+	if !f.logged {
+		return nil
+	}
+	f.logged = false
+	fsys := f.v.fs
+	if err := fsys.mergeNode(ctx, f.node); err != nil {
+		return err
+	}
+	return fsys.storeMerged(ctx, f.node)
 }
 
 // SyncRangeContext is SyncContext for the bytes [off, off+n) alone: it
@@ -508,6 +843,9 @@ func (f *File) FlushContext(ctx context.Context) error {
 	if err == nil {
 		err = f.storeWaiting(ctx)
 	}
+	if err == nil {
+		err = f.settleLogged(ctx)
+	}
 	return f.err("flush", err)
 }
 
@@ -527,9 +865,21 @@ func (f *File) CloseContext(ctx context.Context) error {
 	if err == nil {
 		err = f.storeWaiting(ctx)
 	}
+	if err == nil {
+		err = f.settleLogged(ctx)
+	}
 	f.closeAhead()
-	f.closed, f.dirty, f.filled, f.reader, f.ahead = true, nil, nil, nil, nil
+	f.closed, f.dirty, f.filled, f.reader, f.ahead, f.small = true, nil, nil, nil, nil, nil
+	f.release()
 	return f.err("close", err)
+}
+
+// release gives up the handle's hold of the file's node. Called with f.mu
+// held, once.
+func (f *File) release() {
+	if f.node != nil {
+		f.v.fs.nodes.release(f.node)
+	}
 }
 
 // waiter returns the pool as a blockstore.Waiter, if it is one.
@@ -542,14 +892,7 @@ func (f *File) waiter() (blockstore.Waiter, bool) {
 // file, another, a snapshot -- and those nothing does. A block whose count
 // cannot be read counts as referenced.
 func (f *File) referenced(ctx context.Context, ids []blockstore.BlockID) (kept, gone []blockstore.BlockID) {
-	for _, id := range ids {
-		if n, err := f.v.fs.meta.Refs(ctx, id); err == nil && n == 0 {
-			gone = append(gone, id)
-		} else {
-			kept = append(kept, id)
-		}
-	}
-	return kept, gone
+	return f.v.fs.referenced(ctx, ids)
 }
 
 // cancelReplaced tells the pool that blocks a sync stored and a later
@@ -595,8 +938,11 @@ func (f *File) storeWaiting(ctx context.Context) error {
 func (f *File) Abort() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !f.closed {
+		f.release()
+	}
 	f.closeAhead()
-	f.closed, f.dirty, f.filled, f.reader, f.ahead = true, nil, nil, nil, nil
+	f.closed, f.dirty, f.filled, f.reader, f.ahead, f.small = true, nil, nil, nil, nil, nil
 }
 
 // closeAhead ends the reader of the committed version, which cancels its
@@ -625,12 +971,20 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	defer done()
 	unlock := fsys.locks.Lock(f.ino)
 	defer unlock()
+	// The file's logged writes go into its blocks first: what the handle
+	// commits is newer (ADR-0054).
+	if f.node != nil {
+		if err := fsys.mergeLocked(ctx, f.node); err != nil {
+			return err
+		}
+	}
 
 	n, err := fsys.meta.Get(ctx, f.ino)
 	if errors.Is(err, fs.ErrNotExist) {
 		// Deleted while open: like an unlinked POSIX file, the writes go
 		// nowhere.
 		f.dirty, f.filled, f.halves, f.truncTo, f.changed = map[int64][]byte{}, map[int64]spans{}, map[int64]spans{}, -1, false
+		f.small, f.smallBytes = map[int64]*patch{}, 0
 		return nil
 	}
 	if err != nil {
@@ -736,6 +1090,31 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 			}
 		}
 	}
+	// The handle's patches, each over its block as the latest version has
+	// it: a block another handle changed keeps the change (ADR-0054).
+	patched := make([]int64, 0, len(f.small))
+	for i := range f.small {
+		if only == nil || only(i) {
+			patched = append(patched, i)
+		}
+	}
+	slices.Sort(patched)
+	for _, i := range patched {
+		start := i * f.block
+		bn := min(f.block, cur.Size-start)
+		if bn <= 0 {
+			continue
+		}
+		buf := make([]byte, bn)
+		if _, err := fsys.engine.ReadAt(ctx, cur, buf, start); err != nil && err != io.EOF {
+			return fail(err)
+		}
+		f.small[i].read(buf, 0)
+		kinds[BlockPatched]++
+		if err := step(fsys.engine.WriteAt(wctx, cur, buf, start)); err != nil {
+			return fail(err)
+		}
+	}
 	// Blocks kept buffered lie past what this commit publishes, or in place
 	// of the committed version's: the file grows to its size with them.
 	partial := len(idx) < len(f.dirty)
@@ -746,25 +1125,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	}
 
 	// A block stored and replaced within this commit was never published.
-	gone := make(map[blockstore.BlockID]bool, len(removed))
-	for _, id := range removed {
-		gone[id] = true
-	}
-	stored := make(map[blockstore.BlockID]bool, len(added))
-	var publish, superseded, release []blockstore.BlockID
-	for _, id := range added {
-		stored[id] = true
-		if gone[id] {
-			superseded = append(superseded, id)
-		} else {
-			publish = append(publish, id)
-		}
-	}
-	for _, id := range removed {
-		if !stored[id] {
-			release = append(release, id)
-		}
-	}
+	publish, superseded, release := settleBlocks(added, removed)
 	// The file key goes out wrapped by the current master key, or the
 	// private volume's key, whichever it was read with: a rotation's
 	// switch waits for this (ADR-0044, ADR-0045), and so does locking.
@@ -835,7 +1196,17 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	} else {
 		f.dirty, f.filled, f.rewrites = map[int64][]byte{}, map[int64]spans{}, map[int64]bool{}
 	}
-	f.truncTo, f.changed = -1, partial
+	for _, i := range patched {
+		f.smallBytes -= f.small[i].bytes
+		delete(f.small, i)
+	}
+	f.truncTo, f.changed = -1, partial || len(f.small) > 0
+	if nd := f.node; nd != nil {
+		nd.mu.Lock()
+		nd.ver++
+		f.pver = nd.ver
+		nd.mu.Unlock()
+	}
 	fsys.tell(f.ctx, Change{Inode: f.ino, Content: true})
 	if err := f.setBase(ctx, content); err != nil {
 		return err

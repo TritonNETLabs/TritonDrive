@@ -10,7 +10,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | --- | --- | --- |
 | L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. The profile and the name change after it's made, and a volume can be made private (ADR-0052). | Volume / shared folder |
 | L3-R2 | **Directories, files, symbolic links (L3-R12) and hard links (L3-R14)** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
-| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks, and what a sync stores waits on the cache's disk a few seconds, so a block is stored once, not once per sync (ADR-0035). Readers see a consistent committed version. | File I/O |
+| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks, and what a sync stores waits on the cache's disk a few seconds, so a block is stored once, not once per sync (ADR-0035). With the cache, a sync of small writes within a file appends them to a write log, and they are merged into the file's blocks a second later, many at once; every handle reads them meanwhile, and a crash loses none (ADR-0054). Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
 | L3-R6 | **Metadata durability**: the namespace database is sealed by Layer 2 and attached to every pool snapshot, so importing the pool restores every volume and file. | Pool import |
@@ -98,6 +98,33 @@ discarded into the released list. A failed commit keeps the writes
 buffered for a retry. A handle whose file was deleted commits nowhere.
 
 Handles on one file commit whole blocks; the last commit of a block wins.
+
+### Small synced writes (ADR-0054)
+
+With `Options.WriteLog` (the server sets it with the cache), a write to
+part of a block within the file's committed size is kept as a *patch*: the
+bytes written, the block not loaded. A sync whose changes are patches
+alone, of a volume that isn't private, does not commit. It seals each
+patch with the file's data key, bound to the file and offset, appends it to
+the write log (`vfs/writelog`: segments of length-prefixed, CRC-checked
+records on the node's disk) and waits for an fsync of the log; syncs
+waiting at once share one. The file's logged writes are kept in memory
+per file (`logged.go`), over its latest committed version: every handle
+that has seen them reads them, and follows the file's later commits.
+
+A *merge* reads each block the logged writes touch, as the latest version
+has it, applies them, and commits the blocks in one transaction (cause
+`merge`), under the file's lock. Then it marks the file's records merged
+and waits for that mark to be durable before the lock is let go, so a
+later commit is never undone by replaying them. Merges happen when the
+file has been quiet a second, its oldest logged write is ten seconds old,
+64 MiB of its writes or half the 256 MiB cap are logged, the handle that
+logged them closes or flushes, or something needs them in the blocks: a
+commit of the file (theirs first), a snapshot, a change of its time,
+locking or switching the volume's key. At `Open` the records not merged
+are read back, opened, and merged within a second; a torn tail was never
+acknowledged and is dropped; records of a deleted file go nowhere. A
+block a merge can't read, lost from the pool, drops what was logged of it.
 
 ### Block lifetime
 
@@ -432,6 +459,9 @@ storage backend:
 | Many writers creating, filling, moving and deleting files while readers list them: bookkeeping adds up exactly; concurrent updates of one file retry on conflict and release every superseded version once | `metatest` ConcurrentTreeChanges, ConcurrentContentUpdates |
 | Every namespace driver passes the suite; drivers by name; set aside, install, remove | `sqlitemeta.TestConformance`, `TestDriver` |
 | Parallel lookups, listings and writes; lookups during writes | `vfs.BenchmarkStatParallel`, `BenchmarkListParallel`, `BenchmarkStatDuringWrites`, `BenchmarkWriteFileParallel` |
+| The write log (ADR-0054): records read back after a reopen unless merged, a torn tail dropped, segments deleted once merged, waiters sharing an fsync, a broken log refusing; a record opening only for its file and place | `writelog.TestReopenReturnsWhatIsNotMerged`, `TestTornTailIsDropped`, `TestSegmentsGoOnceMerged`, `TestWaitersShareAnFsync`, `TestBrokenLogRefuses`, `crypto.TestRecordsOpenOnlyForTheirFileAndPlace` |
+| Logged writes (ADR-0054): read by every handle at once; back after a crash, and not over a later commit; held by a snapshot; a time set after them kept; of a deleted file, before and after a crash, going nowhere; patches loading nothing; truncation; many writers on one handle; the cap; a lost block's writes dropped. Every vfs test runs again with the log (`make test-writelog`) | `vfs.TestLoggedSyncIsReadEverywhere`, `TestLoggedWritesSurviveACrash`, `TestCommitAfterLoggedWriteWins`, `TestSnapshotHoldsLoggedWrites`, `TestTimeSetAfterLoggedWriteStays`, `TestLoggedWritesOfADeletedFileGoNowhere`, `TestLoggedWritesOfAFileDeletedBeforeACrash`, `TestPatchesLoadNothing`, `TestTruncateAfterLoggedWrites`, `TestManyWritersShareAHandle`, `TestLogTakesNothingPastItsCap`, `TestMergeDropsWhatALostBlockHad` |
+| Synced 4 KiB writes by four handles on one file, committed and logged | `vfs.BenchmarkSyncedSmallWrites` |
 | WebDAV: auth, read-write and read-only shares, range GET, MOVE/COPY/LOCK, confinement | `webdav.TestAuthenticationAndShares`, `TestReadWriteShare`, `TestReadOnlyShare`, `TestShareIsConfinedToItsFolder`, `TestFileSystemDirect` |
 | SFTP: sign-in, share listing, every operation, read-only, confinement, revocation, quota errors, shutdown | `sftp.TestSignIn`, `TestTopDirectoryListsShares`, `TestFileOperations`, `TestReadOnlyShareAndConfinement`, `TestQuotaErrorReachesClient`, `TestServerLifecycle` |
 | The whole system through WebDAV and SFTP across a restart | `tritond.TestNASEndToEnd` |
@@ -439,6 +469,7 @@ storage backend:
 | NFS: MOUNT and every request check the client's address; revoking stops a mounted client; unknown shares and subfolders refused | `nfs.TestMountAndAccessOnEveryRequest` |
 | NFS: create, write, read back, mkdir, rename, readdirplus, rmdir of a full directory refused, no way out of the share | `nfs.TestFilesAndDirectories` |
 | NFS: unstable writes wait for COMMIT, gather into whole blocks, are seen by the client before; stable writes stored at once; the verifier changes on restart; idle files committed | `nfs.TestUnstableWritesWaitForCommit`, `TestIdleFilesAreCommitted` |
+| NFS: an entry read before a write through the open file keeps the file open, with and without the write log; a change made elsewhere opens it again (ADR-0054) | `nfs.TestEntryFromBeforeAWriteKeepsTheFileOpen` |
 | NFS: handles follow renames and restarts, go stale outside the share or when deleted; forged and garbage handles refused | `nfs.TestHandles` |
 | NFS: ACCESS and owners as kernel clients need them; read-only shares; exclusive create; quota and NOTEMPTY errors | `nfs.TestAccessAndOwner`, `TestReadOnlyShare`, `TestExclusiveCreateAndErrors` |
 | FUSE: reading, writing, the tree, truncation, times; nothing outside the share | `fuse.TestReadWriteAndTree` |

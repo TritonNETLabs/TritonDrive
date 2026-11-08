@@ -18,6 +18,15 @@
 // and the volume's usage in one metadata transaction. A 32 KiB client write
 // therefore costs a memory copy, not a 4 MiB re-encryption.
 //
+// With a write log (Options.WriteLog, ADR-0054), a write to part of a block
+// within the file is kept as a patch, the block not loaded, and a sync of
+// patches alone appends them, sealed with the file's key, to the log
+// (writelog) rather than commit: an append, and an fsync syncs arriving
+// together share. The file's logged writes are kept per file (logged.go),
+// read by every handle over the latest version, and merged into its blocks
+// in one commit when it is quiet, before anything needs them there, and at
+// start after a crash.
+//
 // Concurrent handles on one file commit whole blocks; the last commit of a
 // block wins. Clients that must not overwrite each other lock: every
 // protocol's locks live here, and bind the other protocols (locks.go,
@@ -49,6 +58,7 @@ import (
 	"github.com/TritonNET/TritonDrive/src/internal/keylock"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
 	_ "github.com/TritonNET/TritonDrive/src/internal/vfs/meta/sqlitemeta" // the default namespace driver
+	"github.com/TritonNET/TritonDrive/src/internal/vfs/writelog"
 )
 
 // Errors. Path operations return *fs.PathError wrapping these or the io/fs
@@ -133,6 +143,12 @@ type Options struct {
 	// Default 8 (32 MiB with 4 MiB blocks).
 	MaxDirtyBlocks int
 
+	// WriteLog, if set, logs small synced writes rather than re-encrypt
+	// their blocks at once (ADR-0054). Set it only with a cache: like the
+	// blocks a sync leaves waiting on the cache, logged writes are on this
+	// node's disk alone until merged and stored.
+	WriteLog *LogOptions
+
 	// TimeZone is where the snapshot schedule's hours, days, weeks and
 	// months begin, and the time restored copies are named after. Default
 	// time.Local.
@@ -162,6 +178,13 @@ type FS struct {
 	feed      feed      // who hears of changes
 	guards    guards    // who hears of them first (ADR-0043)
 	writes    writeCounters
+
+	// The write log (ADR-0054); wlog nil without one.
+	wlog                            *writelog.Log
+	logOpts                         LogOptions
+	nodes                           nodeTable
+	logCount                        logCounters
+	mergeKick, mergeStop, mergeDone chan struct{}
 }
 
 // blocksOf decodes a file's stored content into its blocks.
@@ -216,12 +239,20 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 		m.Close()
 		return nil, fmt.Errorf("vfs: %w", err)
 	}
+	if opts.WriteLog != nil {
+		if err := f.openLog(ctx); err != nil {
+			m.Close()
+			return nil, fmt.Errorf("vfs: %w", err)
+		}
+	}
 	return f, nil
 }
 
-// Close closes the database. Open handles must be closed first. Private
-// volumes' keys leave the ring (ADR-0045).
+// Close closes the database. Open handles must be closed first. Logged
+// writes are merged first (ADR-0054). Private volumes' keys leave the ring
+// (ADR-0045).
 func (f *FS) Close() error {
+	f.closeLog()
 	f.private.mu.Lock()
 	for _, ids := range f.private.held {
 		for _, id := range ids {

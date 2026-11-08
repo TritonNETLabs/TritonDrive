@@ -634,7 +634,12 @@ func TestReadAndLoadFailures(t *testing.T) {
 	if _, err := f.ReadAt(make([]byte, 10), 0); !errors.Is(err, blockstore.ErrNotFound) {
 		t.Fatalf("read of a lost block: %v", err)
 	}
-	if _, err := f.WriteAt([]byte("x"), 5); !errors.Is(err, blockstore.ErrNotFound) {
+	_, err := f.WriteAt([]byte("x"), 5)
+	switch {
+	case x.fs.wlog != nil && err != nil:
+		// A patch: the block is not loaded until a merge (ADR-0054).
+		t.Fatalf("partial write, kept as a patch: %v", err)
+	case x.fs.wlog == nil && !errors.Is(err, blockstore.ErrNotFound):
 		t.Fatalf("partial write needing a lost block: %v", err)
 	}
 	// A whole-block write needs nothing from the old block.

@@ -301,6 +301,12 @@ func (s *Server) openPool(ctx context.Context) error {
 
 func (s *Server) openFS(ctx context.Context) error {
 	grace := max(time.Hour, 3*s.cfg.SnapshotEvery)
+	// Logged writes, like blocks waiting on the cache, are on this node's
+	// disk alone until merged: only with a cache (ADR-0054).
+	var wlog *vfs.LogOptions
+	if s.cfg.WriteLog && s.cfg.CacheBytes > 0 {
+		wlog = &vfs.LogOptions{Dir: s.path("writelog")}
+	}
 	f, err := vfs.Open(ctx, vfs.Options{
 		MetaPath:    s.location("metadata"),
 		MetaDriver:  s.cfg.Database,
@@ -311,10 +317,15 @@ func (s *Server) openFS(ctx context.Context) error {
 		Profiles:    profileNames(),
 		FreeSpace:   s.freeSpace,
 		DeleteGrace: grace,
+		WriteLog:    wlog,
 		Now:         s.cfg.Now,
 	})
 	if err != nil {
 		return fmt.Errorf("server: %w", err)
+	}
+	if ls, ok := f.LogStats(); ok && (ls.Recovered > 0 || ls.Lost > 0) {
+		s.log.Info("took back synced writes not merged before the node stopped",
+			"bytes", ls.Recovered, "dropped_records", ls.Lost)
 	}
 	f.Watch(s.files.tell)
 	// What was guarded of the filesystem before -- another pool's, whose

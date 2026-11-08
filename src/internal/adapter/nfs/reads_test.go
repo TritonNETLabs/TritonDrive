@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -294,5 +295,85 @@ func TestShareFSForgetsNames(t *testing.T) {
 			t.Errorf("after %s, a.txt is #%d, %v; want #%d, not #%d", change.what, got.ID, err, now.ID, first.ID)
 		}
 		e.vol.Remove(ctx, "media/a.txt")
+	}
+}
+
+// TestEntryFromBeforeAWriteKeepsTheFileOpen: NFSv4 serves a client's
+// requests at once, and each reads the file's entry before it takes the
+// open file. So one may carry the size and time from before a write
+// another request made through the file. That is no change made
+// elsewhere: the open file stays, with what it holds, rather than be
+// closed -- merging and committing -- and opened again (ADR-0054). A
+// change made elsewhere still opens it again.
+func TestEntryFromBeforeAWriteKeepsTheFileOpen(t *testing.T) {
+	for _, logged := range []bool{false, true} {
+		name := "commits"
+		if logged {
+			name = "write log"
+		}
+		t.Run(name, func(t *testing.T) {
+			var opts func(*vfs.Options)
+			if logged {
+				dir := t.TempDir()
+				opts = func(o *vfs.Options) { o.WriteLog = &vfs.LogOptions{Dir: dir, Tick: time.Hour} }
+			}
+			e := newEnvOn(t, time.Hour, opts)
+			if err := e.vol.WriteFile(ctx, "media/f", bytes.Repeat([]byte("a"), 3000), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			h := e.srv.h
+			sf := h.fs(ctx, e.grant(true))
+			stale, err := sf.stat("f")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A stable write through the open file, inside it: logged with
+			// the write log.
+			if _, _, err := h.writeAt(ctx, sf, "f", []byte("bb"), 10, true); err != nil {
+				t.Fatal(err)
+			}
+			if now, _ := sf.stat("f"); now.ModTime.Equal(stale.ModTime) {
+				t.Fatal("the write left the file's time as it was: nothing to tell apart")
+			}
+			opened := func(e vfs.Entry) *vfs.File {
+				t.Helper()
+				of, err := h.open(sf, "f", e, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer of.mu.Unlock()
+				return of.f
+			}
+			before := opened(stale)
+			if got := opened(stale); got != before {
+				t.Fatal("the entry from before the write opened the file again")
+			}
+			buf := make([]byte, 4)
+			if _, err := h.ReadAt(ctx, sf, []string{"f"}, buf, 9); err != nil || string(buf) != "abba" {
+				t.Fatalf("read back %q, %v", buf, err)
+			}
+			if st, ok := e.fs.LogStats(); logged && (!ok || st.Merges != 0) {
+				t.Fatalf("write log: %+v, %v; want the write still logged", st, ok)
+			}
+
+			// Another handle changes the file: that opens it again.
+			w, err := e.vol.OpenFile(ctx, "media/f", os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.WriteAt(bytes.Repeat([]byte("c"), 4000), 0); err != nil {
+				t.Fatal(err)
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			now, err := sf.stat("f")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opened(now) == before {
+				t.Fatal("a change made elsewhere left the old open file")
+			}
+		})
 	}
 }

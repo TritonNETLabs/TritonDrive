@@ -185,6 +185,9 @@ func (f *FS) LockVolume(ctx context.Context, name string) error {
 	if err != nil {
 		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
 	}
+	if err := f.settle(ctx, v.ID); err != nil {
+		return fmt.Errorf("vfs: lock volume %s: %w", name, err)
+	}
 	f.keyGate.Lock()
 	defer f.keyGate.Unlock()
 	f.private.mu.Lock()
@@ -232,6 +235,12 @@ func (f *FS) SwitchVolumeKey(ctx context.Context, name string, key keys.Wrapper)
 	if err := f.unlocked(v.ID); err != nil {
 		return fmt.Errorf("vfs: volume %s: %w", name, err)
 	}
+	// A private volume's files' writes are not logged: those logged before
+	// are merged, before and after the switch (ADR-0054).
+	if err := f.settle(ctx, v.ID); err != nil {
+		return fmt.Errorf("vfs: volume %s: %w", name, err)
+	}
+	defer f.settle(ctx, v.ID)
 	f.keyGate.Lock()
 	defer f.keyGate.Unlock()
 	f.private.mu.Lock()

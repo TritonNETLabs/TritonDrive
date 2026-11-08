@@ -247,41 +247,53 @@ func desc(name, help string, labels ...string) *prometheus.Desc {
 }
 
 var (
-	poolUpDesc          = desc("pool_up", "1 when a storage pool is open.")
-	nodeLockedDesc      = desc("node_locked", "1 while TritonDrive waits to be unlocked (ADR-0049).")
-	poolLostDesc        = desc("pool_lost_blocks", "Blocks too few of whose shards are left to rebuild them, that a file or a snapshot still uses (ADR-0040).")
-	accountProblemDesc  = desc("account_problem", "1 while an account refuses its credentials or does not answer, by kind (refused, unreachable) (ADR-0041).", "account", "kind")
-	alertsDesc          = desc("alerts_total", "Alerts sent to a channel, and given up, since start-up, by result (sent, failed) (ADR-0050).", "result")
-	poolBlocksDesc      = desc("pool_blocks", "Blocks stored in the pool.")
-	poolLogicalDesc     = desc("pool_logical_bytes", "Bytes of encrypted blocks in the pool, before redundancy.")
-	poolDegradedDesc    = desc("pool_degraded_blocks", "Blocks missing at least one copy or shard.")
-	poolRepairDesc      = desc("pool_repair_queue_depth", "Blocks waiting for repair.")
-	poolSnapshotDesc    = desc("pool_last_snapshot_timestamp_seconds", "When the pool's metadata was last snapshotted to the cloud.")
-	poolScrubDesc       = desc("pool_last_scrub_timestamp_seconds", "When the last scrub finished, by kind (light, deep).", "kind")
-	poolCountersDesc    = desc("pool_events_total", "Redundancy events since start-up, by event.", "event")
-	accountStoredDesc   = desc("account_stored_bytes", "Bytes the pool stores in each account.", "account")
-	accountShardsDesc   = desc("account_shards", "Shards the pool stores in each account.", "account")
-	accountAvailDesc    = desc("account_available_bytes", "Room left for new shards in each account; -1 when unlimited.", "account")
-	accountHealthyDesc  = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
-	accountDrainingDesc = desc("account_draining", "1 while an account is being drained.", "account")
-	cacheEventsDesc     = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error; fetching ahead: prefetched, kept, ahead_used, ahead_unused, prefetch_skipped; range_fetched: first reads that fetched only their range; after a sync: upload_canceled, held_uploaded).", "event")
-	cacheBytesDesc      = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, held, max). Dirty, waiting and held blocks are on this disk only; held ones, which nothing refers to any more, are not uploaded.", "state")
-	cacheReadDesc       = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
-	poolPacksDesc       = desc("pool_packs", "Packs of small blocks in the pool, by state (live, retired) (ADR-0022).", "state")
-	poolPackBytesDesc   = desc("pool_pack_bytes", "Bytes of packs, and of the live pieces in them: the difference is deleted pieces' space, until compaction.", "kind")
-	poolPiecesDesc      = desc("pool_pieces", "Small blocks stored inside packs.")
-	volumeUsedDesc      = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
-	volumeQuotaDesc     = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
-	fileCommitsDesc     = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
-	fileBlocksDesc      = desc("file_blocks_committed_total", "Blocks files' commits stored, by cause and kind: full, tail (a file's last block, to its end) and partial (bytes never written, zeros for now). A tail or partial block written again is stored again.", "cause", "kind")
-	fileReadBackDesc    = desc("file_blocks_read_back_total", "Blocks read back from a file's committed version to change part of them.")
+	poolUpDesc            = desc("pool_up", "1 when a storage pool is open.")
+	nodeLockedDesc        = desc("node_locked", "1 while TritonDrive waits to be unlocked (ADR-0049).")
+	poolLostDesc          = desc("pool_lost_blocks", "Blocks too few of whose shards are left to rebuild them, that a file or a snapshot still uses (ADR-0040).")
+	accountProblemDesc    = desc("account_problem", "1 while an account refuses its credentials or does not answer, by kind (refused, unreachable) (ADR-0041).", "account", "kind")
+	alertsDesc            = desc("alerts_total", "Alerts sent to a channel, and given up, since start-up, by result (sent, failed) (ADR-0050).", "result")
+	poolBlocksDesc        = desc("pool_blocks", "Blocks stored in the pool.")
+	poolLogicalDesc       = desc("pool_logical_bytes", "Bytes of encrypted blocks in the pool, before redundancy.")
+	poolDegradedDesc      = desc("pool_degraded_blocks", "Blocks missing at least one copy or shard.")
+	poolRepairDesc        = desc("pool_repair_queue_depth", "Blocks waiting for repair.")
+	poolSnapshotDesc      = desc("pool_last_snapshot_timestamp_seconds", "When the pool's metadata was last snapshotted to the cloud.")
+	poolScrubDesc         = desc("pool_last_scrub_timestamp_seconds", "When the last scrub finished, by kind (light, deep).", "kind")
+	poolCountersDesc      = desc("pool_events_total", "Redundancy events since start-up, by event.", "event")
+	accountStoredDesc     = desc("account_stored_bytes", "Bytes the pool stores in each account.", "account")
+	accountShardsDesc     = desc("account_shards", "Shards the pool stores in each account.", "account")
+	accountAvailDesc      = desc("account_available_bytes", "Room left for new shards in each account; -1 when unlimited.", "account")
+	accountHealthyDesc    = desc("account_healthy", "0 when an account failed recently with a transient error.", "account")
+	accountDrainingDesc   = desc("account_draining", "1 while an account is being drained.", "account")
+	cacheEventsDesc       = desc("cache_events_total", "Local cache events since start-up, by event (hit, miss, eviction, corrupt_dropped, flushed, flush_error, backpressure_wait, lost_dirty, admit_error; fetching ahead: prefetched, kept, ahead_used, ahead_unused, prefetch_skipped; range_fetched: first reads that fetched only their range; after a sync: upload_canceled, held_uploaded).", "event")
+	cacheBytesDesc        = desc("cache_bytes", "Local cache size, by state (used, dirty, waiting_for_pack, held, max). Dirty, waiting and held blocks are on this disk only; held ones, which nothing refers to any more, are not uploaded.", "state")
+	cacheReadDesc         = desc("cache_read_bytes_total", "Bytes read from cached block files to answer hits. Compared with the pool's read bytes, how much the cache reads per byte it serves.")
+	poolPacksDesc         = desc("pool_packs", "Packs of small blocks in the pool, by state (live, retired) (ADR-0022).", "state")
+	poolPackBytesDesc     = desc("pool_pack_bytes", "Bytes of packs, and of the live pieces in them: the difference is deleted pieces' space, until compaction.", "kind")
+	poolPiecesDesc        = desc("pool_pieces", "Small blocks stored inside packs.")
+	volumeUsedDesc        = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
+	volumeQuotaDesc       = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
+	fileCommitsDesc       = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), merge (logged writes merged into blocks), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
+	fileBlocksDesc        = desc("file_blocks_committed_total", "Blocks files' commits stored, by cause and kind: full, tail (a file's last block, to its end), partial (bytes never written, zeros for now) and patched (written parts over the block's latest version). A tail or partial block written again is stored again.", "cause", "kind")
+	fileReadBackDesc      = desc("file_blocks_read_back_total", "Blocks read back from a file's committed version to change part of them.")
+	writeLogSyncsDesc     = desc("write_log_syncs_total", "Syncs the write log took instead of a commit (ADR-0054).")
+	writeLogBytesDesc     = desc("write_log_written_bytes_total", "Bytes the write log took.")
+	writeLogMergesDesc    = desc("write_log_merges_total", "Merges of logged writes into blocks, by outcome: ok, or failed (tried again).", "outcome")
+	writeLogFsyncsDesc    = desc("write_log_fsyncs_total", "Fsyncs of the write log; syncs waiting at once share one.")
+	writeLogPendingDesc   = desc("write_log_pending_bytes", "Bytes logged and not merged into blocks yet: on this node's disk alone.")
+	writeLogDiskDesc      = desc("write_log_disk_bytes", "Bytes of the write log's segments on disk.")
+	writeLogLostDesc      = desc("write_log_lost_blocks_total", "Blocks a merge could not read, lost or damaged in the pool; what was logged of them was dropped.")
+	writeLogBrokenDesc    = desc("write_log_broken", "1 if the write log failed and takes no more: syncs commit as without it.")
+	writeLogRecoveredDesc = desc("write_log_recovered_bytes", "Bytes read back from the write log at this start: synced, and not merged before the node stopped.")
+	writeLogDroppedDesc   = desc("write_log_dropped_records", "Records read back from the write log at this start that went nowhere: their file was deleted, or its key no longer opens them.")
 )
 
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, nodeLockedDesc, poolLostDesc, accountProblemDesc, alertsDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
 		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc,
-		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc} {
+		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc,
+		writeLogSyncsDesc, writeLogBytesDesc, writeLogMergesDesc, writeLogFsyncsDesc, writeLogPendingDesc, writeLogDiskDesc, writeLogLostDesc, writeLogBrokenDesc,
+		writeLogRecoveredDesc, writeLogDroppedDesc} {
 		ch <- d
 	}
 }
@@ -306,6 +318,26 @@ func (c *poolCollector) collectWrites(ch chan<- prometheus.Metric) {
 		}
 	}
 	cnt(fileReadBackDesc, ws.ReadBack)
+	if ls, ok := f.LogStats(); ok {
+		gauge := func(d *prometheus.Desc, v float64) {
+			ch <- prometheus.MustNewConstMetric(d, prometheus.GaugeValue, v)
+		}
+		cnt(writeLogSyncsDesc, ls.Syncs)
+		cnt(writeLogBytesDesc, ls.Written)
+		cnt(writeLogMergesDesc, ls.Merges, "ok")
+		cnt(writeLogMergesDesc, ls.Failed, "failed")
+		cnt(writeLogFsyncsDesc, ls.Stats.Syncs)
+		cnt(writeLogLostDesc, ls.LostBlocks)
+		gauge(writeLogPendingDesc, float64(ls.Pending))
+		gauge(writeLogDiskDesc, float64(ls.Bytes))
+		broken := 0.0
+		if ls.Broken != "" {
+			broken = 1
+		}
+		gauge(writeLogBrokenDesc, broken)
+		gauge(writeLogRecoveredDesc, float64(ls.Recovered))
+		gauge(writeLogDroppedDesc, float64(ls.Lost))
+	}
 }
 
 func (c *poolCollector) refresh() (*stack.Status, int64, []volumeGauge) {

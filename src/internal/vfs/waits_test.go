@@ -199,8 +199,14 @@ func TestRewrittenBlocksWait(t *testing.T) {
 	if puts := x.store.putCount() - before; puts != 1 {
 		t.Fatalf("%d blocks went up for one block rewritten five times", puts)
 	}
-	if st := c.Stats(); st.Canceled != 4 {
-		t.Fatalf("canceled %d, want the four versions replaced", st.Canceled)
+	// With the write log, the five syncs are logged and the block stored
+	// once, at close: no version is replaced (ADR-0054).
+	canceled := uint64(4)
+	if x.fs.wlog != nil {
+		canceled = 0
+	}
+	if st := c.Stats(); st.Canceled != canceled {
+		t.Fatalf("canceled %d, want %d", st.Canceled, canceled)
 	}
 	if got := mustRead(t, v, "f"); !bytes.Equal(got, want) {
 		t.Fatal("content differs")

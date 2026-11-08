@@ -69,6 +69,15 @@ func (i fileInfo) Gid() uint32 { return uint32(i.e.Group) }
 // amounts to.
 func (v *Volume) entry(ctx context.Context, n meta.Inode, name string) Entry {
 	e := entryOf(n, name)
+	// Logged writes not merged yet changed the file (ADR-0054).
+	if v.at == nil && n.Kind == meta.File && v.fs.wlog != nil {
+		if t, ok := v.fs.nodes.loggedTime(n.ID); ok && t.After(e.ModTime) {
+			e.ModTime = t
+			if t.After(e.ChangeTime) {
+				e.ChangeTime = t
+			}
+		}
+	}
 	if n.ACLID != 0 && n.Kind != meta.Symlink {
 		if a, err := v.fs.acl(ctx, n.ACLID); err == nil {
 			e.Mode = e.Mode&^fs.ModePerm | fs.FileMode(a.Mode(n.Owner, n.Group))
@@ -714,6 +723,11 @@ func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 	n, err := v.lookup(ctx, c)
 	if err == nil {
 		err = v.allow(ctx, n, acl.WriteAttributes)
+	}
+	if err == nil {
+		// Logged writes are merged first: merging sets the time of the
+		// last of them (ADR-0054).
+		err = v.fs.settleFile(ctx, n.ID)
 	}
 	if err == nil {
 		err = v.fs.guarded(ctx, func() error { return v.fs.meta.SetAttr(ctx, n.ID, n.Mode, mtime) }, n.ID)
