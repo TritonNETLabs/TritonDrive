@@ -26,6 +26,17 @@ Changes from upstream:
   NFS3ERR_XDEV, not by `reflect.DeepEqual`.
 - **Connections** close on any read error (upstream leaked them) and when
   the server's context ends.
+- **A connection's requests at once** (ADR-0055). Upstream read a
+  request's arguments off the connection as its handler ran, so each
+  request ended before the next was read. The whole record is now read
+  first, into a pooled buffer; NFS requests are handled at once, at most
+  `maxInflight` (128) per connection, and answered as each ends. MOUNT
+  and `Programs` (the lock manager) stay one at a time, in order. A reply
+  not sent within `writeTimeout` (2 minutes), or any failure to send one,
+  closes the connection and ends the requests waiting (upstream left them
+  waiting). `Server.Track` counts connections and requests, for a caller
+  that waits for them. WRITE replies carry no attributes from before the
+  write, as Linux's own server's.
 - **Attributes.** `FileInfo` replaces the `file` subpackage, which read
   attributes from the host's stat; the mode carries only permission bits.
 - **Exclusive CREATE** (O_EXCL: `mktemp`, lock files) works: it creates

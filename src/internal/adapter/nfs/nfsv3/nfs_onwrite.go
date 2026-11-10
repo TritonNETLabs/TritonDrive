@@ -49,7 +49,6 @@ func onWrite(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusInval, os.ErrInvalid}
 	}
 
-	// stat first for pre-op wcc.
 	fullPath := fs.Join(path...)
 	info, err := fs.Stat(fullPath)
 	if err != nil {
@@ -61,7 +60,6 @@ func onWrite(ctx context.Context, w *response, userHandle Handler) error {
 	if !info.Mode().IsRegular() {
 		return &NFSStatusError{NFSStatusInval, os.ErrInvalid}
 	}
-	preOpCache := ToFileAttribute(info, fullPath).AsCache()
 
 	end := req.Count
 	if len(req.Data) < int(end) {
@@ -111,7 +109,12 @@ func onWrite(ctx context.Context, w *response, userHandle Handler) error {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 
-	if err := WriteWcc(writer, preOpCache, tryStat(fs, path)); err != nil {
+	// TritonDrive: no attributes from before the write. A client's WRITEs
+	// are handled at once (ADR-0055), so the file as it was before this
+	// one may already have its other writes in it: the client would take
+	// those for another client's, and drop its cache. Linux's own server
+	// sends none for WRITE either.
+	if err := WriteWcc(writer, nil, tryStat(fs, path)); err != nil {
 		return &NFSStatusError{NFSStatusServerFault, err}
 	}
 	if err := xdr.Write(writer, uint32(writtenCount)); err != nil {

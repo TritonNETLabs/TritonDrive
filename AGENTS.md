@@ -112,6 +112,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   NFS lets go of its shared handle while a stable write or COMMIT waits
   for the log (`File.SyncLater`). `TD_TEST_WRITELOG=1` runs the vfs tests
   with a log (`make test-writelog`, part of `make check`).
+- **NFSv3 handles a connection's requests at once** (ADR-0055), as NFSv4
+  does: the fork's reader reads each record whole, runs NFS requests on
+  their own (at most 128 per connection) and keeps MOUNT and `Programs`
+  (the lock manager) in order. Anything in the NFS handler must be safe
+  for requests at once on one file. `nfsv3.Server.Track` lets `Close`
+  wait for them before committing open files.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;

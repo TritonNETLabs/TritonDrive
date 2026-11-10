@@ -10,7 +10,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync"
 	"syscall"
+	"time"
 
 	xdr2 "github.com/rasky/go-xdr/xdr2"
 	"github.com/willscott/go-nfs-client/nfs/rpc"
@@ -38,15 +40,29 @@ const (
 	ResponseCodeAuthError
 )
 
+// TritonDrive: a connection's NFS requests are handled at once (ADR-0055).
+var (
+	// maxInflight bounds the NFS requests a connection has being handled;
+	// past it, the connection is not read until one ends. A variable for
+	// the tests.
+	maxInflight = 128
+	// writeTimeout bounds how long one reply may take to send to a client
+	// that is not reading: then the connection closes.
+	writeTimeout = 2 * time.Minute
+)
+
 type conn struct {
 	*Server
 	writeSerializer chan []byte
 	net.Conn
+	cancel   context.CancelFunc
+	inflight chan struct{}
 }
 
 func (c *conn) serve(ctx context.Context) {
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	c.cancel = cancel
 	// TritonDrive: requests know where they came from, and the connection
 	// closes with the server.
 	if addr, err := netip.ParseAddrPort(c.Conn.RemoteAddr().String()); err == nil {
@@ -57,9 +73,10 @@ func (c *conn) serve(ctx context.Context) {
 		c.Close()
 	}()
 	c.writeSerializer = make(chan []byte, 1)
+	c.inflight = make(chan struct{}, maxInflight)
 	go c.serializeWrites(connCtx)
 
-	bio := bufio.NewReader(c.Conn)
+	bio := bufio.NewReaderSize(c.Conn, 64<<10)
 	for {
 		w, err := c.readRequestHeader(connCtx, bio)
 		if err != nil {
@@ -69,23 +86,62 @@ func (c *conn) serve(ctx context.Context) {
 			return
 		}
 		Log.Tracef("request: %v", w.req)
-		err = c.handle(connCtx, w)
-		respErr := w.finish(connCtx)
-		if err != nil {
-			Log.Errorf("error handling req: %v", err)
-			// failure to handle at a level needing to close the connection.
-			c.Close()
+		// TritonDrive: NFS requests are handled at once, and each is
+		// answered as it ends; the client matches replies to calls by
+		// xid. MOUNT, the lock manager and the status monitor are handled
+		// one at a time, in order: a client may send the lock manager a
+		// lock and its unlock without waiting for either (ADR-0055).
+		if w.req.Header.Prog != nfsServiceID {
+			ok := c.respond(connCtx, w)
+			w.release()
+			if !ok {
+				return
+			}
+			continue
+		}
+		select {
+		case c.inflight <- struct{}{}:
+		case <-connCtx.Done():
+			w.release()
 			return
 		}
-		if respErr != nil {
-			Log.Errorf("error sending response: %v", respErr)
-			c.Close()
-			return
-		}
+		// The connection's own count in Track keeps this from racing
+		// with a wait for it.
+		c.track(1)
+		go func() {
+			defer c.track(-1)
+			defer func() { <-c.inflight }()
+			defer w.release()
+			c.respond(connCtx, w)
+		}()
 	}
 }
 
+// respond handles a request and queues its reply. On a failure to read or
+// answer the request, it closes the connection and reports false.
+func (c *conn) respond(ctx context.Context, w *response) bool {
+	err := c.handle(ctx, w)
+	if err == nil {
+		err = w.finish(ctx)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			Log.Errorf("%v: %v", w.req, err)
+		}
+		c.Close()
+		return false
+	}
+	return true
+}
+
 func (c *conn) serializeWrites(ctx context.Context) {
+	// TritonDrive: a reply that cannot be sent ends the connection, and
+	// with it the requests waiting to queue theirs; upstream left them
+	// waiting.
+	defer func() {
+		c.cancel()
+		c.Close()
+	}()
 	// todo: maybe don't need the extra buffer
 	writer := bufio.NewWriter(c.Conn)
 	var fragmentBuf [4]byte
@@ -98,6 +154,7 @@ func (c *conn) serializeWrites(ctx context.Context) {
 			if !ok {
 				return
 			}
+			c.Conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 			// prepend the fragmentation header
 			fragmentInt = uint32(len(msg))
 			fragmentInt |= (1 << 31)
@@ -240,6 +297,20 @@ type response struct {
 	err       error
 	errorFmt  func(error) RPCError
 	req       *request
+	record    *[]byte // the request as read, until release
+}
+
+// records keeps requests' buffers for reuse: a WRITE's is up to
+// maxRequest. Handlers copy what they keep of a request.
+var records = sync.Pool{New: func() any { return new([]byte) }}
+
+// release gives back the buffer the request was read into, once it is
+// handled.
+func (w *response) release() {
+	if w.record != nil {
+		records.Put(w.record)
+		w.record = nil
+	}
 }
 
 func (w *response) writeXdrHeader() error {
@@ -367,7 +438,22 @@ func (c *conn) readRequestHeader(ctx context.Context, reader *bufio.Reader) (w *
 		return nil, ErrInputInvalid
 	}
 
-	r := io.LimitedReader{R: reader, N: int64(reqLen)}
+	// TritonDrive: the whole record is read before the request is handled,
+	// so the next can be read while it is (ADR-0055).
+	record := records.Get().(*[]byte)
+	if cap(*record) < int(reqLen) {
+		*record = make([]byte, reqLen)
+	}
+	*record = (*record)[:reqLen]
+	defer func() {
+		if w == nil {
+			records.Put(record)
+		}
+	}()
+	if _, err := io.ReadFull(reader, *record); err != nil {
+		return nil, err
+	}
+	r := io.LimitedReader{R: bytes.NewReader(*record), N: int64(reqLen)}
 
 	xid, err := xdr.ReadUint32(&r)
 	if err != nil {
@@ -390,12 +476,12 @@ func (c *conn) readRequestHeader(ctx context.Context, reader *bufio.Reader) (w *
 		return nil, err
 	}
 
-	w = &response{
+	return &response{
 		conn:     c,
 		req:      &req,
 		errorFmt: basicErrorFormatter,
 		// TODO: use a pool for these.
 		writer: bytes.NewBuffer([]byte{}),
-	}
-	return w, nil
+		record: record,
+	}, nil
 }

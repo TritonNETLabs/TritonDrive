@@ -129,10 +129,11 @@ shows the range of several runs:
 | NFS 3, log off (3 runs) | 46 to 75 | 20 to 33 |
 | NFS 3, log on (7 runs) | 442 to 1,083 | 192 to 467 |
 
-NFS 3 mostly falls short of the 300 writes a second aimed for. Its server
-answers a connection's requests one at a time, so each stable write waits
-for its own fsync, with none to share it. NFS 4.1 serves them at once,
-and its writes share fsyncs.
+NFS 3 mostly fell short of the 300 writes a second aimed for. Its server
+answered a connection's requests one at a time, so each stable write
+waited for its own fsync, with none to share it. NFS 4.1 serves them at
+once, and its writes share fsyncs. Since ADR-0055, NFS 3's server does
+too: 3,897 to 4,186 reads and 1,659 to 1,786 writes a second.
 
 ## Alternatives
 

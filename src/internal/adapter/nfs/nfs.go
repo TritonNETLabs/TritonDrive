@@ -95,6 +95,8 @@ type Server struct {
 	listeners map[net.Listener]bool
 	done      chan struct{}
 	unguard   func()
+	// v3 counts NFSv3's listeners, connections and requests (ADR-0055).
+	v3 sync.WaitGroup
 }
 
 var logOnce sync.Once
@@ -180,11 +182,13 @@ func (s *Server) Serve(l net.Listener) error {
 		return nil
 	}
 	s.listeners[l] = true
+	s.v3.Add(1)
 	s.mu.Unlock()
+	defer s.v3.Done()
 	srv := &nfsv3.Server{Handler: s.h, Context: s.ctx, Programs: map[uint32]nfsv3.Program{
 		nlmProg: s.locks.serveNLM,
 		nsmProg: s.locks.serveNSM,
-	}}
+	}, Track: &s.v3}
 	err := srv.Serve(newDemux(l, func(c net.Conn) { s.v4.ServeConn(c) }))
 	if s.ctx.Err() != nil {
 		return nil
@@ -259,6 +263,9 @@ func (s *Server) Close() error {
 	s.mu.Unlock()
 	s.unguard()
 	s.v4.Close()
+	// NFSv3 handles a connection's requests at once: they end before the
+	// files they use are committed (ADR-0055).
+	s.v3.Wait()
 	<-s.done
 	return s.h.closeAll(context.Background())
 }

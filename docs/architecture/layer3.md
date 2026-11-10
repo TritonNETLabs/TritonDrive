@@ -212,7 +212,10 @@ forgets it when the password changes.
   and then reads entries by id (`Volume.StatID`), and names by their
   folder's id (`StatAt`), instead of walking the path from the share's
   folder; it keeps only where entries are, and forgets that when it changes
-  names (ADR-0039). Files stay open between
+  names (ADR-0039). A connection's NFS requests are handled at once, up to
+  128, over NFSv3 as over NFSv4; NFSv3's MOUNT, lock manager and status
+  monitor one at a time, in order. NFSv3 WRITE replies carry no
+  attributes from before the write (ADR-0055). Files stay open between
   requests: READs share a handle and read ahead; unstable WRITEs gather in
   its buffers until COMMIT, a stable write, or ten idle seconds, and a
   failed background commit is reported at the client's next COMMIT. A
@@ -470,6 +473,7 @@ storage backend:
 | NFS: create, write, read back, mkdir, rename, readdirplus, rmdir of a full directory refused, no way out of the share | `nfs.TestFilesAndDirectories` |
 | NFS: unstable writes wait for COMMIT, gather into whole blocks, are seen by the client before; stable writes stored at once; the verifier changes on restart; idle files committed | `nfs.TestUnstableWritesWaitForCommit`, `TestIdleFilesAreCommitted` |
 | NFS: an entry read before a write through the open file keeps the file open, with and without the write log; a change made elsewhere opens it again (ADR-0054) | `nfs.TestEntryFromBeforeAWriteKeepsTheFileOpen` |
+| NFSv3 requests at once (ADR-0055): replies as each ends, past one that waits; at most 128 being handled; the lock manager's calls in order; a wait for the requests being handled once the server's context ends; a record too large closing the connection. 64 stable WRITEs sent together on one connection, each answered without attributes from before, all in the file, committed or logged | `nfsv3.TestRequestsAnsweredAsTheyEnd`, `TestRequestsInFlightAreCapped`, `TestOtherProgramsAnsweredInOrder`, `TestTrackCountsRequests`, `TestOversizedRecordClosesTheConnection`; `nfs.TestNFSv3WritesOfOneConnectionAtOnce` |
 | NFS: handles follow renames and restarts, go stale outside the share or when deleted; forged and garbage handles refused | `nfs.TestHandles` |
 | NFS: ACCESS and owners as kernel clients need them; read-only shares; exclusive create; quota and NOTEMPTY errors | `nfs.TestAccessAndOwner`, `TestReadOnlyShare`, `TestExclusiveCreateAndErrors` |
 | FUSE: reading, writing, the tree, truncation, times; nothing outside the share | `fuse.TestReadWriteAndTree` |

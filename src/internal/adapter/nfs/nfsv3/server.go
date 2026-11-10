@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"sync"
 	"time"
 )
 
@@ -18,6 +19,18 @@ type Server struct {
 	// connections, by program number. TritonDrive: the NFS lock manager
 	// and status monitor (ADR-0030).
 	Programs map[uint32]Program
+	// Track, if set, counts each connection being served and each request
+	// being handled, so the caller can wait for them after ending Context.
+	// The caller counts Serve in it, from before calling it until it
+	// returns. TritonDrive (ADR-0055).
+	Track *sync.WaitGroup
+}
+
+// track adds n to Track, if set.
+func (s *Server) track(n int) {
+	if s.Track != nil {
+		s.Track.Add(n)
+	}
 }
 
 // Program serves an RPC program. It returns the reply's accept_stat and
@@ -87,7 +100,11 @@ func (s *Server) Serve(l net.Listener) error {
 		}
 		tempDelay = 0
 		c := s.newConn(conn)
-		go c.serve(baseCtx)
+		s.track(1)
+		go func() {
+			defer s.track(-1)
+			c.serve(baseCtx)
+		}()
 	}
 }
 
