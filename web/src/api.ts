@@ -111,6 +111,8 @@ export interface State {
   nfs_locks?: boolean;
   /** Whether SMB shares are on. */
   smb?: boolean;
+  /** The port disks are served on over NVMe/TCP; 0 when it is off (ADR-0056). */
+  nvme_port?: number;
   /** The S3 endpoint, where shares are buckets; absent when S3 is off (ADR-0032). */
   s3?: string;
   sign_in: SignIn;
@@ -669,6 +671,34 @@ export interface ShareRequest {
   nfs_wait?: boolean;
 }
 
+/** DiskMachine lets machines use a disk (ADR-0056): those with the host
+ * NQN, or any when it is "", at an address in the network. */
+export interface DiskMachine {
+  host: string;
+  network: string;
+}
+
+/** DiskUser is the machine using a disk now. */
+export interface DiskUser {
+  host: string;
+  address: string;
+  since: string;
+  queues: number;
+}
+
+/** Disk is a disk machines use over NVMe/TCP (ADR-0056). */
+export interface Disk {
+  name: string;
+  volume: string;
+  size: number;
+  nqn: string;
+  machines: DiskMachine[];
+  created: string;
+  user?: DiskUser;
+  /** The command that connects a Linux machine; absent when NVMe/TCP is off. */
+  connect?: string;
+}
+
 export interface GoogleSettings {
   client_id: string;
   configured: boolean;
@@ -872,6 +902,11 @@ export const api = {
   createUserS3Key: (name: string, keyName: string) => request<NewS3Key>("POST", `/api/users/${enc(name)}/s3-keys`, { name: keyName }),
   deleteUserS3Key: (name: string, key: string) => request<void>("DELETE", `/api/users/${enc(name)}/s3-keys/${enc(key)}`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
+
+  disks: () => request<Disk[]>("GET", "/api/disks"),
+  createDisk: (d: { name: string; volume: string; size: number; machines: DiskMachine[] }) => request<Disk>("POST", "/api/disks", d),
+  updateDisk: (name: string, machines: DiskMachine[]) => request<Disk>("PUT", `/api/disks/${enc(name)}`, { machines }),
+  deleteDisk: (name: string) => request<void>("DELETE", `/api/disks/${enc(name)}`),
 
   /** The file routes work in a place: a volume, named by a string or
    * { volume }, or one of the signed-in user's shares (ADR-0051). list and

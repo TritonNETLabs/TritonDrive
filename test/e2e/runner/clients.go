@@ -36,6 +36,9 @@ type Client struct {
 	// Mount mounts the share, for a client that is a mount: where, and how
 	// to unmount it. Nil for the others.
 	Mount func(ctx context.Context) (dir string, unmount func() error, err error)
+	// Apart is set for a client whose files are not in the share, such as
+	// a disk's own file system (ADR-0056): nothing else reaches them.
+	Apart bool
 }
 
 // Job is files to move: a local folder, a folder of the share such as

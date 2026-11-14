@@ -42,7 +42,8 @@ how to use.
   shares. Map a share as a network drive on Windows, macOS or Linux over SMB
   or WebDAV, mount it over NFS (4.2, 4.1 or 3) from the machines on your
   network, use any SFTP client, or point backup tools and rclone at it as
-  S3. Symbolic and hard links and file attributes are kept, so Macs leave no
+  S3. Give a Linux server a disk of its own over NVMe/TCP, for a database
+  or virtual machines. Symbolic and hard links and file attributes are kept, so Macs leave no
   `._` files behind, and files have owners and Windows-style permissions,
   set from Windows' Security tab or the web app. A file locked over one protocol is locked
   for all of them, so nobody overwrites what someone else has open. Manage everything from a clean web app, and sign in
@@ -163,7 +164,7 @@ TritonDrive works end to end today: accounts, pool, volumes, encryption,
 redundancy and repair, volume snapshots (scheduled, lockable, restorable,
 and earlier versions over every protocol, Previous Versions on Windows), small files packed together so a folder
 of them uploads and downloads in a few large objects, large files fetched
-ahead while they are read, SMB, NFS (4.2, 4.1 and 3), WebDAV, SFTP and S3 shares, symbolic
+ahead while they are read, SMB, NFS (4.2, 4.1 and 3), WebDAV, SFTP and S3 shares, disks over NVMe/TCP, symbolic
 and hard links and file attributes (Windows' hidden flags and streams, Mac
 metadata without `._` files), owners, groups and permissions (ACLs), locks
 that hold across protocols, the web app, and importing a pool on new hardware, all
@@ -189,7 +190,7 @@ scenario-to-test matrix:
 | --- | --- | --- |
 | 1. Pool | Provider drivers, placement, mirroring and parity, repair, cache | [layer1.md](docs/architecture/layer1.md) |
 | 2. Encryption | Per-file keys, authenticated encrypted frames, sealed secrets | [layer2.md](docs/architecture/layer2.md) |
-| 3. Files and shares | Volumes, directories, quotas, copy-on-write, SMB, NFS, WebDAV, SFTP, S3 | [layer3.md](docs/architecture/layer3.md) |
+| 3. Files and shares | Volumes, directories, quotas, copy-on-write, SMB, NFS, WebDAV, SFTP, S3, disks over NVMe/TCP | [layer3.md](docs/architecture/layer3.md) |
 | 4. Server and web app | Users, accounts, pool lifecycle, JSON API, React app | [layer4.md](docs/architecture/layer4.md) |
 
 Start with [AGENTS.md](AGENTS.md), the project guide for people and AI tools;

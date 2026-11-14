@@ -810,6 +810,10 @@ func (s *Server) LockVolume(ctx context.Context, token, name string) (vfs.Volume
 			return vfs.VolumeInfo{}, fmt.Errorf("%w: only its members and administrators may lock volume %s", ErrDenied, name)
 		}
 	}
+	// Its disks in use are let go first, writing what they hold while
+	// they still can; the machines reconnect, and wait while it is locked
+	// (ADR-0056).
+	s.releaseDisksOn(ctx, name)
 	s.priv.mu.Lock()
 	err = f.LockVolume(ctx, name)
 	if err == nil {
@@ -819,6 +823,7 @@ func (s *Server) LockVolume(ctx context.Context, token, name string) (vfs.Volume
 	if err != nil {
 		return vfs.VolumeInfo{}, err
 	}
+	s.releaseDisksOn(ctx, name) // any that connected again meanwhile
 	s.refreshLocked(ctx)
 	s.log.Info("private volume locked", "volume", name, "by", u.Name)
 	return s.volumeInfo(ctx, f, name)

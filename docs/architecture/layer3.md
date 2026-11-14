@@ -28,6 +28,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | L3-R18 | **NFSv4.2 and 4.1** (ADR-0031), on the NFS port beside NFSv3, for the same shares, by client address, with the same handles: a pseudo-root of the shares the client's network may use; files and folders made, written, renamed, linked and removed, with change attributes that follow every change; extended attributes (user.*, over 4.2) and ACLs (acl, dacl) in the volume's model; byte-range locks in the shared lock table, binding and bound by every protocol and NFSv3, saved and reclaimed after a restart in a grace period that ends when every client has, and clients waiting for one told when it may be free (ADR-0043); leases; share reservations among NFSv4 clients; read delegations on files, recalled before any protocol changes them (ADR-0043). | NFSv4, extended attributes over NFS, NFSv4 ACLs |
 | L3-R19 | **S3** (ADR-0032), on an embedded versitygw: each share a bucket for the users it lets in, keys its paths, signed with users' own access keys (several each, secrets sealed, deleted keys refused at once); objects written whole and put in place atomically, held to other protocols' locks and ACLs; ranges, conditions, checksums and S3's metadata; listings in S3's order; multipart uploads that survive a restart; copies, between shares and out of snapshots; the snapshots folder read-only; unfinished uploads cleared. | Object storage access (MinIO/S3 gateways) |
 | L3-R20 | **Kubernetes volumes** (ADR-0047): a CSI driver, `csi.tritondrive`, mounts a share for a pod over NFS 4.2, a PersistentVolume made by hand naming TritonDrive's address, the share and a Secret with a service account's token (ADR-0046). It opens the share's private volume with the token when the pod starts and at each of kubelet's calls while it runs, so after a restart the volume opens again with nobody signing in; a refused token is the pod's event. | CSI drivers for NAS shares (Synology CSI, csi-driver-nfs) |
+| L3-R21 | **Disks** (ADR-0056): a volume keeps disks -- runs of 4 KiB sectors, of a size fixed when made -- as pieces in a hidden area no path reaches, each piece a file of about 64 MiB made when first written, so a disk takes no space until written. Writes are buffered as a disk's write cache and made durable by a flush or FUA, small ones through the write log; trimmed ranges give space back; snapshots keep disks. A locked private volume's disks don't open. Served over NVMe/TCP to one machine at a time, each disk to the machines it lists by host NQN and network. | iSCSI LUNs, NVMe-oF namespaces |
 
 Small files are packed together by Layer 1 (ADR-0022), below everything
 here: files keep addressing their blocks by id.
@@ -434,6 +435,38 @@ storage backend:
 - **The sweep** clears, hourly, multipart uploads after 7 days and single
   uploads an interruption left behind after a day.
 
+### Disks (`vfs/disks.go`, `adapter/nvme`; ADR-0056)
+
+- **In the volume.** `Volume.CreateDisk(key, size)` makes a folder in the
+  hidden area `.tritondrive-disks`, its geometry -- format, size, piece
+  size -- in an attribute; `OpenDisk` returns a `vfs.Disk`; `DeleteDisk`
+  removes the folder. The key is the disk's UUID, which the control plane
+  gives. A piece is named by its number, and made, its whole size with
+  every block a hole, when first written, so a write to part of a block
+  is a patch (ADR-0054).
+- **Reads and writes.** `Disk.ReadAt`, `WriteAt` (with FUA), `Flush` and
+  `Zero` split a range across pieces. Up to 256 pieces stay open; the
+  least recently used close in the background, which commits them.
+  `Flush` syncs every piece written since the last, their syncs sharing
+  the write log's fsyncs. A piece never made reads as zeros; zeroing a
+  whole block makes it a hole.
+- **Locked.** A locked private volume refuses `OpenDisk`, `CreateDisk` and
+  `DeleteDisk`, and an open disk's reads and writes, with
+  `ErrVolumeLocked`. The server lets go of a volume's disks in use before
+  it locks the volume, so what they hold is written first.
+- **The target.** `adapter/nvme` speaks NVMe/TCP: PDUs and digests
+  (`pdu.go`, `conn.go`), controllers and admin commands (`ctrl.go`,
+  `identify.go`), I/O (`io.go`). An I/O queue's commands run at once, each
+  on its own goroutine; R2T asks for a write's data past the capsule. A
+  controller ends at a disconnect, a shutdown or a keep-alive running
+  out, closing its disk, which commits what it buffers.
+- **The control plane** (`server/disks.go`) keeps the records, answers
+  `HostDisks(host, addr)` -- the disks a machine may use, with their
+  volumes -- and learns who uses each through `DiskUsers`, the adapter's
+  `Connections` and `Release`. Each change notifies `Changed()`; the
+  adapter then checks every controller's access again and ends those
+  that lost it.
+
 ## Scenario-to-test matrix
 
 | Scenario | Test |
@@ -541,3 +574,5 @@ storage backend:
 | S3 and other protocols: files written over SMB read with opaque ETags, an S3 object changed over SMB loses its ETag, SMB's lock refusing S3's writes, reads and deletes, links within the share only, the upload area hidden | `s3.TestAcrossProtocols` |
 | S3 and snapshots: hidden from root listings, listed and read by prefix, writes and deletes refused, a file copied out | `s3.TestSnapshots` |
 | Changing a volume (ADR-0052): its profile and name changed, open volumes seeing both, the old name free; a locked private volume's blocks listed; a WebDAV lock held through a rename | `vfs.TestChangeVolume`, `TestVolumeBlocksOfALockedVolume`, `webdav.TestWebDAVLocksAcrossARename`; the bench's `TestSmokeVolumeRenamed` |
+| Disks (ADR-0056): pieces of whole blocks and sectors; the area hidden; writes across pieces read back, a piece never written reading as zeros and never made; writes buffered until a flush or FUA; zeroing giving blocks back; pieces closing past the cap; deleting; snapshots keeping a disk; a locked private volume refusing its disks and an open one's reads and writes, which read back once it opens | `vfs.TestDiskPieceSize`, `TestDiskHidden`, `TestDiskReadWrite`, `TestDiskFlush`, `TestDiskZero`, `TestDiskPiecesClose`, `TestDiskDelete`, `TestDiskInSnapshots`, `TestDiskOfALockedVolume` |
+| NVMe/TCP (ADR-0056): Identify as Linux expects; writes in the capsule and through R2T, across pieces, with and without digests; commands at once; trimming; writes never flushed committed at shutdown; one machine at a time; a machine told to try again while the disk's volume is locked, and connecting once it opens; a machine that lost access disconnected; keep-alive running out; discovery's log. Linux's own client making a file system, writing, trimming, and finding its files after connecting again | `nvme.TestIdentify`, `TestReadWrite`, `TestCommandsAtOnce`, `TestTrim`, `TestShutdownCommits`, `TestOneMachineAtATime`, `TestLockedVolume`, `TestAccessLost`, `TestKeepAliveRunsOut`, `TestDiscovery`, `TestKernelDisk` (service `disks`) |

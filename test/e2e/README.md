@@ -210,9 +210,9 @@ and bytes stored, faults by kind, and whether each account is up.
 
 | Container | What it is |
 | --- | --- |
-| `tritond` | The `runtime-smb` image built from this checkout: SMB, NFS (4.2, 4.1, 3), WebDAV, SFTP, S3 and the web app, on a fresh data volume |
+| `tritond` | The `runtime-smb` image built from this checkout: SMB, NFS (4.2, 4.1, 3), WebDAV, SFTP, S3, disks over NVMe/TCP and the web app, on a fresh data volume |
 | `cloudsim` | The simulated accounts: S3 on 9100, Google and Microsoft on 443, the control API on 9101 |
-| `client` | Debian with the kernel's SMB and NFS clients, smbclient, davfs2, curl, OpenSSH's sftp, the AWS CLI, rclone, fio, rsync; privileged, for mounts, with an init to reap what mounts leave behind. It runs the scenarios with Go, and has Docker's socket to restart TritonDrive |
+| `client` | Debian with the kernel's SMB and NFS clients, smbclient, davfs2, curl, OpenSSH's sftp, the AWS CLI, rclone, fio, rsync, nvme-cli for the kernel's NVMe/TCP client; privileged, for mounts, with an init to reap what mounts leave behind. It runs the scenarios with Go, and has Docker's socket to restart TritonDrive |
 | `conformance` | TritonDrive's development image, running its drivers' tests against cloudsim |
 | `tang` | Debian's tang on port 80 (recovery suite), its keys made at its first start; the runner stops and starts it, and runs `tang-show-keys` and `tangd-rotate-keys` in it with Docker's command line |
 | `csi` | The CSI driver's image built from this checkout (k8s suite): never started here, but loaded into the kind cluster |
@@ -263,6 +263,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeNFS42Kernel`, `TestSmokeNFS41Kernel`, `TestSmokeNFS3Kernel` | `mount -t nfs` at each version |
 | `TestSmokeS3AWSCLI` | The AWS CLI |
 | `TestSmokeS3Rclone` | rclone's S3 backend |
+| `TestSmokeNVMeKernel` | A disk (ADR-0056) connected with `nvme connect`, formatted ext4 and mounted. Its files are on the disk alone, so the web app can't read them; unmounting leaves nothing cached, so they are read back from TritonDrive |
 | `TestSmokeDataReachesTheClouds` | Once nothing waits to go up, every account holds data, by TritonDrive's count and cloudsim's, and every S3, Drive and OneDrive account answered TritonDrive |
 | `TestSmokeDailyUploadCap` (`limits_test.go`, runs first) | A Drive account capped in cloudsim, as Google caps a day's uploads: TritonDrive rests it, writes go on, and once the cap lifts it takes data again with every block whole (ADR-0037) |
 | `TestSmokeDailyUploadLimit` (`limits_test.go`) | A Drive account given a daily upload limit in TritonDrive, 16 MiB over what it took today: it rests until midnight UTC before its cloud refuses anything, takes nothing while it rests as writes go on, and raising the limit ends the rest at once |
@@ -270,6 +271,28 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeVolumeRenamed` (`rename_test.go`) | A volume renamed (ADR-0052) while its share is in use: a WebDAV lock held, an SMB file open half written, an NFS 4.2 mount. The WebDAV lock still holds -- 423 without its token, written with it -- the SMB file finishes whole, both mounts read every file, the web app finds them under the new name, and the old name makes a new volume |
 | `TestSmokeWebAppUserRules` (`users_test.go`) | A user of its own who isn't an administrator (ADR-0051): the administrators' routes refused; a read-only share read whole, every change refused; their password changed while their private volume is locked -- the old one refused in the web app and over WebDAV, the volume still locked -- then the volume opened with the new one, its file whole |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
+
+**Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
+client: nvme-cli in the client container and the `nvme-tcp` module in the
+Docker host's kernel, which every container shares. They skip unless it
+is loaded; it is not loaded for you. On Docker Desktop:
+
+```bash
+docker run --rm --privileged -v /lib/modules:/lib/modules:ro alpine modprobe nvme-tcp
+```
+
+Each disk is made for the client container's NVMe name on the bench
+network, and disconnected and deleted when its scenario ends. Its device
+node is made in the scenario's own folder: a container's `/dev` does not
+get devices made after it started. Linux can't reconnect a disk by
+itself from the client container: it reconnects from its own network,
+which doesn't reach the bench's, so the scenarios connect again
+themselves. The smoke, speed and recovery tables list disks'
+scenarios too; one more is in the smoke suite:
+
+| Scenario | What |
+| --- | --- |
+| `TestSmokeDiskOneMachineAtATime` | While the client uses a disk, TritonDrive says which machine, from where, with how many queues; another machine the disk lists is refused by TritonDrive (asked through `/dev/nvme-fabrics`, as nvme-cli refuses a second connection to one disk itself); deleting the disk answers 409. Once the first disconnects, the other connects; taken off the disk's list, it is let go of within seconds |
 
 **Pool** (`pool_test.go`, topology `pool.yaml`: four Drive accounts of
 4 GiB, which report their size as Google does, so TritonDrive keeps the
@@ -305,7 +328,7 @@ NFS 4.2, 4.1 and 3 with the kernel; S3 with the AWS CLI and rclone.
 | `TestSpeedLargeFile<Client>`, thirteen | A 1 GiB file |
 | `TestSpeedSmallFiles<Client>`, thirteen | 10,000 files of 20 KiB: files a second, and each file's time where the runner moves them one by one (mounts, the web app, curl) |
 | `TestSpeedRegionalNFS42Kernel`, `TestSpeedFarNFS42Kernel`, `TestSpeedCappedNFS42Kernel` | The 1 GiB file and 2,000 small files with every cloud account 50 ms away, 200 ms away, or 50 ms away with 20 Mbit/s up and 100 Mbit/s down each |
-| `TestSpeedFio<Mount>`: SMB kernel, NFS 4.2, 4.1, 3 | fio, direct I/O: sequential 1 MiB writes and reads, random 4 KiB reads, random 4 KiB reads and writes mixed 70/30, 30 s each |
+| `TestSpeedFio<Mount>`: SMB kernel, NFS 4.2, 4.1, 3, NVMe kernel (ext4 on a disk) | fio, direct I/O: sequential 1 MiB writes and reads, random 4 KiB reads, random 4 KiB reads and writes mixed 70/30, 30 s each |
 | `TestSpeedManyClients` | NFS 4.2 and 3, SMB, davfs2, S3 (rclone) and the web app at once, four files at a time each: each one's speed and all together, writing and then reading cold |
 | `TestSpeedRereadNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 2,000 files of 20 KiB written over the web app, then read four times on one mount kept mounted; half changed over the web app, and all read again, every byte checked. NFS 4.2 reads them again under read delegations, without asking (ADR-0043); a run with `E2E_NFS_DELEGATIONS=off` has it without, to compare. NFSv3 has no delegations; SMB clients cache under leases on this share |
 | `TestSpeedLargeFileSMBKernelUncached`, `TestSpeedFioSMBKernelUncached` | The 1 GiB file and fio over SMB on the `crossed` share, which SMB clients may not cache, as new shares are (ADR-0036): what turning caching off costs, beside the main share's figures |
@@ -362,6 +385,8 @@ one).
 | `TestRecoveryOneDriveTokenRotatedThroughARestart` (runs first) | Files written until Microsoft has given `onedrive-1` a new refresh token, then every token issued before the scenario lapsed at once, as they do 90 days on, and TritonDrive killed and started again: it reaches the account with the newest token it kept (ADR-0053), never offers Microsoft a lapsed one, and the account is healthy, takes new data, and every file reads |
 | `TestRecoveryPrivateVolumeAfterARestart` | A private volume (ADR-0045) with a share the bench user may write, from NFS clients too; ten files written through the web app, then TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked`, NFS 4.2 and 3 are refused their mounts, and SMB's finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB, NFS 4.2 and NFS 3 then read every file. Locked from the web app, NFS 4.2 is refused again; the administrator's password opens it, and NFS 4.2 reads every file |
 | `TestRecoverySyncedSmallWritesSurviveAKill` | Small synced writes (ADR-0054): four fio writers, each in its own 16 MiB of one 64 MiB file over NFS 3, write 4 KiB at random places, every write stable before the next, each with fio's check header. TritonDrive is killed straight after the last write, before its write log merges them, and started again. It must take bytes back from the log (`write_log_recovered_bytes` above 0) and drop no records; fio reads back and checks every write over NFS 3 at once, and over NFS 4.2 once the log has merged them all. The file must be 64 MiB over NFS 3 and through the web app once laid out and after the restart. Needs the write log: it fails with `E2E_WRITE_LOG=off`. |
+| `TestRecoveryDiskFlushedWritesSurviveAKill` | A disk (ADR-0056): 64 MiB written with `O_DIRECT` across the end of its first piece, and flushed. TritonDrive is killed at once and started again; the client connects again and reads back every byte |
+| `TestRecoveryDiskOnALockedVolume` | A disk in a private volume, in use: 8 MiB written and flushed, then the volume locked. TritonDrive lets go of the disk, and refuses the client's connecting again while it is locked; once the volume is opened, the client connects and reads back every byte. The volume is deleted after |
 | `TestRecoveryVolumeMadePrivateAfterARestart` | A normal volume with ten files made private (ADR-0052), its files read on; TritonDrive killed and started again. Locked: the web app answers 403 `volume_locked` and SMB finds no share. The share user's WebDAV sign-in opens it and reads every file; SMB then reads every file |
 | `TestRecoveryServiceAccountAfterARestart` | A private volume whose share's NFS clients act as a service account and wait while it is locked (ADR-0046); ten files written through the web app, and NFS 4.2 and NFS 3 clients mount the share; then TritonDrive killed and started again. While the volume is locked both read through their mounts, and another NFS 4.2 client mounts the share and reads it: half a minute later all three are still waiting, and the volume still locked. A new NFS 3 mount is recorded (Linux does not wait at one). The service account's token opens the volume with nobody signing in, and all three go on to read every file right |
 | `TestRecoveryTangAfterARestart` | A private volume a Tang server opens (ADR-0048): the bench's `tang`, added after comparing its thumbprint with `tang-show-keys` on it; ten files written through the web app, then TritonDrive killed and started again. The server's answer opens the volume with nobody signing in, measured from the restart, and NFS 4.2 reads every file. The Tang server stopped, and TritonDrive restarted: a minute and a half on the volume is still locked and Settings says the server does not answer; the server started again, the volume opens, measured, and NFS 4.2 reads every file. The server's keys rotated with `tangd-rotate-keys`: TritonDrive trusts the new signing key, measured; the old keys deleted and TritonDrive restarted, the volume opens again and NFS 4.2 reads every file |

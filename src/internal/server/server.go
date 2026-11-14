@@ -105,6 +105,13 @@ type Config struct {
 	// new S3 keys.
 	S3URL string
 
+	// NVMePort is the port disks are served on over NVMe/TCP (ADR-0056),
+	// shown in the command that connects a machine; 0 hides it.
+	// NVMeAddress is the address shown there; if empty, the public URL's
+	// host.
+	NVMePort    int
+	NVMeAddress string
+
 	// CacheBytes sizes the local block cache; 0 runs without one.
 	CacheBytes int64
 
@@ -212,6 +219,7 @@ type Server struct {
 	sec     securityState // the security level, and unlocking (ADR-0049)
 	alerts  alertsRun     // alerts to administrators (ADR-0050)
 	moves   volumeMoves   // volumes' protection changes (ADR-0052)
+	disks   diskState     // disks' users (ADR-0056)
 }
 
 // Open opens a node's control plane, creating its database on first use,

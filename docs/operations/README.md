@@ -32,6 +32,10 @@ everything else is set up in the web application and kept in the
 | `TD_NFS_PUBLIC_PORT` | listening port | NFS port shown in share addresses |
 | `TD_NFS_LOCKS` | `on` | NFSv3 clients' locks: the lock manager on the NFS port over TCP and UDP, and a port mapper on port 111 ([NFS](#smb-and-nfs-shares)). NFSv4 clients lock in the protocol, whatever this says |
 | `TD_NFS_DELEGATIONS` | `on` | NFSv4 read delegations: clients read files again from their own cache without asking, and are told before any protocol changes them ([NFS](#smb-and-nfs-shares)) |
+| `TD_NVME_LISTEN` | `off` | Disks over NVMe/TCP, such as `:4420` ([Disks](#disks-nvmetcp)) |
+| `TD_NVME_DISCOVERY_LISTEN` | port 8009 on the same host | NVMe/TCP discovery, which lists each machine its disks, or `off` |
+| `TD_NVME_ADDRESS` | the public URL's host; discovery: the address it was reached at | The address machines connect to disks at; set it to the NAS's own address when Docker maps the ports |
+| `TD_NVME_PUBLIC_PORT` | listening port | NVMe/TCP port shown in the connect command and told by discovery |
 | `TD_S3_LISTEN` | `:9000` | S3, where shares are buckets ([S3](#s3)), or `off`; HTTPS with `TD_TLS_CERT` |
 | `TD_S3_PUBLIC_URL` | the public URL's host, the S3 port | The S3 endpoint shown to people, such as `https://s3.nas.example.com` behind a proxy |
 | `TD_S3_REGION` | `us-east-1` | The region S3 clients sign for; requests signed for another are refused |
@@ -410,6 +414,93 @@ creating or deleting buckets: shares are made on the *Shares* page.
 Multipart uploads are written twice -- the parts, then the object -- and
 unfinished ones are cleared after 7 days. Keys aren't carried over by a
 pool import; make new ones.
+
+## Disks (NVMe/TCP)
+
+A disk is a block device that one machine formats and mounts as its own,
+as if it were inside it: for a database that won't run on a share, a
+host's virtual machines, or Docker's storage. TritonDrive keeps it in a
+volume, protected and encrypted like files. Linux connects to it over
+NVMe/TCP, which its kernel has built in (ADR-0056).
+
+**Turn it on.** Disks are off by default. Set `TD_NVME_LISTEN=:4420`
+and publish port 4420, and 8009 for discovery:
+
+```yaml
+services:
+  tritondrive:
+    environment:
+      TD_NVME_LISTEN: ":4420"
+      TD_NVME_ADDRESS: 192.168.1.10   # this NAS's address on your network
+    ports:
+      - "4420:4420"
+      - "8009:8009"
+```
+
+In Docker with published ports, TritonDrive only sees its container's
+own address, so set `TD_NVME_ADDRESS` to the NAS's: discovery tells it
+to machines, and *How to connect* shows it. Without it, *How to connect*
+uses the public URL's host name.
+
+**Security.** There are no passwords, and nothing is encrypted on the
+way. A disk is reached by machine: its NVMe name (host NQN) and its
+address. The NVMe name is no secret. Serve disks only on your own
+network or VPN, and list single addresses where you can.
+
+**Make a disk.** *Disks → Make a disk*: a name, the volume, the size,
+and the machines that may use it. The size can't change later. A disk
+takes no space until it is written to, and gives space back when the
+machine trims what it deleted: most Linux systems do that weekly
+(`fstrim.timer`).
+
+**Machines.** Each line is a machine's NVMe name and its address or
+network. On the machine, `cat /etc/nvme/hostnqn` shows its name
+(installing nvme-cli makes one). Leave the name empty to let any machine
+on that network in. A disk is one machine's at a time: another is
+refused while it is connected. Taking a machine off the list disconnects
+it at once.
+
+**Connect from Linux.** *How to connect* on the disk gives the command:
+
+```bash
+sudo apt install nvme-cli        # or: sudo dnf install nvme-cli
+sudo modprobe nvme-tcp
+sudo nvme connect -t tcp -a 192.168.1.10 -s 4420 -n nqn.2014-08.org.nvmexpress:uuid:...
+lsblk                            # the disk shows as /dev/nvme1n1, or so
+sudo mkfs.ext4 /dev/nvme1n1      # the first time only
+sudo mount /dev/nvme1n1 /mnt/disk
+```
+
+`sudo nvme disconnect -n <the disk's NQN>` disconnects it; unmount it
+first. To connect at every start, list TritonDrive in
+`/etc/nvme/discovery.conf` (`-t tcp -a 192.168.1.10 -s 8009`), enable
+`nvmf-autoconnect.service`, and mount the disk with `_netdev` in
+`/etc/fstab`.
+
+**While TritonDrive restarts**, Linux keeps trying to reconnect, every 10
+seconds, and holds the machine's reads and writes until it does. After
+10 minutes it gives up and the file system on the disk sees errors;
+`nvme connect --ctrl-loss-tmo=-1` makes it wait for good. Writes the
+machine had flushed are kept. A crash loses only what it hadn't flushed,
+as a power cut does to a real disk. Connect from the machine itself, not
+from inside a container: Linux reconnects from the machine's own
+network, so a container's connection doesn't come back by itself.
+
+**Private volumes.** A disk in a private volume opens only while the
+volume is open. Locking the volume disconnects the machine using a disk
+in it, after writing what the disk holds. The machine waits and keeps
+trying, as through a restart, until someone opens the volume.
+
+**Deleting.** A disk in use isn't deleted: disconnect it on the machine
+first. A volume with disks in it isn't deleted until they are.
+
+**Snapshots** of the volume keep its disks as they were. There is no way
+yet to restore a disk from one.
+
+**What it doesn't do.** Only Linux's client is tested; VMware ESXi isn't
+supported. Disks don't grow, shrink or get renamed. Two machines can't
+share one, so cluster file systems can't use them. No TLS or NVMe
+sign-in.
 
 ## Links and file attributes
 

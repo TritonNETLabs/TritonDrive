@@ -155,7 +155,7 @@ func (v *Volume) joinUp(names []meta.Name) (string, bool) {
 // root -- root itself, or below it -- the first in order if it has several
 // there. It fails with fs.ErrNotExist if the entry has none there: a share
 // reaches a file through any of its names inside the share's folder, and
-// never through the upload area (UploadArea).
+// never through a hidden area (UploadArea, DiskArea).
 func (v *Volume) PathIn(ctx context.Context, id int64, root string) (string, error) {
 	r, err := clean(root)
 	if err != nil {

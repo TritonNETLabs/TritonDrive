@@ -49,6 +49,10 @@ services:
       TD_SMB: "on"
       TD_NFS_LISTEN: ":2049"
       TD_S3_LISTEN: ":9000"
+      # Disks over NVMe/TCP (ADR-0056), with discovery on 8009. The client
+      # connects through the Docker host's kernel: its scenarios skip
+      # unless nvme-tcp is loaded there.
+      TD_NVME_LISTEN: ":4420"
       TD_PUBLIC_URL: http://tritond:8080
       TD_LOG_LEVEL: info
       # NFSv4 read delegations, on unless E2E_NFS_DELEGATIONS=off: a run

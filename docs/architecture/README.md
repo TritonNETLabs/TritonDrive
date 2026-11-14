@@ -176,7 +176,8 @@ Bottom up, and resist adding adapters early:
    who aren't administrators ✅ (ADR-0051); changing a volume's protection
    and name, and making it private, after it's made ✅ (ADR-0052); small
    synced writes logged, not re-encrypted ✅ (ADR-0054); NFSv3 handling a
-   connection's requests at once ✅ (ADR-0055).
+   connection's requests at once ✅ (ADR-0055); disks over NVMe/TCP ✅
+   (ADR-0056).
    Next: a server database driver.
 
 The milestone that proves the foundation: write a file, destroy a backend, read

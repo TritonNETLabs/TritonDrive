@@ -19,6 +19,11 @@ docker compose -f build/docker/compose.test.yaml run --rm web
 docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v -run NASEndToEnd ./src/cmd/tritond/
 
+# Disks over NVMe/TCP with Linux's own client (ADR-0056): privileged, and
+# nvme-tcp loaded in the Docker host's kernel first; they skip without it:
+#   docker run --rm --privileged -v /lib/modules:/lib/modules:ro alpine modprobe nvme-tcp
+docker compose -f build/docker/compose.test.yaml run --rm disks
+
 # The vfs tests again, every file with the write log (ADR-0054); in make check
 docker compose -f build/docker/compose.test.yaml run --rm test make test-writelog
 

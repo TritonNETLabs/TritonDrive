@@ -41,6 +41,9 @@ type API struct {
 	// NFSLocks reports that NFS clients can lock: the port mapper is
 	// served (ADR-0030).
 	NFSLocks bool
+	// NVMePort is the port disks are served on over NVMe/TCP, reported by
+	// /api/state; 0 when NVMe/TCP is off (ADR-0056).
+	NVMePort int
 	// S3 is the S3 endpoint, reported by /api/state; "" when S3 is off
 	// (ADR-0032).
 	S3  string
@@ -158,6 +161,11 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/shares", a.createShare)
 	auth("PUT /api/shares/{name}", a.updateShare)
 	auth("DELETE /api/shares/{name}", a.deleteShare)
+
+	auth("GET /api/disks", a.disks)
+	auth("POST /api/disks", a.createDisk)
+	auth("PUT /api/disks/{name}", a.updateDisk)
+	auth("DELETE /api/disks/{name}", a.deleteDisk)
 
 	auth("GET /api/files/{volume}", a.inVolume(a.list))
 	auth("DELETE /api/files/{volume}", a.inVolume(a.remove))
@@ -380,6 +388,7 @@ type stateReply struct {
 	SFTPPort    int           `json:"sftp_port"`
 	NFSPort     int           `json:"nfs_port"`
 	NFSLocks    bool          `json:"nfs_locks"`
+	NVMePort    int           `json:"nvme_port"`
 	SMB         bool          `json:"smb"`
 	S3          string        `json:"s3,omitempty"`
 	SignIn      server.SignIn `json:"sign_in"`
@@ -396,7 +405,8 @@ func (a *API) state(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, r, err)
 		return
 	}
-	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, NFSLocks: a.NFSLocks, SMB: a.SMB, S3: a.S3, SignIn: a.S.SignIn()}
+	st := stateReply{SetupNeeded: need, Version: a.Version, SFTPPort: a.SFTPPort, NFSPort: a.NFSPort, NFSLocks: a.NFSLocks, NVMePort: a.NVMePort,
+		SMB: a.SMB, S3: a.S3, SignIn: a.S.SignIn()}
 	if c, err := r.Cookie(CookieName); err == nil {
 		if u, err := a.S.Session(r.Context(), c.Value); err == nil {
 			st.User = &u
@@ -1470,6 +1480,33 @@ func (a *API) updateShare(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) deleteShare(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.DeleteShare(r.Context(), r.PathValue("name")))
+}
+
+// ---- Disks (ADR-0056) -------------------------------------------------------------
+
+func (a *API) disks(w http.ResponseWriter, r *http.Request) {
+	v, err := a.S.Disks(r.Context())
+	a.respond(w, r, http.StatusOK, nonNil(v), err)
+}
+
+func (a *API) createDisk(w http.ResponseWriter, r *http.Request) {
+	var req server.DiskRequest
+	if decode(w, r, &req) {
+		v, err := a.S.CreateDisk(r.Context(), req)
+		a.respond(w, r, http.StatusCreated, v, err)
+	}
+}
+
+func (a *API) updateDisk(w http.ResponseWriter, r *http.Request) {
+	var req server.DiskRequest
+	if decode(w, r, &req) {
+		v, err := a.S.UpdateDisk(r.Context(), r.PathValue("name"), req)
+		a.respond(w, r, http.StatusOK, v, err)
+	}
+}
+
+func (a *API) deleteDisk(w http.ResponseWriter, r *http.Request) {
+	a.respond(w, r, 0, nil, a.S.DeleteDisk(r.Context(), r.PathValue("name")))
 }
 
 // ---- Files ----------------------------------------------------------------------------

@@ -68,7 +68,7 @@ func (f *FS) FilesUsing(ctx context.Context, ids []blockstore.BlockID) ([]BlockU
 				continue // gone since
 			}
 			for _, p := range paths {
-				if !v.inArea(p) { // an upload not yet in place is no one's file
+				if areaOf(p) != UploadArea { // an upload not yet in place is no one's file
 					out = append(out, BlockUser{Volume: rec.Name, Path: p})
 				}
 			}

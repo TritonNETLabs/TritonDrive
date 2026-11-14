@@ -42,15 +42,18 @@ func (s *Server) SetVolumeQuota(ctx context.Context, name string, quota int64) e
 }
 
 // DeleteVolume deletes a volume and everything in it. A volume that shares
-// still expose cannot be deleted.
+// still expose, or that holds disks, cannot be deleted.
 func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	f, err := s.FS()
 	if err != nil {
 		return err
 	}
-	var n int
+	var n, disks int
 	err = s.view(ctx, func(tx systemstore.Tx) (err error) {
-		n, err = tx.CountSharesOn(name)
+		if n, err = tx.CountSharesOn(name); err != nil {
+			return err
+		}
+		disks, err = tx.CountDisksOn(name)
 		return err
 	})
 	if err != nil {
@@ -58,6 +61,9 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	}
 	if n > 0 {
 		return fmt.Errorf("%w: %d shares expose volume %s; delete them first", ErrConflict, n, name)
+	}
+	if disks > 0 {
+		return fmt.Errorf("%w: volume %s holds %d disks; delete them first", ErrConflict, name, disks)
 	}
 	defer s.access.changed()
 	if err := f.DeleteVolume(ctx, name); err != nil {

@@ -143,6 +143,7 @@ One client image (Debian) with:
 | WebDAV | `davfs2` (a mount), `rclone`, `curl` |
 | SFTP | OpenSSH `sftp`, `rclone` |
 | S3 | the AWS CLI, `rclone`, `s5cmd`, MinIO's `mc`, once TritonDrive serves S3 (ADR-0032) |
+| Disks | the kernel's NVMe/TCP client with `nvme-cli`, a disk formatted ext4 (ADR-0056); needs `nvme-tcp` in the Docker host's kernel |
 | Web app | its HTTP API, as the web app calls it; a real browser (Playwright) later |
 
 Also `fio` for throughput and latency on mounts, `attr`, `nfs4-acl-tools`,

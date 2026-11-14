@@ -50,6 +50,9 @@ func TestOptions(t *testing.T) {
 	if !o.nfsDelegations {
 		t.Fatal("NFSv4 delegations are on by default (ADR-0043)")
 	}
+	if o.nvmeListen != "off" || o.nvmeDiscovery != "off" {
+		t.Fatalf("NVMe/TCP is off by default (ADR-0056): %q, %q", o.nvmeListen, o.nvmeDiscovery)
+	}
 	if !o.s3On() || o.s3Listen != ":9000" || o.s3Region != "us-east-1" || o.s3URL() != "http://localhost:9000" {
 		t.Fatalf("S3 is on at :9000 by default (ADR-0032): %+v, %s", o, o.s3URL())
 	}
@@ -67,6 +70,9 @@ func TestOptions(t *testing.T) {
 		"ftp scheme":   {"TD_PUBLIC_URL": "ftp://x"},
 		"bad port":     {"TD_SFTP_PUBLIC_PORT": "70000"},
 		"bad nfs port": {"TD_NFS_PUBLIC_PORT": "0"},
+		"bad nvme":     {"TD_NVME_LISTEN": "4420"},
+		"nvme port":    {"TD_NVME_LISTEN": ":4420", "TD_NVME_PUBLIC_PORT": "-1"},
+		"nvme address": {"TD_NVME_LISTEN": ":4420", "TD_NVME_ADDRESS": "http://nas"},
 		"bad smb port": {"TD_SMB_PORT": "x"},
 		"smb yes":      {"TD_SMB": "yes"},
 		"pack maybe":   {"TD_PACK": "maybe"},
@@ -249,7 +255,7 @@ type daemon struct {
 	t                        *testing.T
 	o                        options
 	http, sftp, nfs, portmap string
-	s3                       string
+	s3, nvme, nvmeDiscovery  string
 	cancel                   context.CancelFunc
 	done                     chan error
 }
@@ -277,7 +283,7 @@ func startDaemon(t *testing.T, dir string, tweak ...func(*options)) *daemon {
 	go func() { d.done <- serve(ctx, o, io.Discard, func(a listening) { addrs <- a }) }()
 	select {
 	case a := <-addrs:
-		d.http, d.sftp, d.nfs, d.portmap, d.s3 = "http://"+a.http, a.sftp, a.nfs, a.portmap, a.s3
+		d.http, d.sftp, d.nfs, d.portmap, d.s3, d.nvme, d.nvmeDiscovery = "http://"+a.http, a.sftp, a.nfs, a.portmap, a.s3, a.nvme, a.nvmeDiscovery
 	case err := <-d.done:
 		t.Fatalf("daemon did not start: %v", err)
 	case <-time.After(30 * time.Second):

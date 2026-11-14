@@ -208,6 +208,23 @@ var migrations = []string{
 	// 12: sign-ins of OneDrive accounts as well as Google Drive's
 	// (ADR-0053).
 	`ALTER TABLE oauth_states ADD COLUMN provider TEXT NOT NULL DEFAULT 'gdrive';`,
+
+	// 13: disks served over NVMe/TCP (ADR-0056), with the machines that
+	// may use each.
+	`CREATE TABLE disks (
+		id      INTEGER PRIMARY KEY,
+		name    TEXT    NOT NULL UNIQUE,
+		volume  TEXT    NOT NULL,
+		uuid    TEXT    NOT NULL UNIQUE,
+		size    INTEGER NOT NULL,
+		created INTEGER NOT NULL
+	);
+	CREATE TABLE disk_machines (
+		disk_id INTEGER NOT NULL REFERENCES disks(id) ON DELETE CASCADE,
+		host    TEXT    NOT NULL,
+		network TEXT    NOT NULL,
+		PRIMARY KEY (disk_id, host, network)
+	) WITHOUT ROWID;`,
 }
 
 // Store is the SQLite system store.
@@ -366,6 +383,19 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			// imported one do not open with it.
 			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO volume_keys (volume, key, holder, public, sealed, created)
 				SELECT volume, key, holder, public, sealed, created FROM imported.volume_keys`); err != nil {
+				return err
+			}
+		}
+		if version >= 13 {
+			// Disks are kept in the pool's volumes, so their records come
+			// with it (ADR-0056).
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO disks (name, volume, uuid, size, created)
+				SELECT name, volume, uuid, size, created FROM imported.disks`); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO disk_machines (disk_id, host, network)
+				SELECT d.id, m.host, m.network FROM imported.disk_machines m
+				JOIN imported.disks od ON od.id = m.disk_id JOIN disks d ON d.name = od.name AND d.uuid = od.uuid`); err != nil {
 				return err
 			}
 		}
@@ -1266,6 +1296,100 @@ func (t *txn) DeleteShare(name string) error {
 func (t *txn) CountSharesOn(volume string) (int, error) {
 	var n int
 	err := t.row(`SELECT COUNT(*) FROM shares WHERE volume = ?`, volume).Scan(&n)
+	return n, err
+}
+
+func (t *txn) Disks() ([]systemstore.Disk, error) {
+	rows, err := t.rows(`SELECT id, name, volume, uuid, size, created FROM disks ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	var out []systemstore.Disk
+	byID := map[int64]int{}
+	for rows.Next() {
+		var d systemstore.Disk
+		var created int64
+		if err := rows.Scan(&d.ID, &d.Name, &d.Volume, &d.UUID, &d.Size, &created); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		d.Created = fromNS(created)
+		d.Machines = []systemstore.DiskMachine{}
+		byID[d.ID] = len(out)
+		out = append(out, d)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	ms, err := t.rows(`SELECT disk_id, host, network FROM disk_machines ORDER BY disk_id, host, network`)
+	if err != nil {
+		return nil, err
+	}
+	defer ms.Close()
+	for ms.Next() {
+		var id int64
+		var m systemstore.DiskMachine
+		if err := ms.Scan(&id, &m.Host, &m.Network); err != nil {
+			return nil, err
+		}
+		if i, ok := byID[id]; ok {
+			out[i].Machines = append(out[i].Machines, m)
+		}
+	}
+	return out, ms.Err()
+}
+
+func (t *txn) setMachines(diskID int64, ms []systemstore.DiskMachine) error {
+	if _, err := t.exec(`DELETE FROM disk_machines WHERE disk_id = ?`, diskID); err != nil {
+		return err
+	}
+	for _, m := range ms {
+		if _, err := t.exec(`INSERT INTO disk_machines (disk_id, host, network) VALUES (?, ?, ?)`, diskID, m.Host, m.Network); err != nil {
+			if isUnique(err) {
+				return fmt.Errorf("%w: machine %s at %s is listed twice", systemstore.ErrExists, m.Host, m.Network)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *txn) CreateDisk(d systemstore.Disk) (int64, error) {
+	res, err := t.exec(`INSERT INTO disks (name, volume, uuid, size, created) VALUES (?, ?, ?, ?, ?)`,
+		d.Name, d.Volume, d.UUID, d.Size, ns(d.Created))
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: disk %s", systemstore.ErrExists, d.Name)
+	}
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	return id, t.setMachines(id, d.Machines)
+}
+
+func (t *txn) UpdateDisk(d systemstore.Disk) error {
+	var id int64
+	if err := t.row(`SELECT id FROM disks WHERE name = ?`, d.Name).Scan(&id); err != nil {
+		return notFound(err, "disk %s", d.Name)
+	}
+	if _, err := t.exec(`UPDATE disks SET volume = ? WHERE id = ?`, d.Volume, id); err != nil {
+		return err
+	}
+	return t.setMachines(id, d.Machines)
+}
+
+func (t *txn) DeleteDisk(name string) error {
+	res, err := t.exec(`DELETE FROM disks WHERE name = ?`, name)
+	return mustAffect(res, err, "disk %s", name)
+}
+
+func (t *txn) CountDisksOn(volume string) (int, error) {
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM disks WHERE volume = ?`, volume).Scan(&n)
 	return n, err
 }
 

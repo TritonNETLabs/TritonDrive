@@ -1,10 +1,12 @@
 # syntax=docker/dockerfile:1
 #
-# TritonDrive -- one Dockerfile, seven uses:
+# TritonDrive -- one Dockerfile, eight uses:
 #
 #   dev          Go toolchain + sources. Tests and tooling run here (gcc is
 #                present, so the race detector works).
 #   shares       Go toolchain + Samba, for the FUSE and SMB tests.
+#   disks        Go toolchain + nvme-cli, for the NVMe/TCP tests with
+#                Linux's own client.
 #   web          Node toolchain: builds the web application (Layer 4).
 #   build        Static binaries, no cgo, with the web application embedded.
 #   runtime-smb  The daemon with Samba, for SMB shares (ADR-0020): runs as
@@ -45,6 +47,15 @@ FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS shares
 RUN apt-get update \
  && apt-get install -y --no-install-recommends samba samba-vfs-glusterfs smbclient attr python3-impacket nfs4-acl-tools \
  && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+ENV GOFLAGS=-buildvcs=false
+
+# disks: the Go toolchain plus nvme-cli and e2fsprogs, for the NVMe/TCP
+# tests with Linux's own client (ADR-0056). They connect disks through the
+# kernel, so they run privileged, with the nvme-tcp module loaded in the
+# host's kernel (compose.test.yaml, service "disks"). Sources are mounted.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS disks
+RUN apt-get update  && apt-get install -y --no-install-recommends nvme-cli e2fsprogs util-linux  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ENV GOFLAGS=-buildvcs=false
 

@@ -174,6 +174,27 @@ type NFSAccess struct {
 	User string
 }
 
+// Disk is a disk served over NVMe/TCP (ADR-0056): a fixed number of bytes
+// kept in a volume, which a machine uses as a disk of its own.
+type Disk struct {
+	ID           int64
+	Name, Volume string
+	// UUID names the disk's pieces in its volume and is part of its NQN:
+	// 32 lower-case hex digits with dashes.
+	UUID     string
+	Size     int64 // in bytes, a whole number of 4096-byte sectors
+	Created  time.Time
+	Machines []DiskMachine // by host, then network
+}
+
+// DiskMachine lets machines use a disk: those with the host NQN, at an
+// address in the network. NVMe/TCP has no sign-in, so this is all that
+// keeps other machines out.
+type DiskMachine struct {
+	Host    string // the machine's host NQN; "" for any
+	Network string // a CIDR prefix, such as 192.168.1.20/32
+}
+
 // Grant is a share as one of its users may use it.
 type Grant struct {
 	ID                  int64 // the share's id
@@ -362,6 +383,16 @@ type Tx interface {
 	// NFSGrants lists every network's access to every share, by share
 	// name and network.
 	NFSGrants() ([]NFSGrant, error)
+
+	// Disks served over NVMe/TCP (ADR-0056).
+	Disks() ([]Disk, error) // by name, machines by host then network
+	// CreateDisk adds a disk and returns its id; ErrExists if the name or
+	// the UUID is taken, or a machine is listed twice.
+	CreateDisk(d Disk) (int64, error)
+	// UpdateDisk changes a disk's volume and machines.
+	UpdateDisk(d Disk) error
+	DeleteDisk(name string) error
+	CountDisksOn(volume string) (int, error)
 
 	// Locks protocols keep across restarts (ADR-0030), each a protocol's
 	// own record under a key of its own. PutLock replaces one; nil data

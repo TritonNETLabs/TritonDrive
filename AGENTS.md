@@ -35,8 +35,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   private volumes with keys of their own (ADR-0045), opened by service
   accounts' tokens (ADR-0046); no cloud KMS drivers.
 - **Layer 3 (volumes, files, shares)**: `docs/architecture/layer3.md`,
-  L3-R1–R19: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
-  `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`.
+  L3-R1–R21: `vfs`, `vfs/acl`, `vfs/meta`, `adapter/webdav`, `adapter/sftp`,
+  `adapter/nfs`, `adapter/fuse`, `adapter/smb`, `adapter/s3`, `adapter/nvme`.
 - **SMB and NFS** (ADR-0020): NFS is a fork of go-nfs in the daemon
   (`adapter/nfs/nfsv3`, its README lists the changes), access by client
   network, file handles from never-reused inode ids, unstable writes held
@@ -118,6 +118,16 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   (the lock manager) in order. Anything in the NFS handler must be safe
   for requests at once on one file. `nfsv3.Server.Track` lets `Close`
   wait for them before committing open files.
+- **Disks over NVMe/TCP** (ADR-0056): `vfs/disks.go` keeps a disk as
+  pieces -- ordinary files of about 64 MiB -- in each volume's hidden
+  `.tritondrive-disks` area, reached only through `Volume.OpenDisk`;
+  `adapter/nvme` is the NVMe/TCP target and discovery. It asks the
+  control plane which disks a machine may use (`Server.HostDisks`,
+  `adapter.DiskDirectory`) and drops machines that lost access when
+  `Changed()` fires. One machine at a time; locking a private volume lets
+  go of its disks first (`releaseDisksOn`). Off unless `TD_NVME_LISTEN`.
+  The kernel tests (service `disks`) need nvme-tcp in the Docker host's
+  kernel and skip without it.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;
@@ -427,6 +437,7 @@ Everything runs in Docker; no local Go is needed. From the repository root:
 docker compose -f build/docker/compose.test.yaml run --rm test           # Go: what CI runs
 docker compose -f build/docker/compose.test.yaml run --rm shares         # FUSE and Samba (root, /dev/fuse)
 docker compose -f build/docker/compose.test.yaml run --rm web            # web app: tsc, vitest, build
+docker compose -f build/docker/compose.test.yaml run --rm disks          # NVMe/TCP with Linux's own client (nvme-tcp loaded in the Docker host)
 docker compose -f build/docker/compose.test.yaml run --rm -w /src/src/cmd/tritondrive-csi test \
   go test -race -count=1 ./...                                            # the CSI driver alone (make check runs it too)
 docker compose -f build/docker/compose.test.yaml run --rm test \

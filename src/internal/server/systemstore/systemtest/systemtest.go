@@ -38,6 +38,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
+	t.Run("Disks", func(t *testing.T) { disks(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
 	t.Run("Locks", func(t *testing.T) { locks(t, store(t)) })
@@ -652,6 +653,92 @@ func shares(t *testing.T, s systemstore.Store) {
 	})
 }
 
+// disks: disks served over NVMe/TCP and the machines that may use them
+// (ADR-0056).
+func disks(t *testing.T, s systemstore.Store) {
+	const u1, u2 = "6f1c2a9e-0d4b-4c41-9b1e-1a2b3c4d5e6f", "0e7d4f1a-8b2c-4d3e-a5f6-778899aabbcc"
+	hostA, hostB := "nqn.2014-08.org.nvmexpress:uuid:aaaa", "nqn.2014-08.org.nvmexpress:uuid:bbbb"
+	var vmID int64
+	update(t, s, func(tx systemstore.Tx) error {
+		var err error
+		vmID, err = tx.CreateDisk(systemstore.Disk{Name: "vm", Volume: "media", UUID: u1, Size: 64 << 30, Created: t0,
+			Machines: []systemstore.DiskMachine{{Host: hostB, Network: "10.0.0.7/32"}, {Host: hostA, Network: "192.168.1.0/24"}, {Host: hostA, Network: "10.0.0.0/8"}}})
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateDisk(systemstore.Disk{Name: "db", Volume: "office", UUID: u2, Size: 1 << 30, Created: t0})
+		return err
+	})
+	for name, d := range map[string]systemstore.Disk{
+		"the same name": {Name: "vm", Volume: "x", UUID: "11111111-2222-3333-4444-555555555555", Size: 4096, Created: t0},
+		"the same UUID": {Name: "other", Volume: "x", UUID: u1, Size: 4096, Created: t0},
+		"a machine listed twice": {Name: "twice", Volume: "x", UUID: "22222222-2222-3333-4444-555555555555", Size: 4096, Created: t0,
+			Machines: []systemstore.DiskMachine{{Host: hostA, Network: "10.0.0.0/8"}, {Host: hostA, Network: "10.0.0.0/8"}}},
+	} {
+		if err := s.Update(ctx, func(tx systemstore.Tx) error {
+			_, err := tx.CreateDisk(d)
+			return err
+		}); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("a disk with %s: %v", name, err)
+		}
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		all, err := tx.Disks()
+		if err != nil || len(all) != 2 || all[0].Name != "db" || all[1].Name != "vm" {
+			t.Fatalf("Disks = %+v, %v; the failed disks must not exist", all, err)
+		}
+		if d := all[0]; d.Machines == nil || len(d.Machines) != 0 || d.Volume != "office" || d.Size != 1<<30 || d.UUID != u2 {
+			t.Errorf("db = %+v", d)
+		}
+		vm := all[1]
+		if vm.ID != vmID || vm.Volume != "media" || vm.UUID != u1 || vm.Size != 64<<30 || !vm.Created.Equal(t0) {
+			t.Errorf("vm = %+v", vm)
+		}
+		want := []systemstore.DiskMachine{{Host: hostA, Network: "10.0.0.0/8"}, {Host: hostA, Network: "192.168.1.0/24"}, {Host: hostB, Network: "10.0.0.7/32"}}
+		if !reflect.DeepEqual(vm.Machines, want) {
+			t.Errorf("machines = %+v", vm.Machines)
+		}
+		if n, _ := tx.CountDisksOn("media"); n != 1 {
+			t.Errorf("CountDisksOn = %d", n)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.UpdateDisk(systemstore.Disk{Name: "vm", Volume: "media2", UUID: "ignored", Size: 1,
+			Machines: []systemstore.DiskMachine{{Network: "fd00::/8"}}})
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		all, _ := tx.Disks()
+		if vm := all[1]; vm.Volume != "media2" || vm.UUID != u1 || vm.Size != 64<<30 || len(vm.Machines) != 1 || vm.Machines[0] != (systemstore.DiskMachine{Network: "fd00::/8"}) {
+			t.Errorf("after update: %+v", vm)
+		}
+		if n, _ := tx.CountDisksOn("media"); n != 0 {
+			t.Errorf("CountDisksOn the old volume = %d", n)
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		return tx.UpdateDisk(systemstore.Disk{Name: "ghost", Volume: "v"})
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("updating a missing disk: %v", err)
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteDisk("vm") })
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.DeleteDisk("vm") }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("deleting a missing disk: %v", err)
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		// The name and UUID are free again, and no machines are left over.
+		_, err := tx.CreateDisk(systemstore.Disk{Name: "vm", Volume: "media", UUID: u1, Size: 4096, Created: t0})
+		return err
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if all, _ := tx.Disks(); len(all) != 2 || len(all[1].Machines) != 0 {
+			t.Errorf("after deleting and adding again: %+v", all)
+		}
+		return nil
+	})
+}
+
 func groups(t *testing.T, s systemstore.Store) {
 	for _, n := range []string{"alice", "bob", "carol"} {
 		mustUser(t, s, systemstore.User{Name: n, Created: t0})
@@ -1042,6 +1129,10 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if _, err := tx.CreateGroup(systemstore.Group{Name: "ops", GID: 200002, Created: t0}); err != nil {
 			return err
 		}
+		if _, err := tx.CreateDisk(systemstore.Disk{Name: "vm", Volume: "media", UUID: "6f1c2a9e-0d4b-4c41-9b1e-1a2b3c4d5e6f", Size: 1 << 30, Created: t0,
+			Machines: []systemstore.DiskMachine{{Host: "nqn.2014-08.org.nvmexpress:uuid:aaaa", Network: "10.0.0.7/32"}}}); err != nil {
+			return err
+		}
 		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
 			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true})
 		return err
@@ -1115,6 +1206,10 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		if v, ok, _ := tx.Setting("google.client"); !ok || string(v) != "sealed" {
 			t.Errorf("merged setting = %q %v", v, ok)
+		}
+		if d, _ := tx.Disks(); len(d) != 1 || d[0].Name != "vm" || d[0].Size != 1<<30 || d[0].UUID != "6f1c2a9e-0d4b-4c41-9b1e-1a2b3c4d5e6f" ||
+			len(d[0].Machines) != 1 || d[0].Machines[0].Network != "10.0.0.7/32" {
+			t.Errorf("merged disks = %+v", d)
 		}
 		return nil
 	})

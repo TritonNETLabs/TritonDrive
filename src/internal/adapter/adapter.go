@@ -15,15 +15,18 @@
 //	fuse     hanwen/go-fuse             the shares as a local filesystem
 //	smb      Samba                      serving the FUSE mount
 //	s3       versitygw (embedded)       its storage backend and account lookup
+//	nvme     -- ours --                 disks over NVMe/TCP
 //
-// NFS and SMB are ADR-0020; S3 is ADR-0032.
+// NFS and SMB are ADR-0020; S3 is ADR-0032; NVMe/TCP is ADR-0056.
 package adapter
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"path"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
@@ -85,6 +88,47 @@ type Directory interface {
 type HostDirectory interface {
 	// HostGrants lists the shares a client address may access over NFS.
 	HostGrants(ctx context.Context, addr netip.Addr) ([]Grant, error)
+}
+
+// DiskDirectory is what the NVMe adapter asks (ADR-0056). NVMe/TCP has
+// no sign-in here, so disks are reached by machine: its NVMe host name
+// (host NQN) and its address, as NFS shares are by address.
+type DiskDirectory interface {
+	// HostDisks lists the disks a machine may use.
+	HostDisks(ctx context.Context, host string, addr netip.Addr) ([]Disk, error)
+	// Changed is closed when disks, or who may use them, change.
+	Changed() <-chan struct{}
+}
+
+// Disk is a disk a machine may use (ADR-0056).
+type Disk struct {
+	// ID is the disk's lasting id.
+	ID   int64
+	Name string
+	// NQN is the disk's NVMe name: its subsystem's.
+	NQN string
+	// UUID is the disk's lasting identity: its namespace's NGUID and
+	// UUID, and its key in the volume's disk area (vfs.Volume.OpenDisk).
+	UUID [16]byte
+	Size int64
+	// Volume holds the disk; it may be locked.
+	Volume *vfs.Volume
+}
+
+// Key is the disk's key in its volume's disk area: its UUID.
+func (d Disk) Key() string {
+	u := d.UUID
+	return fmt.Sprintf("%x-%x-%x-%x-%x", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
+}
+
+// DiskConnection is a machine using a disk.
+type DiskConnection struct {
+	DiskID int64
+	Disk   string
+	Host   string // the machine's host NQN
+	Addr   netip.Addr
+	Since  time.Time
+	Queues int // I/O queues connected
 }
 
 // S3Directory is what the S3 adapter asks (ADR-0032). S3 clients sign

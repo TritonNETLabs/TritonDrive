@@ -58,6 +58,9 @@ func (b *Bench) Smoke(t *testing.T, c Client) {
 	if err := set.Verify(back); err != nil {
 		fail("read back with %s: %v", c.Name, err)
 	}
+	if c.Apart {
+		return // the files are not in the share
+	}
 	// Through the web app: every file whole, waiting a little for a client
 	// whose close reaches the server late. How late goes to the report.
 	start = time.Now()

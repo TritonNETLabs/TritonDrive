@@ -10,6 +10,16 @@
 //	                 NFSv3 and MOUNT, on one port),
 //	                 e.g. :2049
 //	TD_NFS_PUBLIC_PORT   NFS port shown to people    the listening port
+//	TD_NVME_LISTEN   disks over NVMe/TCP (ADR-0056)  off
+//	                 address, e.g. :4420; no sign-in:
+//	                 serve it on a trusted network only
+//	TD_NVME_DISCOVERY_LISTEN  NVMe/TCP discovery     port 8009 on the
+//	                 address, or "off"               same host
+//	TD_NVME_PUBLIC_PORT  NVMe/TCP port shown to      the listening port
+//	                 people and told by discovery
+//	TD_NVME_ADDRESS  address machines connect to     the public URL's host;
+//	                 disks at; an IP address is      discovery: the one
+//	                 told by discovery too           it was reached at
 //	TD_S3_LISTEN     S3 address, or "off"            :9000
 //	                 (shares are buckets, ADR-0032)
 //	TD_S3_PUBLIC_URL S3 endpoint shown to people     the public URL's host,
@@ -91,6 +101,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -106,6 +117,7 @@ import (
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs"
+	"github.com/TritonNET/TritonDrive/src/internal/adapter/nvme"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/s3"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/sftp"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/smb"
@@ -153,6 +165,8 @@ func main() {
 type options struct {
 	dataDir, listen, sftpListen, publicURL, kek   string
 	nfsListen, smbRunDir                          string
+	nvmeListen, nvmeDiscovery, nvmeAddress        string // nvmeListen "off": no NVMe/TCP
+	nvmePublicPort                                int
 	s3Listen, s3PublicURL, s3Region, s3Domain     string // s3Listen "" or "off": no S3
 	smb, pack, writeLog, nfsLocks, nfsDelegations bool
 	cacheBytes                                    int64
@@ -180,6 +194,8 @@ func loadOptions(env func(string) string) (options, error) {
 		listen:      get("TD_LISTEN", ":8080"),
 		sftpListen:  get("TD_SFTP_LISTEN", ":2222"),
 		nfsListen:   get("TD_NFS_LISTEN", "off"),
+		nvmeListen:  get("TD_NVME_LISTEN", "off"),
+		nvmeAddress: get("TD_NVME_ADDRESS", ""),
 		s3Listen:    get("TD_S3_LISTEN", ":9000"),
 		s3PublicURL: strings.TrimRight(get("TD_S3_PUBLIC_URL", ""), "/"),
 		s3Region:    get("TD_S3_REGION", "us-east-1"),
@@ -216,11 +232,27 @@ func loadOptions(env func(string) string) (options, error) {
 			return o, fmt.Errorf("%s %q: want on or off", name, v)
 		}
 	}
-	for name, port := range map[string]*int{"TD_SFTP_PUBLIC_PORT": &o.sftpPublicPort, "TD_NFS_PUBLIC_PORT": &o.nfsPublicPort, "TD_SMB_PORT": &o.smbPort} {
+	for name, port := range map[string]*int{"TD_SFTP_PUBLIC_PORT": &o.sftpPublicPort, "TD_NFS_PUBLIC_PORT": &o.nfsPublicPort, "TD_SMB_PORT": &o.smbPort,
+		"TD_NVME_PUBLIC_PORT": &o.nvmePublicPort} {
 		if p := get(name, ""); p != "" {
 			if *port, err = strconv.Atoi(p); err != nil || *port <= 0 || *port > 65535 {
 				return o, fmt.Errorf("%s %q: want a port number", name, p)
 			}
+		}
+	}
+	// Discovery is on port 8009 of NVMe/TCP's host, where nvme-cli looks
+	// for it.
+	o.nvmeDiscovery = "off"
+	if o.nvmeListen != "off" {
+		host, _, err := net.SplitHostPort(o.nvmeListen)
+		if err != nil {
+			return o, fmt.Errorf("TD_NVME_LISTEN %q: want an address such as :4420", o.nvmeListen)
+		}
+		o.nvmeDiscovery = get("TD_NVME_DISCOVERY_LISTEN", net.JoinHostPort(host, "8009"))
+	}
+	if a := o.nvmeAddress; a != "" {
+		if _, err := netip.ParseAddr(a); err != nil && (strings.ContainsAny(a, " /:@") || strings.HasPrefix(a, "-")) {
+			return o, fmt.Errorf("TD_NVME_ADDRESS %q: want an IP address or a host name", a)
 		}
 	}
 	if o.cacheBytes, err = parseSize(get("TD_CACHE_SIZE", "2GiB")); err != nil {
@@ -406,7 +438,7 @@ func healthcheck(env func(string) string) error {
 
 // listening is where a started daemon listens; empty for what is off.
 type listening struct {
-	http, sftp, nfs, portmap, s3 string
+	http, sftp, nfs, portmap, s3, nvme, nvmeDiscovery string
 }
 
 // s3On reports whether the daemon serves S3.
@@ -539,9 +571,24 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	if nfsLn != nil {
 		defer nfsLn.Close()
 	}
+	nvmeLn, nvmePort, err := listen("NVMe/TCP", o.nvmeListen, o.nvmePublicPort)
+	if err != nil {
+		return err
+	}
+	var discLn net.Listener
+	if nvmeLn != nil {
+		defer nvmeLn.Close()
+		if o.nvmeDiscovery != "off" {
+			if discLn, _, err = listen("NVMe/TCP discovery", o.nvmeDiscovery, 0); err != nil {
+				return err
+			}
+			defer discLn.Close()
+		}
+	}
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keeper: keeper, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
+		NVMePort: nvmePort, NVMeAddress: o.nvmeAddress,
 		CacheBytes: o.cacheBytes, Pack: o.pack, WriteLog: o.writeLog, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics, Security: o.security,
 	})
@@ -594,8 +641,21 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		}
 	}
 
+	// Disks over NVMe/TCP (ADR-0056) end before the pool closes, which
+	// commits what they buffered.
+	var nv *nvme.Server
+	if nvmeLn != nil {
+		cfg := nvme.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nvmePort, Version: version}
+		if a, err := netip.ParseAddr(o.nvmeAddress); err == nil {
+			cfg.Address = a
+		}
+		nv = nvme.New(cfg)
+		srv.ServeDisks(nv)
+		defer nv.Close()
+	}
+
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
-		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", SMB: o.smb, S3: o.s3URL(), Log: log}
+		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", NVMePort: nvmePort, SMB: o.smb, S3: o.s3URL(), Log: log}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", metrics.API(api.Handler()))
 	dav := &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Keeper: srv, Log: func(r *http.Request, err error) {
@@ -621,7 +681,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	}
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 
-	errs := make(chan error, 5)
+	errs := make(chan error, 8)
 	go func() {
 		if o.tlsCert != "" {
 			errs <- hs.ServeTLS(httpLn, o.tlsCert, o.tlsKey)
@@ -644,6 +704,14 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	if ns != nil {
 		go func() { errs <- ns.Serve(nfsLn) }()
 		at.nfs, at.portmap = nfsLn.Addr().String(), portmap
+	}
+	if nv != nil {
+		go func() { errs <- nv.Serve(nvmeLn) }()
+		at.nvme = nvmeLn.Addr().String()
+		if discLn != nil {
+			go func() { errs <- nv.Serve(discLn) }()
+			at.nvmeDiscovery = discLn.Addr().String()
+		}
 	}
 	// S3 (ADR-0032) runs until it is stopped, before the shares' volumes
 	// close.
@@ -683,7 +751,8 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	if o.oidc != nil {
 		signIn = "oidc " + o.oidc.Issuer
 	}
-	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "portmap", at.portmap, "s3", at.s3, "data", o.dataDir,
+	log.Info("tritond started", "version", version, "http", at.http, "sftp", at.sftp, "nfs", at.nfs, "portmap", at.portmap, "s3", at.s3,
+		"nvme", at.nvme, "nvme_discovery", at.nvmeDiscovery, "data", o.dataDir,
 		"sign_in", signIn, "metrics", o.metricsToken != "")
 	if ready != nil {
 		ready(at)

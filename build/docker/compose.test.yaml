@@ -51,6 +51,26 @@ services:
       - apparmor:unconfined
     command: ["go", "test", "-race", "-count=1", "./src/internal/adapter/fuse/...", "./src/internal/adapter/smb/...", "./src/internal/adapter/nfs/..."]
 
+  # The NVMe/TCP tests with Linux's own client (ADR-0056): they connect
+  # disks through the kernel, so they run privileged, and need the nvme-tcp
+  # module loaded in the Docker host's kernel first, for example:
+  #   docker run --rm --privileged -v /lib/modules:/lib/modules:ro alpine modprobe nvme-tcp
+  # Elsewhere they skip themselves.
+  disks:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: disks
+    working_dir: /src
+    environment:
+      GOFLAGS: -buildvcs=false
+    volumes:
+      - ../..:/src
+      - gomod:/go/pkg/mod
+      - gobuild:/root/.cache/go-build
+    privileged: true
+    command: ["go", "test", "-race", "-count=1", "-run", "Kernel", "./src/internal/adapter/nvme/..."]
+
   # Type-checks, tests and builds the web application. The build lands in
   # src/internal/webui/dist, where a Go build then embeds it.
   web:

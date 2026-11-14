@@ -187,6 +187,18 @@ func (s *Server) finishRename(ctx context.Context, n renameNote) error {
 				}
 			}
 		}
+		disks, err := tx.Disks()
+		if err != nil {
+			return err
+		}
+		for _, d := range disks {
+			if d.Volume == n.From {
+				d.Volume = n.To
+				if err := tx.UpdateDisk(d); err != nil {
+					return err
+				}
+			}
+		}
 		// The key's copies under the old name go once those under the new
 		// one are there: they were sealed first.
 		old, err := tx.VolumeKeys(n.From)

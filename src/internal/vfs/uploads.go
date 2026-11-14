@@ -18,52 +18,75 @@ import (
 // new, so no adapter has to filter it; Uploads is the only way in.
 const UploadArea = ".tritondrive-uploads"
 
-// hides reports whether name in the directory parent is the upload area,
+// areas are the hidden folders at the top of every volume: S3's uploads,
+// and the disks (ADR-0056, disks.go). Each is reached only through the
+// method that returns its view.
+var areas = []string{UploadArea, DiskArea}
+
+// areaOf returns the hidden area the path p is, or is in; "" if none.
+func areaOf(p string) string {
+	for _, a := range areas {
+		if p == "/"+a || strings.HasPrefix(p, "/"+a+"/") {
+			return a
+		}
+	}
+	return ""
+}
+
+// hides reports whether name in the directory parent is a hidden area,
 // which this view does not show.
 func (v *Volume) hides(parent int64, name string) bool {
-	return !v.uploads && parent == v.rec.Root && name == UploadArea
+	return v.area == "" && parent == v.rec.Root && slices.Contains(areas, name)
 }
 
-// inArea reports whether the path p is the upload area or in it, which
-// this view does not show.
+// inArea reports whether the path p is a hidden area or in one, which this
+// view does not show.
 func (v *Volume) inArea(p string) bool {
-	return !v.uploads && (p == "/"+UploadArea || strings.HasPrefix(p, "/"+UploadArea+"/"))
+	return v.area == "" && areaOf(p) != ""
 }
 
-// withoutArea leaves the upload area out of the entries of parent.
+// withoutArea leaves the hidden areas out of the entries of parent.
 func (v *Volume) withoutArea(parent int64, kids []meta.Inode) []meta.Inode {
-	if v.uploads || parent != v.rec.Root {
+	if v.area != "" || parent != v.rec.Root {
 		return kids
 	}
-	return slices.DeleteFunc(kids, func(k meta.Inode) bool { return k.Name == UploadArea })
+	return slices.DeleteFunc(kids, func(k meta.Inode) bool { return slices.Contains(areas, k.Name) })
 }
 
 // Uploads returns the volume's upload area as a volume of its own, whose
 // root is the area, made on first use. The area is the server's: act in it
 // as the System actor, with the user as the owner of what is made. Files
 // leave it with Place. A snapshot's view has none.
-func (v *Volume) Uploads(ctx context.Context) (*Volume, error) {
+func (v *Volume) Uploads(ctx context.Context) (*Volume, error) { return v.areaView(ctx, UploadArea) }
+
+// areaView returns the hidden area name as a volume of its own, whose root
+// is the area, made on first use.
+func (v *Volume) areaView(ctx context.Context, name string) (*Volume, error) {
 	if err := v.writable(); err != nil {
 		return nil, err
 	}
-	if v.uploads {
+	switch v.area {
+	case name:
 		return v, nil
+	case "":
+	default:
+		return nil, fmt.Errorf("vfs: %s is not in %s: %w", name, v.area, fs.ErrInvalid)
 	}
-	n, err := v.fs.meta.Lookup(ctx, v.rec.Root, UploadArea)
+	n, err := v.fs.meta.Lookup(ctx, v.rec.Root, name)
 	if errors.Is(err, fs.ErrNotExist) {
-		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, v.rec.Root, UploadArea, meta.New{Kind: meta.Dir, Mode: 0o700})
+		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, v.rec.Root, name, meta.New{Kind: meta.Dir, Mode: 0o700})
 		if errors.Is(err, fs.ErrExist) { // made concurrently
-			n, err = v.fs.meta.Lookup(ctx, v.rec.Root, UploadArea)
+			n, err = v.fs.meta.Lookup(ctx, v.rec.Root, name)
 		}
 	}
 	if err != nil {
 		return nil, mapErr(err)
 	}
 	if n.Kind != meta.Dir {
-		return nil, fmt.Errorf("vfs: the upload area of volume %s is not a folder", v.Name())
+		return nil, fmt.Errorf("vfs: %s of volume %s is not a folder", name, v.Name())
 	}
 	u := *v
-	u.rec.Root, u.uploads = n.ID, true
+	u.rec.Root, u.area = n.ID, name
 	return &u, nil
 }
 

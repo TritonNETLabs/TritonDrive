@@ -1,7 +1,9 @@
 package scenarios
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -342,6 +344,114 @@ func pendingMerged(r *runner.Run) error {
 			return r.Ctx.Err()
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// The bench's client can't wait for Linux to reconnect a disk by itself:
+// Linux makes the first connection in the client container's network,
+// but its reconnects from a kernel thread in its own, which doesn't
+// reach the bench network (Docker Desktop's kernel, 6.6: "failed to
+// connect socket: -110" until it gives up). So the disk scenarios connect
+// again themselves, as nvme connect does on a machine. That TritonDrive
+// tells a machine to try again while a disk's volume is locked is
+// nvme.TestLockedVolume's.
+
+// TestRecoveryDiskFlushedWritesSurviveAKill: a machine writes 64 MiB to a
+// disk, across two of its pieces, and flushes it, as a database commits
+// (ADR-0056). TritonDrive is killed at once and started again. The
+// machine connects again and reads back every byte. It runs before the
+// machine is lost.
+func TestRecoveryDiskFlushedWritesSurviveAKill(t *testing.T) {
+	r := bench.Start(t, "recovery", "disk flushed writes", "a kill")
+	ctx := r.Ctx
+	d := disk(t, r.B, "flushed", 1<<30)
+	if _, err := d.Connect(ctx); err != nil {
+		r.Fatalf("connecting: %v", err)
+	}
+	data := make([]byte, 64<<20)
+	rand.Read(data)
+	const at = 32 << 20 // across the end of the first piece, of about 64 MiB
+	r.Measure("write 64 MiB and flush it", 1, int64(len(data)), func() (runner.Ops, error) {
+		return nil, d.WriteAt(ctx, data, at)
+	})
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	r.Measure("connect again", 0, 0, func() (runner.Ops, error) {
+		if err := d.Disconnect(ctx); err != nil {
+			return nil, err
+		}
+		_, err := d.Connect(ctx)
+		return nil, err
+	})
+	var back []byte
+	r.Measure("read it back", 1, int64(len(data)), func() (runner.Ops, error) {
+		var err error
+		back, err = d.ReadAt(ctx, at, int64(len(data)))
+		return nil, err
+	})
+	if !bytes.Equal(back, data) {
+		r.Errorf("read back %d bytes, not the %d written", len(back), len(data))
+	}
+}
+
+// TestRecoveryDiskOnALockedVolume: a disk in a private volume, in use, 8
+// MiB written and flushed. Locking the volume lets go of the disk, after
+// writing what it holds (ADR-0056). While it is locked, the machine can't
+// connect again: TritonDrive tells it to wait. Once the volume is opened,
+// it connects and reads back every byte as written.
+func TestRecoveryDiskOnALockedVolume(t *testing.T) {
+	r := bench.Start(t, "recovery", "disk", "a locked volume")
+	ctx := r.Ctx
+	runner.NeedNVMe(t)
+	p, err := r.B.PrivateVolume(ctx, "vault", profile)
+	if err != nil {
+		r.Fatalf("the private volume: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := r.B.DropVolume(context.Background(), "vault"); err != nil {
+			t.Logf("deleting the private volume: %s", r.B.Redact(err.Error()))
+		}
+	})
+	d := disk(t, p, "locked", 1<<30)
+	if _, err := d.Connect(ctx); err != nil {
+		r.Fatalf("connecting: %v", err)
+	}
+	data := make([]byte, 8<<20)
+	rand.Read(data)
+	r.Measure("write 8 MiB and flush it", 1, int64(len(data)), func() (runner.Ops, error) {
+		return nil, d.WriteAt(ctx, data, 0)
+	})
+	r.Measure("lock the volume", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.LockVolume(ctx, "vault")
+	})
+	if _, err := d.WaitUser(ctx, false, 10*time.Second); err != nil {
+		r.Errorf("after the lock: %v", err)
+	}
+	if err := d.Disconnect(ctx); err != nil {
+		r.Fatalf("disconnecting: %v", err)
+	}
+	_, err = d.Connect(ctx)
+	if err == nil {
+		r.Fatalf("connected while the volume is locked")
+	}
+	lines := strings.Split(strings.TrimSpace(err.Error()), "\n")
+	r.Record(runner.Measure{What: "connecting while the volume is locked is refused: " + lines[len(lines)-1]})
+
+	if err := r.B.OpenVolume(ctx, "vault"); err != nil {
+		r.Fatalf("opening the volume: %v", err)
+	}
+	var back []byte
+	r.Measure("connect once the volume is open, and read it back", 1, int64(len(data)), func() (runner.Ops, error) {
+		if _, err := d.Connect(ctx); err != nil {
+			return nil, err
+		}
+		var err error
+		back, err = d.ReadAt(ctx, 0, int64(len(data)))
+		return nil, err
+	})
+	if !bytes.Equal(back, data) {
+		r.Errorf("read back %d bytes, not the %d written", len(back), len(data))
 	}
 }
 

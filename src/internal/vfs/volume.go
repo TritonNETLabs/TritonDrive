@@ -116,8 +116,9 @@ type Volume struct {
 	rec  meta.Volume
 	at   *meta.View // nil: the live volume
 	snap Snapshot
-	// uploads marks the upload area's view, rooted at the area (ADR-0032).
-	uploads bool
+	// area names the hidden area this view is rooted at: UploadArea
+	// (ADR-0032) or DiskArea (ADR-0056); "" for the volume itself.
+	area string
 	// wait marks a handle from WaitWhileLocked (ADR-0046).
 	wait bool
 }
@@ -135,18 +136,18 @@ func (v *Volume) Name() string {
 
 // VolumeIdent identifies what a Volume shows, comparably: the same for
 // every Volume opened for the same volume -- or the same snapshot's view,
-// or upload area -- of the same filesystem. Grants open their volumes anew
+// or hidden area -- of the same filesystem. Grants open their volumes anew
 // each time they are read, so the pointers differ.
 type VolumeIdent struct {
-	fs      *FS
-	id      int64
-	gen     int64 // the snapshot's generation; 0 for the live volume
-	uploads bool
+	fs   *FS
+	id   int64
+	gen  int64 // the snapshot's generation; 0 for the live volume
+	area string
 }
 
 // Ident returns what the Volume shows.
 func (v *Volume) Ident() VolumeIdent {
-	id := VolumeIdent{fs: v.fs, id: v.rec.ID, uploads: v.uploads}
+	id := VolumeIdent{fs: v.fs, id: v.rec.ID, area: v.area}
 	if v.at != nil {
 		id.gen = v.at.Gen
 	}
@@ -161,7 +162,7 @@ func (v *Volume) ReadOnly() bool { return v.at != nil }
 func (v *Volume) SnapshotInfo() (Snapshot, bool) { return v.snap, v.at != nil }
 
 // get, child and children read the live namespace or the snapshot's view.
-// child and children never show the upload area (uploads.go).
+// child and children never show the hidden areas (uploads.go).
 //
 // A private volume that is locked refuses them all (ADR-0045), so every
 // read and change of its files does.
