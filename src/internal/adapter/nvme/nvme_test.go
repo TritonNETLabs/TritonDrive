@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,28 @@ import (
 )
 
 var ctx = context.Background()
+
+// The test hosts send no keep-alives, as Linux does, and the test
+// filesystem's tiny blocks make writes slow: under a full run's load,
+// TestCommandsAtOnce's 64 writes took up to 9.6 s, near the 10 s a silent
+// host is given. So in tests the slack is a minute; the test hosts' own
+// 30 s deadlines still catch a hang. TestKeepAliveRunsOut sets its own,
+// and the kernel tests, whose host sends keep-alives, keep the server's.
+var serverSlack = keepAliveSlack
+
+func TestMain(m *testing.M) {
+	keepAliveSlack = time.Minute
+	os.Exit(m.Run())
+}
+
+// setSlack sets the keep-alive slack for t, restored once t's servers
+// have stopped and read it no more: call it before newEnv.
+func setSlack(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := keepAliveSlack
+	t.Cleanup(func() { keepAliveSlack = old })
+	keepAliveSlack = d
+}
 
 const (
 	hostA = "nqn.2014-08.org.nvmexpress:uuid:0000000a-0000-0000-0000-000000000000"
@@ -446,8 +469,7 @@ func TestAccessLost(t *testing.T) {
 // TestKeepAliveRunsOut: a host that sends nothing for longer than its
 // keep-alive timeout loses its controller.
 func TestKeepAliveRunsOut(t *testing.T) {
-	defer func(d time.Duration) { keepAliveSlack = d }(keepAliveSlack)
-	keepAliveSlack = 0
+	setSlack(t, 0)
 	e := newEnv(t)
 	a := dial(t, e.addr, false, false)
 	if c := a.connect(0, diskN, hostA, 0xffff, 200*time.Millisecond); !c.ok() {

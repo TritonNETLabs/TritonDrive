@@ -109,6 +109,7 @@ func mount(t *testing.T, dev string) string {
 // written.
 func TestKernelDisk(t *testing.T) {
 	needKernel(t)
+	setSlack(t, serverSlack)
 	e := newEnvWith(t, 256<<20, func(o *vfs.Options) { o.Crypto = crypto.Options{} })
 	dev := e.kconnect()
 	if got := strings.TrimSpace(sh(t, "blockdev --getsize64 "+dev)); got != fmt.Sprint(256<<20) {
