@@ -9,9 +9,11 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	xwebdav "golang.org/x/net/webdav"
 
@@ -48,7 +50,18 @@ var writeMethods = map[string]bool{
 // ServeHTTP implements http.Handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	user, pass, ok := r.BasicAuth()
-	if !ok || h.Dir.Authenticate(r.Context(), user, pass) != nil {
+	err := adapter.ErrDenied
+	if ok {
+		err = h.Dir.Authenticate(r.Context(), user, pass)
+	}
+	// After many wrong passwords (ADR-0057): asking again won't help yet.
+	var tooMany *adapter.TooManyError
+	if errors.As(err, &tooMany) {
+		w.Header().Set("Retry-After", strconv.Itoa(int((tooMany.Wait+time.Second-1)/time.Second)))
+		http.Error(w, tooMany.Error(), http.StatusTooManyRequests)
+		return
+	}
+	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="TritonDrive", charset="UTF-8"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 		return

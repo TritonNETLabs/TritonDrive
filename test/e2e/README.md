@@ -270,7 +270,18 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeAccountsHaveASize` (`sizes_test.go`) | Every account in the pool has a size: the disks and the OneDrive account report theirs, and the S3 and Drive accounts, which report none, carry the topology's. Adding an S3 account without one, and clearing one's size, are refused (ADR-0038) |
 | `TestSmokeVolumeRenamed` (`rename_test.go`) | A volume renamed (ADR-0052) while its share is in use: a WebDAV lock held, an SMB file open half written, an NFS 4.2 mount. The WebDAV lock still holds -- 423 without its token, written with it -- the SMB file finishes whole, both mounts read every file, the web app finds them under the new name, and the old name makes a new volume |
 | `TestSmokeWebAppUserRules` (`users_test.go`) | A user of its own who isn't an administrator (ADR-0051): the administrators' routes refused; a read-only share read whole, every change refused; their password changed while their private volume is locked -- the old one refused in the web app and over WebDAV, the volume still locked -- then the volume opened with the new one, its file whole |
+| `TestSmokeSignInBlocksAnAddress` (`signins_test.go`) | Ten wrong passwords from one address, each for another name (ADR-0057): the address is refused even with the right password, in the web app (429 `too_many`) and over WebDAV (429, `Retry-After` about an hour); elsewhere the password works; Settings shows the block, and *Unblock* ends it. Then over SFTP from the client's own address: signed in there once, ten wrong passwords block the address but not the account, and *Unblock* lets the right password in |
+| `TestSmokeSignInProtectsAnAccount` (`signins_test.go`) | Ten wrong passwords for one account, each from another address: a new place is refused with the right password, in the web app and over WebDAV; the address it signed in from, in another browser, and its browser at another address, still sign in; no address is blocked; *Lift* lets a new place in |
+| `TestSmokeSignInSessions` (`signins_test.go`) | Signed in on a laptop (IPv4, Firefox) and a phone (IPv6, Safari): the list shows both with their address and browser; the laptop signs the phone out, then every other browser; an administrator signs the user out everywhere |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
+
+**Sign-in protection** (`signins_test.go`; ADR-0057). The runner is the
+proxy in front of TritonDrive: `compose.yaml` trusts the bench network
+(`TD_TRUSTED_PROXIES`), and the runner says in `X-Forwarded-For` which
+address each sign-in comes from. Those are documentation addresses
+(RFC 5737, RFC 3849), so a block stops no other scenario. Only the SFTP
+part blocks the client's own address, and unblocks it before it ends;
+each scenario lifts what it caused when it ends, failed or not.
 
 **Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
 client: nvme-cli in the client container and the `nvme-tcp` module in the

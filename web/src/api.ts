@@ -150,6 +150,32 @@ export interface Unlocked {
   user?: User;
 }
 
+/** A browser someone is signed in on (ADR-0057). */
+export interface SessionInfo {
+  id: string;
+  /** How it began: a password, the identity provider, or a sign-in link. */
+  kind: "password" | "sso" | "link";
+  created?: string;
+  used?: string;
+  expires: string;
+  address: string;
+  /** The browser's User-Agent: browserName names it. */
+  agent: string;
+  /** This browser. */
+  current: boolean;
+}
+
+/** What sign-in protection refuses (ADR-0057), for administrators. */
+export interface SignInProtection {
+  blocked: { address: string; until: string; tries: number; name: string; protocol: string }[];
+  protected: { name: string; until: string; tries: number }[];
+  /** The latest sign-ins that went wrong, newest first: a wrong password, or refused before it was checked. */
+  recent: { time: string; name: string; address: string; protocol: string; refused: boolean }[];
+  limits: { tries: number; window_minutes: number; block_minutes: number; protect_minutes: number; place_days: number };
+  /** The proxies trusted to say who requests are from, and one seen that isn't. */
+  proxies: { trusted: string[]; untrusted?: string; untrusted_seen?: string };
+}
+
 /** One of a user's S3 access keys (ADR-0032): one per tool or computer.
  * Its secret is shown once, when it is made. */
 export interface S3Key {
@@ -879,6 +905,11 @@ export const api = {
   updateUser: (name: string, update: { password?: string; admin?: boolean }) =>
     request<void>("PATCH", `/api/users/${enc(name)}`, update),
   deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
+  /** signOutUser ends every session of a user (ADR-0057). */
+  signOutUser: (name: string) => request<{ signed_out: number }>("POST", `/api/users/${enc(name)}/sign-out`),
+  signInProtection: () => request<SignInProtection>("GET", "/api/sign-in-protection"),
+  /** unblock lets an address sign in again, or an account take sign-ins from anywhere again. */
+  unblock: (what: { address: string } | { name: string }) => request<void>("POST", "/api/sign-in-protection/unblock", what),
   createServiceAccount: (name: string) => request<{ user: User; token: string }>("POST", "/api/service-accounts", { name }),
   newServiceToken: (name: string) => request<{ token: string }>("POST", `/api/service-accounts/${enc(name)}/token`),
 
@@ -967,6 +998,10 @@ export const api = {
   openShare: (share: string, password: string) => request<void>("POST", `/api/me/files/${enc(share)}/open`, { password }),
   /** changePassword changes the signed-in user's own password; this browser stays signed in. */
   changePassword: (current: string, password: string) => request<User>("POST", "/api/me/password", { current, password }),
+  /** mySessions lists where the signed-in user is signed in (ADR-0057). */
+  mySessions: () => request<SessionInfo[]>("GET", "/api/me/sessions"),
+  signOutSession: (id: string) => request<void>("DELETE", `/api/me/sessions/${enc(id)}`),
+  signOutOthers: () => request<{ signed_out: number }>("POST", "/api/me/sessions/sign-out-others"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
   smbPassword: () => request<{ password: string }>("POST", "/api/me/smb-password"),
   clearSMBPassword: () => request<void>("DELETE", "/api/me/smb-password"),

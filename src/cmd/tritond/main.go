@@ -39,6 +39,11 @@
 //	TD_SMB_PORT      Samba's port                    445
 //	TD_SMB_RUN_DIR   mount and Samba state (tmpfs)   /run/tritondrive
 //	TD_PUBLIC_URL    how people reach the web app    (none)
+//	TD_TRUSTED_PROXIES  proxies trusted to say who   none
+//	                 a web or WebDAV request is from
+//	                 (X-Forwarded-For), for counting
+//	                 wrong passwords (ADR-0057):
+//	                 addresses or networks, comma-separated
 //	TD_KEK           this node's key, which opens    kek.key in TD_DATA_DIR,
 //	                 its key slots (ADR-0044):       created on first start
 //	                 local:///path or env://VAR;
@@ -177,6 +182,7 @@ type options struct {
 	security                                      *server.SecurityConfig
 	database, databaseURL                         string
 	metricsToken, debugListen                     string
+	trustedProxies                                []netip.Prefix
 	// test tuning
 	crypto       crypto.Options
 	passwordCost int
@@ -254,6 +260,9 @@ func loadOptions(env func(string) string) (options, error) {
 		if _, err := netip.ParseAddr(a); err != nil && (strings.ContainsAny(a, " /:@") || strings.HasPrefix(a, "-")) {
 			return o, fmt.Errorf("TD_NVME_ADDRESS %q: want an IP address or a host name", a)
 		}
+	}
+	if o.trustedProxies, err = httpapi.ParseProxies(get("TD_TRUSTED_PROXIES", "")); err != nil {
+		return o, fmt.Errorf("TD_TRUSTED_PROXIES: %w", err)
 	}
 	if o.cacheBytes, err = parseSize(get("TD_CACHE_SIZE", "2GiB")); err != nil {
 		return o, fmt.Errorf("TD_CACHE_SIZE: %w", err)
@@ -654,8 +663,12 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		defer nv.Close()
 	}
 
+	// Who each web and WebDAV request is from, for counting wrong
+	// passwords (ADR-0057).
+	proxies := &httpapi.Proxies{Trusted: o.trustedProxies, Log: log}
 	api := &httpapi.API{S: srv, SecureCookies: strings.HasPrefix(o.publicURL, "https://") || o.tlsCert != "",
-		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", NVMePort: nvmePort, SMB: o.smb, S3: o.s3URL(), Log: log}
+		Version: version, SFTPPort: sftpPort, NFSPort: nfsPort, NFSLocks: portmap != "", NVMePort: nvmePort, SMB: o.smb, S3: o.s3URL(), Log: log,
+		Proxies: proxies}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", metrics.API(api.Handler()))
 	dav := &webdav.Handler{Dir: srv, Prefix: "/dav", Observe: metrics.Shares(), Keeper: srv, Log: func(r *http.Request, err error) {
@@ -679,7 +692,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	if err != nil {
 		return fmt.Errorf("HTTP: %w", err)
 	}
-	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
+	hs := &http.Server{Handler: proxies.Wrap(mux), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: 2 * time.Minute, ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn)}
 
 	errs := make(chan error, 8)
 	go func() {

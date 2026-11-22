@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,8 @@ func Run(t *testing.T, open Opener) {
 	}
 	t.Run("Users", func(t *testing.T) { users(t, store(t)) })
 	t.Run("Sessions", func(t *testing.T) { sessions(t, store(t)) })
+	t.Run("SessionDetails", func(t *testing.T) { sessionDetails(t, store(t)) })
+	t.Run("SignInPlaces", func(t *testing.T) { signInPlaces(t, store(t)) })
 	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
 	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
@@ -284,6 +287,102 @@ func sessions(t *testing.T, s systemstore.Store) {
 		t.Fatal("DeleteSession")
 	}
 	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteSession([]byte("a2")) }) // already gone: fine
+}
+
+// sessionDetails: when and where sessions were made and used (ADR-0057).
+func sessionDetails(t *testing.T, s systemstore.Store) {
+	a := mustUser(t, s, systemstore.User{Name: "a", Hash: []byte("h"), Created: t0})
+	b := mustUser(t, s, systemstore.User{Name: "b", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		for _, sess := range []systemstore.Session{
+			{TokenHash: []byte("old"), UserID: a, Expires: t0.Add(time.Hour), Kind: "password"},
+			{TokenHash: []byte("a1"), UserID: a, Expires: t0.Add(time.Hour), Kind: "password", Created: t0, Used: t0,
+				Address: "192.0.2.7", Agent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0"},
+			{TokenHash: []byte("a2"), UserID: a, Expires: t0.Add(time.Hour), Kind: "sso", Created: t0.Add(time.Minute), Used: t0.Add(time.Minute)},
+			{TokenHash: []byte("b1"), UserID: b, Expires: t0.Add(time.Hour), Kind: "password", Created: t0, Used: t0},
+		} {
+			if err := tx.CreateSession(sess); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		sess, _, err := tx.Session([]byte("a1"))
+		if err != nil || !sess.Created.Equal(t0) || !sess.Used.Equal(t0) || sess.Address != "192.0.2.7" || sess.Agent != "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0" {
+			t.Errorf("Session = %+v, %v", sess, err)
+		}
+		if sess, _, _ := tx.Session([]byte("old")); !sess.Created.IsZero() || !sess.Used.IsZero() || sess.Address != "" {
+			t.Errorf("a session without details = %+v", sess)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.TouchSession([]byte("a1"), t0.Add(time.Hour), "198.51.100.4") })
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.TouchSession([]byte("nope"), t0, "") }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("touching a missing session: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		list, err := tx.Sessions(a)
+		var got []string
+		for _, x := range list {
+			got = append(got, string(x.TokenHash))
+		}
+		if err != nil || strings.Join(got, " ") != "a1 a2 old" {
+			t.Fatalf("Sessions = %q, %v; want the latest used first: a1 a2 old", got, err)
+		}
+		if l := list[0]; !l.Used.Equal(t0.Add(time.Hour)) || l.Address != "198.51.100.4" || !l.Created.Equal(t0) || l.Kind != "password" || l.UserID != a {
+			t.Errorf("touched session = %+v", l)
+		}
+		if list[1].Kind != "sso" || !list[1].Expires.Equal(t0.Add(time.Hour)) {
+			t.Errorf("second session = %+v", list[1])
+		}
+		if none, err := tx.Sessions(999); err != nil || len(none) != 0 {
+			t.Errorf("an unknown user's sessions = %v, %v", none, err)
+		}
+		return nil
+	})
+}
+
+// signInPlaces: the places users signed in from (ADR-0057).
+func signInPlaces(t *testing.T, s systemstore.Store) {
+	a := mustUser(t, s, systemstore.User{Name: "a", Hash: []byte("h"), Created: t0})
+	b := mustUser(t, s, systemstore.User{Name: "b", Hash: []byte("h"), Created: t0})
+	knows := func(user int64, since time.Time, places ...string) bool {
+		var ok bool
+		view(t, s, func(tx systemstore.Tx) (err error) { ok, err = tx.KnowsPlace(user, places, since); return err })
+		return ok
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.AddPlaces(a, []string{"a:192.0.2.7", "b:browser1"}, t0, t0.Add(-30*24*time.Hour))
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.AddPlaces(b, []string{"a:198.51.100.4"}, t0, time.Time{}) })
+	if !knows(a, t0, "a:203.0.113.1", "b:browser1") || !knows(a, t0, "a:192.0.2.7") {
+		t.Error("a doesn't know a place she signed in from")
+	}
+	if knows(a, t0, "a:198.51.100.4") || knows(a, t0) || knows(b, t0, "a:192.0.2.7") {
+		t.Error("a place known to the wrong user, or with no places")
+	}
+	if knows(a, t0.Add(time.Second), "a:192.0.2.7") {
+		t.Error("a place last used before since is known")
+	}
+	// Used again later; an older time doesn't go back.
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.AddPlaces(a, []string{"a:192.0.2.7"}, t0.Add(time.Hour), time.Time{})
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.AddPlaces(a, []string{"a:192.0.2.7"}, t0, time.Time{}) })
+	if !knows(a, t0.Add(time.Hour), "a:192.0.2.7") {
+		t.Error("a place used again isn't known from then")
+	}
+	// Places last used before forget go.
+	update(t, s, func(tx systemstore.Tx) error { return tx.AddPlaces(a, nil, t0, t0.Add(time.Minute)) })
+	if knows(a, time.Time{}, "b:browser1") || !knows(a, time.Time{}, "a:192.0.2.7") || !knows(b, time.Time{}, "a:198.51.100.4") {
+		t.Error("forgetting old places took the wrong ones")
+	}
+	// A user's places go with them.
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteUser(a) })
+	if knows(a, time.Time{}, "a:192.0.2.7") {
+		t.Error("a deleted user's places are kept")
+	}
 }
 
 func accounts(t *testing.T, s systemstore.Store) {

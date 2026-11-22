@@ -225,6 +225,19 @@ var migrations = []string{
 		network TEXT    NOT NULL,
 		PRIMARY KEY (disk_id, host, network)
 	) WITHOUT ROWID;`,
+
+	// 14: sign-in protection (ADR-0057): when and where each session was
+	// made and used, and the places each user signed in from.
+	`ALTER TABLE sessions ADD COLUMN created INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE sessions ADD COLUMN used INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE sessions ADD COLUMN address TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sessions ADD COLUMN agent TEXT NOT NULL DEFAULT '';
+	CREATE TABLE sign_in_places (
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		place   TEXT    NOT NULL,
+		last    INTEGER NOT NULL,
+		PRIMARY KEY (user_id, place)
+	) WITHOUT ROWID;`,
 }
 
 // Store is the SQLite system store.
@@ -477,7 +490,7 @@ func (t *txn) rows(query string, args ...any) (*sql.Rows, error) {
 
 // Hot read queries, prepared when the store opens.
 const (
-	sessionQuery    = `SELECT ` + userCols + `, s.user_id, s.expires, s.kind, s.authed FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
+	sessionQuery    = `SELECT ` + userCols + `, s.user_id, s.expires, s.kind, s.authed, s.created, s.used, s.address, s.agent FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
 	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
 	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created FROM shares s
 		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
@@ -914,8 +927,8 @@ func (t *txn) DeleteVolumeKeys(volume, key, holder string) error {
 // ---- Sessions ---------------------------------------------------------------------
 
 func (t *txn) CreateSession(s systemstore.Session) error {
-	_, err := t.exec(`INSERT INTO sessions (token, user_id, expires, kind, authed) VALUES (?, ?, ?, ?, ?)`,
-		s.TokenHash, s.UserID, ns(s.Expires), s.Kind, ns(s.Authed))
+	_, err := t.exec(`INSERT INTO sessions (token, user_id, expires, kind, authed, created, used, address, agent) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.TokenHash, s.UserID, ns(s.Expires), s.Kind, ns(s.Authed), ns(s.Created), ns(s.Used), s.Address, s.Agent)
 	if isUnique(err) {
 		return fmt.Errorf("%w: session", systemstore.ErrExists)
 	}
@@ -924,18 +937,43 @@ func (t *txn) CreateSession(s systemstore.Session) error {
 
 func (t *txn) Session(tokenHash []byte) (systemstore.Session, systemstore.User, error) {
 	s := systemstore.Session{TokenHash: tokenHash}
-	var expires, authed int64
-	u, err := scanUser(t.row(sessionQuery, tokenHash), &s.UserID, &expires, &s.Kind, &authed)
+	var expires, authed, created, used int64
+	u, err := scanUser(t.row(sessionQuery, tokenHash), &s.UserID, &expires, &s.Kind, &authed, &created, &used, &s.Address, &s.Agent)
 	if err != nil {
 		return systemstore.Session{}, systemstore.User{}, notFound(err, "session")
 	}
-	s.Expires, s.Authed = fromNS(expires), fromNS(authed)
+	s.Expires, s.Authed, s.Created, s.Used = fromNS(expires), fromNS(authed), fromNS(created), fromNS(used)
 	return s, u, nil
 }
 
 func (t *txn) SetSessionExpiry(tokenHash []byte, expires time.Time) error {
 	res, err := t.exec(`UPDATE sessions SET expires = ? WHERE token = ?`, ns(expires), tokenHash)
 	return mustAffect(res, err, "session")
+}
+
+func (t *txn) TouchSession(tokenHash []byte, used time.Time, address string) error {
+	res, err := t.exec(`UPDATE sessions SET used = ?, address = ? WHERE token = ?`, ns(used), address, tokenHash)
+	return mustAffect(res, err, "session")
+}
+
+func (t *txn) Sessions(userID int64) ([]systemstore.Session, error) {
+	rows, err := t.rows(`SELECT token, expires, kind, authed, created, used, address, agent FROM sessions WHERE user_id = ?
+		ORDER BY used DESC, created DESC, token`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Session
+	for rows.Next() {
+		s := systemstore.Session{UserID: userID}
+		var expires, authed, created, used int64
+		if err := rows.Scan(&s.TokenHash, &expires, &s.Kind, &authed, &created, &used, &s.Address, &s.Agent); err != nil {
+			return nil, err
+		}
+		s.Expires, s.Authed, s.Created, s.Used = fromNS(expires), fromNS(authed), fromNS(created), fromNS(used)
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 func (t *txn) DeleteSession(tokenHash []byte) error {
@@ -959,6 +997,33 @@ func (t *txn) DeleteSessions(f systemstore.SessionFilter) error {
 		return errors.New("systemstore: refusing to delete every session")
 	}
 	_, err := t.exec(`DELETE FROM sessions WHERE `+strings.Join(where, " AND "), args...)
+	return err
+}
+
+// ---- Sign-in places ---------------------------------------------------------------
+
+func (t *txn) KnowsPlace(userID int64, places []string, since time.Time) (bool, error) {
+	if len(places) == 0 {
+		return false, nil
+	}
+	args := []any{userID, ns(since)}
+	for _, p := range places {
+		args = append(args, p)
+	}
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM sign_in_places WHERE user_id = ? AND last >= ? AND place IN (?`+strings.Repeat(", ?", len(places)-1)+`)`,
+		args...).Scan(&n)
+	return n > 0, err
+}
+
+func (t *txn) AddPlaces(userID int64, places []string, at, forget time.Time) error {
+	for _, p := range places {
+		if _, err := t.exec(`INSERT INTO sign_in_places (user_id, place, last) VALUES (?, ?, ?)
+			ON CONFLICT (user_id, place) DO UPDATE SET last = MAX(last, excluded.last)`, userID, p, ns(at)); err != nil {
+			return err
+		}
+	}
+	_, err := t.exec(`DELETE FROM sign_in_places WHERE user_id = ? AND last < ?`, userID, ns(forget))
 	return err
 }
 

@@ -738,7 +738,12 @@ func (s *Server) OpenVolume(ctx context.Context, token, name, secret string) (vf
 	return s.volumeInfo(ctx, f, name)
 }
 
+// openWithSecret opens a private volume with a password, or a recovery
+// key or passphrase. Wrong ones count as wrong passwords (ADR-0057).
 func (s *Server) openWithSecret(ctx context.Context, u User, name, secret string) error {
+	if err := s.refuseGuessing(ctx, u.Name, secret); err != nil {
+		return err
+	}
 	var rec systemstore.User
 	if err := s.view(ctx, func(tx systemstore.Tx) (err error) { rec, err = tx.UserByName(u.Name); return err }); err != nil {
 		return err
@@ -776,6 +781,7 @@ func (s *Server) openWithSecret(ctx context.Context, u User, name, secret string
 			return fmt.Errorf("%w: that %s was added after volume %s was last open; use a password or another one", ErrDenied, slot.Kind, name)
 		}
 	}
+	s.wrongPassword(ctx, u.Name, secret)
 	if u.Admin {
 		return fmt.Errorf("%w: neither your password nor one of this node's recovery keys or passphrases", ErrDenied)
 	}

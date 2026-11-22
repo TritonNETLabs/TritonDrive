@@ -72,6 +72,7 @@ func toUser(u systemstore.User) User {
 type authEntry struct {
 	sum     [32]byte
 	expires time.Time
+	user    int64 // where it signs in from is recorded on each use (ADR-0057)
 }
 
 func (s *Server) hash(password string) ([]byte, error) {
@@ -284,9 +285,19 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 	return nil
 }
 
-// check verifies a password against the stored hash. Users without a
-// password (linked to the identity provider, none made yet) never match.
+// check verifies a password against the stored hash, if sign-in
+// protection lets it be tried (ADR-0057). Users without a password (linked
+// to the identity provider, none made yet) never match.
 func (s *Server) check(ctx context.Context, name, password string) (int64, User, error) {
+	if err := s.refuseGuessing(ctx, name, password); err != nil {
+		return 0, User{}, err
+	}
+	return s.verify(ctx, name, password)
+}
+
+// verify checks a password against the stored hash: a wrong one is
+// counted, and where a right one came from is recorded (ADR-0057).
+func (s *Server) verify(ctx context.Context, name, password string) (int64, User, error) {
 	var u systemstore.User
 	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
 		u, err = tx.UserByName(name)
@@ -296,14 +307,17 @@ func (s *Server) check(ctx context.Context, name, password string) (int64, User,
 		// Spend the same time as a real check, so timing does not reveal
 		// which names exist.
 		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		s.wrongPassword(ctx, name, password)
 		return 0, User{}, ErrDenied
 	}
 	if err != nil {
 		return 0, User{}, err
 	}
 	if bcrypt.CompareHashAndPassword(u.Hash, []byte(password)) != nil {
+		s.wrongPassword(ctx, name, password)
 		return 0, User{}, ErrDenied
 	}
+	s.signedInFrom(ctx, u.ID)
 	return u.ID, toUser(u), nil
 }
 
@@ -361,14 +375,16 @@ func (s *Server) newSession(ctx context.Context, userID int64, kind string, auth
 		if err := tx.DeleteSessions(systemstore.SessionFilter{ExpiredBefore: now}); err != nil {
 			return err
 		}
-		return tx.CreateSession(systemstore.Session{TokenHash: sum, UserID: userID, Expires: now.Add(ttl), Kind: kind, Authed: authed})
+		return tx.CreateSession(systemstore.Session{TokenHash: sum, UserID: userID, Expires: now.Add(ttl), Kind: kind, Authed: authed,
+			Created: now, Used: now, Address: peerAddress(ctx), Agent: peerAgent(ctx)})
 	})
 	return tok, err
 }
 
 // session looks a session up. It is a read, so requests check their
 // sessions in parallel; a password session past half its life is extended
-// with a short write.
+// with a short write, and its last use and address are written every
+// touchEvery (ADR-0057).
 func (s *Server) session(ctx context.Context, token string) (User, string, time.Time, error) {
 	sum := sha256.Sum256([]byte(token))
 	var sess systemstore.Session
@@ -384,8 +400,24 @@ func (s *Server) session(ctx context.Context, token string) (User, string, time.
 	if err != nil {
 		return User{}, "", time.Time{}, err
 	}
-	if sess.Kind == kindPassword && sess.Expires.Sub(now) < sessionTTL/2 {
-		s.update(ctx, func(tx systemstore.Tx) error { return tx.SetSessionExpiry(sum[:], now.Add(sessionTTL)) })
+	extend := sess.Kind == kindPassword && sess.Expires.Sub(now) < sessionTTL/2
+	touch := now.Sub(sess.Used) >= touchEvery
+	if extend || touch {
+		addr := peerAddress(ctx)
+		if addr == "" {
+			addr = sess.Address
+		}
+		s.update(ctx, func(tx systemstore.Tx) error {
+			if extend {
+				if err := tx.SetSessionExpiry(sum[:], now.Add(sessionTTL)); err != nil {
+					return err
+				}
+			}
+			if touch {
+				return tx.TouchSession(sum[:], now, addr)
+			}
+			return nil
+		})
 	}
 	return toUser(su), sess.Kind, sess.Authed, nil
 }
@@ -525,27 +557,33 @@ func (s *Server) endOtherSessions(ctx context.Context) error {
 
 // Authenticate implements adapter.Directory for share sign-in. A correct
 // password is remembered briefly, since WebDAV clients send it with every
-// request and bcrypt is deliberately slow.
+// request and bcrypt is deliberately slow. Sign-in protection (ADR-0057)
+// refuses even a remembered one from an address that guessed too much.
 func (s *Server) Authenticate(ctx context.Context, name, password string) error {
+	if err := s.refuseGuessing(ctx, name, password); err != nil {
+		return err
+	}
 	sum := sha256.Sum256([]byte(name + "\x00" + password))
 	now := s.now()
 	s.authMu.Lock()
 	e, ok := s.authCache[name]
 	s.authMu.Unlock()
 	if ok && now.Before(e.expires) && subtle.ConstantTimeCompare(e.sum[:], sum[:]) == 1 {
+		s.signedInFrom(ctx, e.user)
 		if s.priv.anyLocked.Load() || s.Locked() {
 			s.signedIn(ctx, name, password)
 		}
 		return nil
 	}
-	if _, _, err := s.check(ctx, name, password); err != nil {
+	id, _, err := s.verify(ctx, name, password)
+	if err != nil {
 		if errors.Is(err, ErrDenied) {
 			return adapter.ErrDenied
 		}
 		return err
 	}
 	s.authMu.Lock()
-	s.authCache[name] = authEntry{sum: sum, expires: now.Add(authTTL)}
+	s.authCache[name] = authEntry{sum: sum, expires: now.Add(authTTL), user: id}
 	s.authMu.Unlock()
 	s.signedIn(ctx, name, password)
 	return nil

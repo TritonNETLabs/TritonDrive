@@ -2,12 +2,10 @@ package runner
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"testing"
-	"time"
 )
 
 // User is someone who is not an administrator, signed in to the web app
@@ -57,19 +55,10 @@ func (b *Bench) WebAppUser(t *testing.T) Client {
 // share's top folder with a user name and password: 207 when they sign
 // in, 401 when they don't.
 func (b *Bench) DAVStatus(ctx context.Context, share, user, password string) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, "PROPFIND", b.URL+"/dav/"+url.PathEscape(share)+"/", nil)
+	resp, err := davList(ctx, b.api.Transport, b.URL, share, user, password)
 	if err != nil {
 		return 0, err
 	}
-	req.SetBasicAuth(user, password)
-	req.Header.Set("Depth", "0")
-	c := &http.Client{Transport: b.api.Transport, Timeout: time.Minute} // no cookies
-	resp, err := c.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
 	return resp.StatusCode, nil
 }
 

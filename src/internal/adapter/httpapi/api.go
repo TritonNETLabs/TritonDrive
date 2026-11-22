@@ -48,6 +48,9 @@ type API struct {
 	// (ADR-0032).
 	S3  string
 	Log *slog.Logger
+	// Proxies, if set, works out who requests are from; Settings shows the
+	// proxies it trusts, and one it doesn't (ADR-0057).
+	Proxies *Proxies
 }
 
 type ctxKey struct{}
@@ -85,6 +88,10 @@ func (a *API) Handler() http.Handler {
 	user("POST /api/me/s3-keys", a.createMyS3Key)
 	user("DELETE /api/me/s3-keys/{key}", a.deleteMyS3Key)
 	user("POST /api/me/password", a.changePassword)
+	// Where they're signed in (ADR-0057).
+	user("GET /api/me/sessions", a.mySessions)
+	user("DELETE /api/me/sessions/{id}", a.signOutSession)
+	user("POST /api/me/sessions/sign-out-others", a.signOutElsewhere)
 	// A share's files, as its user sees them (ADR-0051).
 	user("GET /api/me/files/{share}", a.inShare(a.list))
 	user("DELETE /api/me/files/{share}", a.inShare(a.remove))
@@ -151,6 +158,7 @@ func (a *API) Handler() http.Handler {
 	m.Handle("POST /api/service/open", a.service(a.serviceOpen))
 	auth("PATCH /api/users/{name}", a.patchUser)
 	auth("DELETE /api/users/{name}", a.deleteUser)
+	auth("POST /api/users/{name}/sign-out", a.signOutUser)
 	auth("POST /api/users/{name}/smb-password", a.userSMBPassword)
 	auth("DELETE /api/users/{name}/smb-password", a.clearUserSMBPassword)
 	auth("GET /api/users/{name}/s3-keys", a.userS3Keys)
@@ -200,6 +208,9 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/alerts/test", a.testAlertChannel)
 	auth("PUT /api/alerts/{id}", a.changeAlertChannel)
 	auth("DELETE /api/alerts/{id}", a.removeAlertChannel)
+
+	auth("GET /api/sign-in-protection", a.signInProtection)
+	auth("POST /api/sign-in-protection/unblock", a.unblock)
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
@@ -295,7 +306,10 @@ func fail(w http.ResponseWriter, status int, code, msg string) {
 
 // status maps an error to an HTTP status and a code for the client.
 func status(err error) (int, string) {
+	var tooMany *adapter.TooManyError
 	switch {
+	case errors.As(err, &tooMany):
+		return http.StatusTooManyRequests, "too_many"
 	case errors.Is(err, server.ErrLocked):
 		return http.StatusServiceUnavailable, "node_locked"
 	case errors.Is(err, server.ErrNoPool):
@@ -327,6 +341,10 @@ func status(err error) (int, string) {
 
 func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	st, code := status(err)
+	var tooMany *adapter.TooManyError
+	if errors.As(err, &tooMany) {
+		w.Header().Set("Retry-After", strconv.Itoa(int((tooMany.Wait+time.Second-1)/time.Second)))
+	}
 	if st == http.StatusInternalServerError {
 		a.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 	}
@@ -441,6 +459,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "sso_only", "password sign-in is off; sign in with "+si.SSO)
 		return
 	}
+	r, browser := a.withBrowser(r)
 	tok, u, err := a.S.Login(r.Context(), c.Username, c.Password)
 	if errors.Is(err, server.ErrDenied) {
 		time.Sleep(200 * time.Millisecond) // slow down guessing a little more
@@ -452,6 +471,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.setCookie(w, tok, 0)
+	http.SetCookie(w, browser)
 	reply(w, http.StatusOK, u)
 }
 
@@ -482,9 +502,12 @@ func (a *API) unlock(w http.ResponseWriter, r *http.Request) {
 		err = a.S.UnlockWithSecret(r.Context(), body.Secret)
 	} else {
 		var tok string
+		var browser *http.Cookie
+		r, browser = a.withBrowser(r)
 		tok, out.User, err = a.S.UnlockWithPassword(r.Context(), body.Username, body.Password)
 		if tok != "" {
 			a.setCookie(w, tok, 0)
+			http.SetCookie(w, browser)
 		}
 	}
 	switch {
@@ -805,6 +828,88 @@ func (a *API) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	a.setCookie(w, tok, 0)
 	reply(w, http.StatusOK, u)
+}
+
+// mySessions lists where the signed-in user is signed in (ADR-0057).
+func (a *API) mySessions(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(CookieName) // present: guard checked the session
+	list, err := a.S.Sessions(r.Context(), c.Value)
+	a.respond(w, r, http.StatusOK, list, err)
+}
+
+// signOutSession ends one of the signed-in user's sessions; this one too,
+// which signs this browser out.
+func (a *API) signOutSession(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(CookieName)
+	current, err := a.S.SignOut(r.Context(), c.Value, r.PathValue("id"))
+	if err == nil && current {
+		a.setCookie(w, "", -1)
+	}
+	a.respond(w, r, http.StatusNoContent, nil, err)
+}
+
+// signOutElsewhere ends the signed-in user's other sessions.
+func (a *API) signOutElsewhere(w http.ResponseWriter, r *http.Request) {
+	c, _ := r.Cookie(CookieName)
+	n, err := a.S.SignOutElsewhere(r.Context(), c.Value)
+	a.respond(w, r, http.StatusOK, map[string]int{"signed_out": n}, err)
+}
+
+// signOutUser ends every session of a user, for an administrator.
+func (a *API) signOutUser(w http.ResponseWriter, r *http.Request) {
+	n, err := a.S.SignOutEverywhere(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]int{"signed_out": n}, err)
+}
+
+// protectionReply is what sign-in protection refuses, with the proxies
+// trusted to say who requests are from.
+type protectionReply struct {
+	server.SignInProtection
+	Proxies proxiesReply `json:"proxies"`
+}
+
+type proxiesReply struct {
+	Trusted []string `json:"trusted"`
+	// Untrusted is the latest proxy seen that isn't trusted: TritonDrive
+	// sees its address instead of people's.
+	Untrusted     string     `json:"untrusted,omitempty"`
+	UntrustedSeen *time.Time `json:"untrusted_seen,omitempty"`
+}
+
+func (a *API) signInProtection(w http.ResponseWriter, r *http.Request) {
+	out := protectionReply{SignInProtection: a.S.SignInProtection(), Proxies: proxiesReply{Trusted: []string{}}}
+	if p := a.Proxies; p != nil {
+		for _, t := range p.Trusted {
+			out.Proxies.Trusted = append(out.Proxies.Trusted, t.String())
+		}
+		if addr, at := p.Untrusted(); addr.IsValid() {
+			out.Proxies.Untrusted, out.Proxies.UntrustedSeen = addr.String(), &at
+		}
+	}
+	reply(w, http.StatusOK, out)
+}
+
+// unblock lets an address sign in again, or an account take sign-ins
+// from anywhere again.
+func (a *API) unblock(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Address string `json:"address"`
+		Name    string `json:"name"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	var err error
+	switch {
+	case body.Address != "" && body.Name == "":
+		err = a.S.Unblock(body.Address, userOf(r).Name)
+	case body.Name != "" && body.Address == "":
+		err = a.S.LiftProtection(body.Name, userOf(r).Name)
+	default:
+		fail(w, http.StatusBadRequest, "invalid", "give an address or a name")
+		return
+	}
+	a.respond(w, r, http.StatusNoContent, nil, err)
 }
 
 func (a *API) myShares(w http.ResponseWriter, r *http.Request) {

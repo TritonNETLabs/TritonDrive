@@ -87,6 +87,12 @@ type Session struct {
 	Expires   time.Time
 	Kind      string    // how it was made: password, sso, link
 	Authed    time.Time // when the person last proved who they are; zero if unknown
+	// Created and Used are when it was made and last used, Address where
+	// from last, and Agent the browser's User-Agent (ADR-0057). Sessions
+	// from before have zero times and empty strings.
+	Created, Used time.Time
+	Address       string
+	Agent         string
 }
 
 // SessionFilter selects sessions; every set field must match.
@@ -336,8 +342,20 @@ type Tx interface {
 	// Session returns a session with its user.
 	Session(tokenHash []byte) (Session, User, error)
 	SetSessionExpiry(tokenHash []byte, expires time.Time) error
+	// TouchSession records a session's use: when, and from where.
+	TouchSession(tokenHash []byte, used time.Time, address string) error
+	// Sessions lists a user's sessions, expired ones too, the latest used
+	// first.
+	Sessions(userID int64) ([]Session, error)
 	DeleteSession(tokenHash []byte) error
 	DeleteSessions(f SessionFilter) error
+
+	// Places a user signed in from (ADR-0057): addresses and browsers, as
+	// the server names them. KnowsPlace says whether they signed in from
+	// one of places since then; AddPlaces records places at a time, and
+	// forgets theirs last used before forget.
+	KnowsPlace(userID int64, places []string, since time.Time) (bool, error)
+	AddPlaces(userID int64, places []string, at, forget time.Time) error
 
 	// Accounts.
 	Accounts(f AccountFilter) ([]Account, error) // by name

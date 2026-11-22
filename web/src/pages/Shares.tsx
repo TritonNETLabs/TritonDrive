@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
+import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, LogOut, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
 import { api, type Access, type Group, type HeldLock, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
 import { formatAgo } from "../format";
 import {
@@ -668,6 +668,11 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
         toast("ok", `${u.name} has no SMB password now`);
       })
       .then(users.reload);
+  const signOutEverywhere = (u: User) =>
+    act.run(async () => {
+      const r = await api.signOutUser(u.name);
+      toast("ok", r.signed_out === 0 ? `${u.name} wasn't signed in anywhere` : `${u.name} is signed out of ${r.signed_out === 1 ? "1 browser" : `${r.signed_out} browsers`}`);
+    });
   const setRole = (u: User) =>
     act
       .run(async () => {
@@ -750,6 +755,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
                     smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
                     !!s3 && { label: "S3 access keys", icon: KeyRound, onSelect: () => setS3For(u) },
                     !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
+                    { label: "Sign out everywhere", icon: LogOut, onSelect: () => signOutEverywhere(u) },
                     { label: "Delete user", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
                   ]}
                 />

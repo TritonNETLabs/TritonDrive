@@ -76,6 +76,49 @@ export function formatAgo(iso?: string | null, now: number = Date.now()): string
   return new Date(t).toLocaleDateString();
 }
 
+/** browserName names a browser from its User-Agent: "Firefox on Windows".
+ * Other clients are named by their first word, such as "curl". */
+export function browserName(agent: string): string {
+  const a = agent.trim();
+  if (!a) return "Unknown browser";
+  const browser = /Edg(e|A|iOS)?\//.test(a)
+    ? "Edge"
+    : /OPR\/|Opera/.test(a)
+      ? "Opera"
+      : /Firefox\/|FxiOS\//.test(a)
+        ? "Firefox"
+        : /Chrome\/|CriOS\//.test(a)
+          ? "Chrome"
+          : /Safari\//.test(a)
+            ? "Safari"
+            : "";
+  const system = /iPhone/.test(a)
+    ? "iPhone"
+    : /iPad/.test(a)
+      ? "iPad"
+      : /Android/.test(a)
+        ? "Android"
+        : /CrOS/.test(a)
+          ? "ChromeOS"
+          : /Windows/.test(a)
+            ? "Windows"
+            : /Mac OS X|Macintosh/.test(a)
+              ? "a Mac"
+              : /Linux/.test(a)
+                ? "Linux"
+                : "";
+  if (!browser) return a.split(/[\s/]/)[0] || "Unknown browser";
+  return system ? `${browser} on ${system}` : browser;
+}
+
+/** minutesLeft says how long until an ISO time, in words: "52 more minutes". */
+export function minutesLeft(iso: string, now: number = Date.now()): string {
+  const m = Math.max(1, Math.ceil((new Date(iso).getTime() - now) / 60000));
+  if (m === 1) return "1 more minute";
+  if (m < 90) return `${m} more minutes`;
+  return `${Math.round(m / 60)} more hours`;
+}
+
 /** agoInSentence is formatAgo for use mid-sentence ("last check never"). */
 export function agoInSentence(iso?: string | null, now?: number): string {
   const s = formatAgo(iso, now);

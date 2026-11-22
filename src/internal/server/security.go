@@ -447,20 +447,25 @@ func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) 
 }
 
 // UnlockWithSecret unlocks the node with a recovery key or a passphrase:
-// at every level.
+// at every level. Wrong ones count against the address (ADR-0057).
 func (s *Server) UnlockWithSecret(ctx context.Context, secret string) error {
 	k := s.cfg.Keeper
 	if k == nil || !s.Locked() {
 		return nil
 	}
+	secret = strings.TrimSpace(secret)
+	if err := s.refuseGuessing(ctx, "", secret); err != nil {
+		return err
+	}
 	var si keys.SlotInfo
 	var err error
-	s.kdfRun(func() []byte { si, err = k.UnlockSecret(strings.TrimSpace(secret)); return nil })
+	s.kdfRun(func() []byte { si, err = k.UnlockSecret(secret); return nil })
 	switch {
 	case errors.Is(err, keys.ErrTampered):
 		s.log.Error("unlocking TritonDrive: its key slots were changed by someone without its keys", "err", err)
 		return fmt.Errorf("%w: %v", ErrDenied, err)
 	case err != nil:
+		s.wrongPassword(ctx, "", secret)
 		return plainError{"That's not one of TritonDrive's recovery keys or passphrases.", ErrDenied}
 	}
 	by := "a " + si.Kind

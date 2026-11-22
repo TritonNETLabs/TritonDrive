@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { Bell, Cloud, Cloudy, KeyRound, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
+import { Bell, Cloud, Cloudy, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
@@ -7,6 +7,7 @@ import { AlertSettings } from "./Alerts";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
 import { SecurityLevel } from "./Security";
+import { Sessions, SignInProtection } from "./SignIns";
 import { TangServers } from "./Tang";
 import { S3Keys } from "./S3Keys";
 
@@ -71,9 +72,9 @@ function ChangePassword() {
 
 /** Settings: appearance, the password (with password sign-in), the share
  * password (for people signed in through the identity provider), the
- * Google OAuth client and the encryption keys (administrators), and the
- * session. query carries the outcome of a confirming sign-in at the
- * identity provider. */
+ * Google OAuth client, sign-in protection and the encryption keys
+ * (administrators), and where you're signed in. query carries the outcome
+ * of a confirming sign-in at the identity provider. */
 export function Settings({
   user,
   signIn = { password: true },
@@ -104,10 +105,10 @@ export function Settings({
         title="Settings"
         subtitle={
           user.admin
-            ? "Appearance, Google and Microsoft sign-in, alerts, the encryption keys, and your session."
+            ? "Appearance, Google and Microsoft sign-in, alerts, sign-in protection, the encryption keys, and where you're signed in."
             : signIn.password
-              ? "Appearance, your password, and your session."
-              : "Appearance, your share password, and your session."
+              ? "Appearance, your password, and where you're signed in."
+              : "Appearance, your share password, and where you're signed in."
         }
       />
       <div className="stack" style={{ maxWidth: 820 }}>
@@ -145,6 +146,11 @@ export function Settings({
           </Section>
         )}
         {user.admin && (
+          <Section icon={LockKeyhole} title="Sign-in protection" subtitle="Someone guessing passwords is refused for a while. You can lift it here.">
+            <SignInProtection />
+          </Section>
+        )}
+        {user.admin && (
           <Section icon={ShieldCheck} title="Security level" subtitle="How TritonDrive unlocks after a restart.">
             <SecurityLevel
               signIn={signIn}
@@ -173,16 +179,8 @@ export function Settings({
             <TangServers user={user} signIn={signIn} />
           </Section>
         )}
-        <Section icon={LogOut} title="Session" subtitle={`Signed in as ${user.name}${user.sso && signIn.sso ? ` through ${signIn.sso}` : ""}.`}>
-          <Button
-            icon={LogOut}
-            onClick={async () => {
-              await api.logout();
-              onSignOut();
-            }}
-          >
-            Sign out
-          </Button>
+        <Section icon={LogOut} title="Where you're signed in" subtitle="Browsers signed in as you. Sign out any you don't know or no longer use.">
+          <Sessions user={user} signIn={signIn} onSignOut={onSignOut} />
         </Section>
       </div>
     </>

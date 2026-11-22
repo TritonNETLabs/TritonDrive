@@ -645,6 +645,9 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 	if c, ok := s.microsoftSecretAlert(ctx, now, oneDrive); ok {
 		add(c)
 	}
+	if c, ok := s.signInAlert(); ok {
+		add(c)
+	}
 	// With an account in trouble, missing copies and failing tasks are
 	// its doing: told about the account alone.
 	troubled := func(key string) bool {

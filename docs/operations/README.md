@@ -44,6 +44,7 @@ everything else is set up in the web application and kept in the
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google and Microsoft sign-in and an identity provider |
+| `TD_TRUSTED_PROXIES` | none | Your reverse proxies, as addresses or networks, comma-separated, such as `172.18.0.5`: TritonDrive believes the address they pass in `X-Forwarded-For` ([Wrong passwords](#wrong-passwords)) |
 | `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR`. Only at the Automatic security level |
 | `TD_SECURITY_LEVEL` | none: chosen in the web app | How TritonDrive unlocks after a restart: `automatic`, `network`, `admin` or `recovery` ([Security level](#security-level-unlocking-after-a-restart)). Set here, the web app can't change it |
 | `TD_UNLOCK_ALSO` | neither | Who else may unlock it, at `network` and `admin`: `services`, `users`, or both, comma-separated |
@@ -253,9 +254,64 @@ don't.
 - **With an identity provider** nothing here changes. People sign in at the
   provider, and change their password there.
 
-TritonDrive doesn't yet lock an account after wrong passwords. Each wrong
-try waits a moment. Keep the web app off the open internet, or put it
-behind a proxy that limits tries.
+### Wrong passwords
+
+Someone guessing passwords is refused for a while (ADR-0057). This
+covers the web app, unlocking after a restart, WebDAV, SFTP and opening
+a private volume.
+
+- **From one address.** After 10 different wrong passwords within 15
+  minutes, TritonDrive refuses that address for an hour, even with the
+  right password. Each new password tried meanwhile starts the hour
+  again.
+- **For one account.** After 10 different wrong passwords for an account
+  from places it doesn't know, it refuses new places for 15 minutes. A
+  place it knows is an address it signed in from in the last 30 days, or
+  a browser that signed in before. So its owner still signs in at home,
+  or on their own laptop anywhere.
+- **The same wrong password again doesn't count.** A phone still trying
+  an old password doesn't block your home.
+- **What people see.** The web app says to try again in so many
+  minutes. WebDAV clients get "too many requests" (429). SFTP clients
+  are refused as for a wrong password.
+- **Not covered.** SMB passwords and S3 keys are long and random, so
+  they can't be guessed. NFS has no passwords.
+
+Administrators see it in *Settings → Sign-in protection*: the blocked
+addresses, the accounts refusing new places, and the latest wrong
+passwords. *Unblock* and *Lift* end each at once. A restart clears them
+all. You also get an alert, "Someone is guessing passwords".
+
+If you're refused yourself, wait, or ask another administrator. A
+one-time login link made on the node is never refused ([When the
+provider is down](#when-the-provider-is-down) shows how).
+
+**Behind a reverse proxy,** every request comes from the proxy's
+address. Set `TD_TRUSTED_PROXIES` to the proxy, so TritonDrive takes
+people's addresses from the `X-Forwarded-For` header it adds. Without
+it, 10 wrong passwords from anyone block everyone, and *Settings* warns
+of a proxy it doesn't trust. List only the proxies. Anyone at a trusted
+address can claim to be anyone.
+
+- **Caddy and Traefik** add `X-Forwarded-For` already. **nginx** needs
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- **In Docker,** the proxy's address is on the network both containers
+  share: `docker inspect <proxy>` shows it. Give the proxy a fixed
+  address, or trust that network if nothing else is on it.
+- **Cloudflare Tunnel:** trust the `cloudflared` container. Cloudflare
+  passes the visitor's address in `X-Forwarded-For`.
+
+### Where you're signed in
+
+*Settings → Where you're signed in* lists each browser you're signed in
+on: which browser, from where, when you signed in and last used it.
+
+- **Sign out** next to one ends it at once.
+- **Sign out everywhere else** ends all but this one.
+- Apps that use your shares (WebDAV, SFTP) sign in with your password,
+  not here. Change your password to stop them.
+- An administrator signs someone out everywhere from the users list:
+  *Sign out everywhere* in their menu.
 
 ## SMB and NFS shares
 
@@ -1204,6 +1260,8 @@ it noticing the problem, and again each day until fixed:
 
 Warnings go out once:
 
+- Someone is guessing passwords: an address is blocked, or an account
+  refuses new places ([Wrong passwords](#wrong-passwords)).
 - An account hasn't answered for 15 minutes, or is full.
 - The pool, or a volume, is 90% full.
 - Some data has had fewer copies than it should for an hour.
@@ -1387,6 +1445,8 @@ start with `tritondrive_`:
 | `pool_lost_blocks` | | Blocks that can't be rebuilt, which a file or snapshot still uses (ADR-0040) |
 | `account_problem` | `account`, `kind` (refused, unreachable) | 1 while an account refuses its sign-in or doesn't answer (ADR-0041) |
 | `alerts_total` | `result` (sent, failed) | Alerts sent to a destination, and given up, since start (ADR-0050) |
+| `signin_wrong_passwords_total`, `signin_refused_total` | `protocol` (web, webdav, sftp) | Wrong passwords, and sign-ins refused after many, since start (ADR-0057) |
+| `signin_blocked_addresses`, `signin_protected_accounts` | | Addresses blocked now, and accounts refusing new places |
 | `share_requests_total`, `share_bytes_total` | `share`, `protocol`, `op`, `outcome`, `direction` | WebDAV and SFTP traffic per share (bytes are file content) |
 | `http_request_seconds` | `route`, `method`, `code` | Web application API |
 | `db_operation_seconds` | `store` (system, namespace, placements), `op` | Database time |

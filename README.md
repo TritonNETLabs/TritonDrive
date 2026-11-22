@@ -139,6 +139,10 @@ Before you rely on it:
 - **Use HTTPS** for access beyond your own machine: put TritonDrive behind a
   reverse proxy with TLS and set `TD_PUBLIC_URL` to its `https://` address.
   Windows only maps WebDAV drives with a password over HTTPS.
+- **Wrong passwords:** someone guessing passwords is refused for a while,
+  and *Settings* shows who. Behind a reverse proxy, set
+  `TD_TRUSTED_PROXIES` to it, so TritonDrive sees people's addresses
+  ([operations guide](docs/operations/README.md#wrong-passwords)).
 - **Google Drive** and **OneDrive** accounts need a free Google OAuth client
   or Microsoft app; the web app's *Settings* page walks you through each.
 - **Single sign-on (optional):** to sign in with authentik or another OpenID

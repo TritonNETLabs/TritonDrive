@@ -57,7 +57,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Tests needing root and `/dev/fuse` run in the `shares` compose service
   and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R17: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R21: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -128,6 +128,15 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   go of its disks first (`releaseDisksOn`). Off unless `TD_NVME_LISTEN`.
   The kernel tests (service `disks`) need nvme-tcp in the Docker host's
   kernel and skip without it.
+- **Sign-in protection** (ADR-0057): every password check goes through
+  `auth/guard`, in memory, by address and by account: `refuseGuessing`
+  before the check, `wrongPassword` after a wrong one, `signedInFrom`
+  after a right one (`server/signins.go`). A new path that checks a
+  password must do the same. Who a request is from travels in its
+  context (`adapter.WithPeer`): `httpapi.Proxies.Wrap` sets it from the
+  connection or, behind `TD_TRUSTED_PROXIES`, `X-Forwarded-For`; SFTP in
+  its password callback. A refusal is `*adapter.TooManyError`: 429
+  `too_many` with `Retry-After`.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;

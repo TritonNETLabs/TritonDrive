@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
 	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
@@ -321,5 +322,31 @@ func TestShareMetrics(t *testing.T) {
 	}
 	if in, out := e.obs.Bytes("docs webdav in"), e.obs.Bytes("docs webdav out"); in != 1000 || out != 1000 {
 		t.Fatalf("bytes in %d, out %d", in, out)
+	}
+}
+
+// guessed refuses every sign-in, as after many wrong passwords.
+type guessed struct{ *adaptertest.Directory }
+
+func (guessed) Authenticate(context.Context, string, string) error {
+	return &adapter.TooManyError{Wait: 90*time.Second + time.Millisecond}
+}
+
+// TestTooManyWrongPasswords (ADR-0057): a client refused after many wrong
+// passwords is told so, with when to try again, not asked for a password.
+func TestTooManyWrongPasswords(t *testing.T) {
+	srv := httptest.NewServer(&Handler{Dir: guessed{adaptertest.New()}, Prefix: "/dav"})
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest("PROPFIND", srv.URL+"/dav/docs/", nil)
+	req.SetBasicAuth("alice", "pw-a")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "91" || resp.Header.Get("WWW-Authenticate") != "" ||
+		!strings.HasPrefix(string(body), "Too many wrong passwords from here. Try again in 2 minutes.") {
+		t.Fatalf("%d, Retry-After %q, %q", resp.StatusCode, resp.Header.Get("Retry-After"), body)
 	}
 }

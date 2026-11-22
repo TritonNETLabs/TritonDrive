@@ -1320,6 +1320,12 @@ describe("My shares", () => {
 });
 
 describe("Settings and Dashboard", () => {
+  // Where you're signed in and sign-in protection (ADR-0057), quiet.
+  const signIns = {
+    "GET /api/me/sessions": [],
+    "GET /api/sign-in-protection": { blocked: [], protected: [], recent: [], limits: { tries: 10, window_minutes: 15, block_minutes: 60, protect_minutes: 15, place_days: 30 }, proxies: { trusted: [] } },
+  };
+
   it("switches theme, saves the Google client and adds a recovery key", async () => {
     let slots: KeySlot[] = [nodeSlot];
     const calls = fakeServer({
@@ -1328,6 +1334,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "PUT /api/settings/google": undefined,
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: true, slots, saved: true }),
       "POST /api/keys/recovery": (b: unknown) => {
@@ -1384,6 +1391,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
     });
     render(<Settings user={localAdmin} onSignOut={() => {}} />);
@@ -1411,6 +1419,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
     });
     render(<Settings user={localAdmin} onSignOut={() => {}} />);
@@ -1425,6 +1434,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "GET /api/keys": () => ({ current: "local-1", older: [], legacy: false, slots, saved: false }),
       "POST /api/keys/passphrase": (b: unknown) => {
         const slot: KeySlot = { id: "p1", kind: "passphrase", label: (b as { label: string }).label, created: new Date().toISOString() };
@@ -1472,6 +1482,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "GET /api/keys": () => {
         gets++;
         return { current: "m2", older: ["m1"], legacy: false, slots, saved: true, rotation };
@@ -1517,6 +1528,7 @@ describe("Settings and Dashboard", () => {
       "GET /api/tang": [],
       "GET /api/alerts": { channels: [], problems: [], log: [] },
       "GET /api/security": { level: "automatic", also: [], env: false },
+      ...signIns,
       "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true },
       "POST /api/keys/recovery": (b: unknown) => {
         expect(b).toEqual({ label: "" });
@@ -1547,7 +1559,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("shows a failed confirmation, and hides administrator settings from share users", async () => {
-    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "GET /api/security": { level: "automatic", also: [], env: false }, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
+    fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "GET /api/security": { level: "automatic", also: [], env: false }, ...signIns, "GET /api/keys": { current: "m", older: [], legacy: false, slots: [nodeSlot], saved: true } });
     const { unmount } = render(<Settings user={ssoAdmin} signIn={authentik} query={new URLSearchParams("error=authentik+did+not+ask+you")} onSignOut={() => {}} />);
     expect(screen.getByRole("alert")).toHaveTextContent("authentik did not ask you");
     unmount();
@@ -1558,7 +1570,7 @@ describe("Settings and Dashboard", () => {
   });
 
   it("warns when there is no public URL, and signs out", async () => {
-    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, "POST /api/logout": undefined });
+    const calls = fakeServer({ "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" }, "GET /api/tang": [], "GET /api/alerts": { channels: [], problems: [], log: [] }, ...signIns, "POST /api/logout": undefined });
     const onSignOut = vi.fn();
     render(<Settings user={localAdmin} onSignOut={onSignOut} />);
     expect(await screen.findByText(/Set the server's public URL .*Google needs/)).toBeInTheDocument();

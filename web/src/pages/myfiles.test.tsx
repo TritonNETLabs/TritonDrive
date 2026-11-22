@@ -154,6 +154,7 @@ describe("Changing your password", () => {
     let tries = 0;
     const calls = fakeServer({
       "GET /api/me/s3-keys": [],
+      "GET /api/me/sessions": [],
       "POST /api/me/password": () => (++tries === 1 ? apiError(403, "Your current password is wrong.", "denied") : bob),
     });
     render(
@@ -161,7 +162,7 @@ describe("Changing your password", () => {
         <Settings user={bob} onSignOut={() => {}} />
       </ToastProvider>,
     );
-    expect(screen.getByText("Appearance, your password, and your session.")).toBeInTheDocument();
+    expect(screen.getByText("Appearance, your password, and where you're signed in.")).toBeInTheDocument();
     const user = userEvent.setup();
     const form = screen.getByRole("button", { name: "Change password" }).closest("form")!;
     await user.type(within(form).getByLabelText(/^Current password/), "old password");
@@ -185,7 +186,7 @@ describe("Changing your password", () => {
   });
 
   it("isn't offered where people sign in through an identity provider", () => {
-    fakeServer({});
+    fakeServer({ "GET /api/me/sessions": [] });
     render(<Settings user={{ ...bob, sso: true }} signIn={{ password: false, sso: "authentik" }} onSignOut={() => {}} />);
     expect(screen.queryByRole("button", { name: "Change password" })).not.toBeInTheDocument();
   });

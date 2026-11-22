@@ -220,6 +220,7 @@ type Server struct {
 	alerts  alertsRun     // alerts to administrators (ADR-0050)
 	moves   volumeMoves   // volumes' protection changes (ADR-0052)
 	disks   diskState     // disks' users (ADR-0056)
+	signins signIns       // sign-in protection (ADR-0057)
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -273,6 +274,10 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	if err := m.Register(&poolCollector{s: s}); err != nil {
+		sys.Close()
+		return nil, fmt.Errorf("server: metrics: %w", err)
+	}
+	if err := s.initSignIns(); err != nil {
 		sys.Close()
 		return nil, fmt.Errorf("server: metrics: %w", err)
 	}

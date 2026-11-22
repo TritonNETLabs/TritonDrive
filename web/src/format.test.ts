@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agoInSentence, formatAgo, formatBytes, formatFree, formatTime, joinPath, parentPath, parseSize, percent, poolFree } from "./format";
+import { agoInSentence, browserName, formatAgo, formatBytes, formatFree, formatTime, joinPath, minutesLeft, parentPath, parseSize, percent, poolFree } from "./format";
 import { parseHash } from "./router";
 
 describe("formatBytes", () => {
@@ -91,5 +91,28 @@ describe("relative times and pool space", () => {
   it("rounds to three significant digits after rounding", () => {
     expect(formatBytes(99.996 * 1024 ** 3)).toBe("100 GB");
     expect(formatBytes(9.999 * 1024 ** 2)).toBe("10.0 MB");
+  });
+
+  it("names browsers from their User-Agent (ADR-0057)", () => {
+    const cases: [string, string][] = [
+      ["Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0", "Firefox on Windows"],
+      ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 Edg/141.0.0.0", "Edge on Windows"],
+      ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15", "Safari on a Mac"],
+      ["Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/141.0 Mobile/15E148 Safari/604.1", "Chrome on iPhone"],
+      ["Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36", "Chrome on Android"],
+      ["Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36 OPR/120.0.0.0", "Opera on Linux"],
+      ["curl/8.14.1", "curl"],
+      ["Go-http-client/1.1", "Go-http-client"],
+      ["", "Unknown browser"],
+    ];
+    for (const [agent, want] of cases) expect(browserName(agent)).toBe(want);
+  });
+
+  it("says how long is left", () => {
+    const now = Date.parse("2026-12-07T10:00:00Z");
+    expect(minutesLeft("2026-12-07T10:00:20Z", now)).toBe("1 more minute");
+    expect(minutesLeft("2026-12-07T10:52:00Z", now)).toBe("52 more minutes");
+    expect(minutesLeft("2026-12-07T12:00:00Z", now)).toBe("2 more hours");
+    expect(minutesLeft("2026-12-07T09:00:00Z", now)).toBe("1 more minute");
   });
 });

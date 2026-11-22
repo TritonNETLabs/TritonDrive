@@ -56,6 +56,13 @@ func TestOptions(t *testing.T) {
 	if !o.s3On() || o.s3Listen != ":9000" || o.s3Region != "us-east-1" || o.s3URL() != "http://localhost:9000" {
 		t.Fatalf("S3 is on at :9000 by default (ADR-0032): %+v, %s", o, o.s3URL())
 	}
+	if len(o.trustedProxies) != 0 {
+		t.Fatalf("proxies trusted by default: %v", o.trustedProxies)
+	}
+	if o, err := loadOptions(env(map[string]string{"TD_TRUSTED_PROXIES": "172.18.0.5, 10.0.0.0/8 fd00::/8"})); err != nil ||
+		fmt.Sprint(o.trustedProxies) != "[172.18.0.5/32 10.0.0.0/8 fd00::/8]" {
+		t.Fatalf("TD_TRUSTED_PROXIES: %v, %v", o.trustedProxies, err)
+	}
 	o, err = loadOptions(env(map[string]string{"TD_PUBLIC_URL": "https://nas.example.com/", "TD_CACHE_SIZE": "0", "TD_LOG_LEVEL": "debug", "TD_SFTP_PUBLIC_PORT": "12222",
 		"TD_NFS_LISTEN": ":2049", "TD_NFS_PUBLIC_PORT": "20490", "TD_NFS_LOCKS": "off", "TD_NFS_DELEGATIONS": "off", "TD_SMB": "on", "TD_SMB_PORT": "4450", "TD_SMB_RUN_DIR": "/tmp/td", "TD_PACK": "off", "TD_WRITE_LOG": "off"}))
 	if err != nil || o.publicURL != "https://nas.example.com" || o.cacheBytes != 0 || o.logLevel != slog.LevelDebug || o.sftpPublicPort != 12222 ||
@@ -85,6 +92,7 @@ func TestOptions(t *testing.T) {
 		"kek, admin":   {"TD_KEK": "env://KEK", "TD_SECURITY_LEVEL": "admin"},
 		"also alone":   {"TD_UNLOCK_ALSO": "users"},
 		"tang, no thp": {"TD_SECURITY_LEVEL": "network", "TD_TANG": "http://tang.lan"},
+		"bad proxy":    {"TD_TRUSTED_PROXIES": "172.18.0.5, proxy.lan"},
 	} {
 		if _, err := loadOptions(env(m)); err == nil {
 			t.Errorf("%s: accepted", name)

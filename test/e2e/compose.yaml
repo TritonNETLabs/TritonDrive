@@ -55,6 +55,10 @@ services:
       TD_NVME_LISTEN: ":4420"
       TD_PUBLIC_URL: http://tritond:8080
       TD_LOG_LEVEL: info
+      # The runner is the proxy that says where requests come from
+      # (X-Forwarded-For): the sign-in protection scenarios sign in from
+      # other addresses (ADR-0057).
+      TD_TRUSTED_PROXIES: ${E2E_SUBNET:-172.30.231.0/24}
       # NFSv4 read delegations, on unless E2E_NFS_DELEGATIONS=off: a run
       # without them to compare with (ADR-0043).
       TD_NFS_DELEGATIONS: ${E2E_NFS_DELEGATIONS:-on}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"sync"
 	"time"
@@ -69,7 +70,18 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		MaxAuthTries:  6,
 		ServerVersion: "SSH-2.0-TritonDrive",
 		PasswordCallback: func(c ssh.ConnMetadata, pw []byte) (*ssh.Permissions, error) {
-			if err := s.Dir.Authenticate(ctx, c.User(), string(pw)); err != nil {
+			// Wrong passwords count by the client's address (ADR-0057).
+			peer := adapter.Peer{Protocol: "sftp"}
+			if ap, err := netip.ParseAddrPort(c.RemoteAddr().String()); err == nil {
+				peer.Addr = ap.Addr().Unmap()
+			}
+			err := s.Dir.Authenticate(adapter.WithPeer(ctx, peer), c.User(), string(pw))
+			var tooMany *adapter.TooManyError
+			switch {
+			case errors.As(err, &tooMany):
+				s.logf("sftp: %s from %s: refused after many wrong passwords", c.User(), c.RemoteAddr())
+				return nil, tooMany
+			case err != nil:
 				s.logf("sftp: %s from %s: sign-in refused", c.User(), c.RemoteAddr())
 				return nil, adapter.ErrDenied
 			}
