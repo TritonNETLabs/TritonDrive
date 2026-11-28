@@ -1,8 +1,22 @@
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Download, Layers, Lock, LogIn, Share2 } from "lucide-react";
-import { type Also, api, type Level, type NewRecoveryKey, type SignIn, ssoURL, type State, type TangCheck } from "../api";
+import {
+  type Also,
+  api,
+  ApiError,
+  isNextStep,
+  type Level,
+  type NewRecoveryKey,
+  type NextStep,
+  type SecondStepSetup,
+  type SignIn,
+  ssoURL,
+  type State,
+  type TangCheck,
+} from "../api";
 import { Alert, Button, Checkbox, CopyField, ErrorBanner, LinkButton, Logo, TextField, useAction } from "../components";
 import { download } from "./KeySlots";
+import { AddToApp, RecoveryCodes } from "./SecondStep";
 import { LevelPicker, hasOptions } from "./Security";
 import { Thumbprints } from "./Tang";
 
@@ -131,16 +145,38 @@ export function Setup({ onDone }: { onDone: () => void }) {
 
 /** Login signs in: through the identity provider when there is one, else
  * with a password -- an administrator's, or another user's, who sees their
- * shares (ADR-0051). error is a failed sign-in the server sent the browser
- * back with. */
+ * shares (ADR-0051) -- then a second step's code, for those who have one
+ * (ADR-0058). error is a failed sign-in the server sent the browser back
+ * with. */
 export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: SignIn; error?: string | null }) {
   const [name, setName] = useState("");
   const [password, setPassword] = useState("");
+  const [step, setStep] = useState<NextStep | null>(null);
+  const [ended, setEnded] = useState<string | null>(null);
   const act = useAction();
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (await act.run(() => api.login(name.trim(), password))) onDone();
+    setEnded(null);
+    await act.run(async () => {
+      const r = await api.login(name.trim(), password);
+      if (isNextStep(r)) setStep(r);
+      else onDone();
+    });
   };
+  if (step) {
+    return (
+      <CodeStep
+        step={step}
+        name={name.trim().toLowerCase()}
+        onDone={onDone}
+        onStartAgain={(why) => {
+          setStep(null);
+          setPassword("");
+          setEnded(why);
+        }}
+      />
+    );
+  }
   if (signIn.sso) {
     return (
       <AuthLayout title="Sign in" intro={`Sign in with your ${signIn.sso} account to manage the NAS or see the shares you can use.`}>
@@ -165,11 +201,108 @@ export function Login({ onDone, signIn, error }: { onDone: () => void; signIn: S
       <form onSubmit={submit}>
         <TextField label="User name" value={name} onChange={setName} required autoFocus autoComplete="username" />
         <TextField label="Password" type="password" value={password} onChange={setPassword} required autoComplete="current-password" />
-        <ErrorBanner error={act.error ?? error} />
+        <ErrorBanner error={act.error ?? ended ?? error} />
         <Button variant="primary" className="block" loading={act.busy}>
           Sign in
         </Button>
       </form>
+    </AuthLayout>
+  );
+}
+
+/** orAgain runs fn; when the sign-in it finishes has ended -- too many wrong
+ * codes, or too long -- it tells again, which asks for the password again. */
+function orAgain(fn: () => Promise<void>, again: { current: (why: string) => void }) {
+  return async () => {
+    try {
+      await fn();
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "start_again") {
+        again.current(err.message);
+        return;
+      }
+      throw err;
+    }
+  };
+}
+
+/** CodeStep asks for the second step's code once the password was right
+ * (ADR-0058): from the authenticator app, or a recovery code. With
+ * "setup", an administrator requires a step the person hasn't added: it
+ * shows the QR code first, and the recovery codes after. onStartAgain is
+ * told when the password is asked again: why, or "" for Back. */
+function CodeStep({ step, name, onDone, onStartAgain }: { step: NextStep; name: string; onDone: () => void; onStartAgain: (why: string) => void }) {
+  const [code, setCode] = useState("");
+  const [setup, setSetup] = useState<SecondStepSetup | null>(null);
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const act = useAction();
+  const { run } = act;
+  const started = useRef(false);
+  const again = useRef(onStartAgain);
+  useEffect(() => {
+    again.current = onStartAgain;
+  }, [onStartAgain]);
+  const pending = step.pending;
+  const adding = step.next === "setup";
+  useEffect(() => {
+    if (!adding || started.current) return;
+    started.current = true;
+    run(orAgain(async () => setSetup(await api.loginSetup(pending)), again));
+  }, [run, adding, pending]);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    await run(
+      orAgain(async () => {
+        const r = await api.loginCode(pending, code.trim());
+        if (r.recovery_codes?.length) setCodes(r.recovery_codes);
+        else onDone();
+      }, again),
+    );
+  };
+  if (codes) {
+    return (
+      <AuthLayout
+        title="Save your recovery codes"
+        intro="Your second step is on. If you lose your phone, each code signs you in once instead of a code from the app. They won't be shown again."
+      >
+        <RecoveryCodes codes={codes} name={name} onDone={onDone} block />
+      </AuthLayout>
+    );
+  }
+  const back = (
+    <Button type="button" variant="ghost" className="block" style={{ marginTop: 8 }} onClick={() => onStartAgain("")}>
+      Back
+    </Button>
+  );
+  if (adding) {
+    return (
+      <AuthLayout
+        wide
+        title="Add a second sign-in step"
+        intro="Your administrator asks for a code from an authenticator app when you sign in. Scan this with the app on your phone, such as Google Authenticator, Microsoft Authenticator or 1Password. Then type the code it shows."
+      >
+        <form onSubmit={submit}>
+          {setup && <AddToApp setup={setup} />}
+          <TextField label="Code from the app" value={code} onChange={setCode} required autoFocus autoComplete="one-time-code" mono />
+          <ErrorBanner error={act.error} />
+          <Button variant="primary" className="block" loading={act.busy} disabled={!setup}>
+            Continue
+          </Button>
+        </form>
+        {back}
+      </AuthLayout>
+    );
+  }
+  return (
+    <AuthLayout title="Enter your code" intro="Open your authenticator app and type the 6-digit code for TritonDrive. Lost your phone? Type one of your recovery codes.">
+      <form onSubmit={submit}>
+        <TextField label="Code" value={code} onChange={setCode} required autoFocus autoComplete="one-time-code" mono />
+        <ErrorBanner error={act.error} />
+        <Button variant="primary" className="block" loading={act.busy}>
+          Sign in
+        </Button>
+      </form>
+      {back}
     </AuthLayout>
   );
 }
@@ -298,7 +431,8 @@ const lockedText: Record<Level, string> = {
 /** Locked is shown while TritonDrive waits to be unlocked after a restart
  * (ADR-0049). A sign-in unlocks it where the level allows; a recovery key
  * or passphrase always does. It looks again every few seconds, since a Tang
- * server may unlock it meanwhile. */
+ * server may unlock it meanwhile. A password unlocks it; with a second
+ * step, the code signs the person in after (ADR-0058). */
 export function Locked({ state, onDone }: { state: State; onDone: () => void }) {
   const level = state.level ?? "admin";
   const signIn = level === "network" || level === "admin";
@@ -307,20 +441,28 @@ export function Locked({ state, onDone }: { state: State; onDone: () => void }) 
   const [password, setPassword] = useState("");
   const [secret, setSecret] = useState("");
   const [still, setStill] = useState<string | null>(null);
+  const [step, setStep] = useState<NextStep | null>(null);
   const act = useAction();
   useEffect(() => {
+    // Not while the code is asked: the node is unlocked, and looking again
+    // would leave for the sign-in page.
+    if (step) return;
     const t = window.setInterval(onDone, 5000);
     return () => window.clearInterval(t);
-  }, [onDone]);
+  }, [onDone, step]);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setStill(null);
     await act.run(async () => {
       const r = await api.unlock(useKey ? { secret: secret.trim() } : { username: name.trim(), password });
       if (r.locked) setStill(r.error ? `Unlocked, but the storage pool didn't open yet: ${r.error}` : "Still locked.");
+      else if (r.next && r.pending) setStep({ next: r.next, pending: r.pending });
       else onDone();
     });
   };
+  if (step) {
+    return <CodeStep step={step} name={name.trim().toLowerCase()} onDone={onDone} onStartAgain={onDone} />;
+  }
   return (
     <AuthLayout title="TritonDrive is locked" intro={useKey && signIn ? lockedText.recovery : lockedText[level]}>
       {state.unlock_error && (

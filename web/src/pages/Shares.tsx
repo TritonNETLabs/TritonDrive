@@ -25,6 +25,7 @@ import {
   useToast,
 } from "../components";
 import { S3Keys } from "./S3Keys";
+import { PasswordPrompt } from "./SecondStep";
 
 /** absolute turns a server-relative address into one for this browser. */
 export function absolute(addr: string) {
@@ -196,7 +197,7 @@ export function Connect({ share, sftpPort, nfsLocks = false, onClose }: { share:
     { icon: Terminal, name: "Linux", text: <>In Files use <code>{dav.replace(/^http/, "dav")}</code>, or mount it with davfs2.</> },
   ];
   return (
-    <Modal title={`Connect to ${share.name}`} description="Sign in with your share user's name and password." icon={Plug} onClose={onClose}>
+    <Modal title={`Connect to ${share.name}`} description="Sign in with your share user's name and password, or an app password." icon={Plug} onClose={onClose}>
       <div className="modal-body stack" style={{ gap: 18, paddingBottom: 20 }}>
         <div>
           <div className="copy-label">WebDAV — map a network drive</div>
@@ -652,6 +653,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
   const [addingService, setAddingService] = useState(false);
   const [retoken, setRetoken] = useState<User | null>(null);
   const [tokenMade, setTokenMade] = useState<{ user: string; token: string; created: boolean } | null>(null);
+  const [secondOff, setSecondOff] = useState<User | null>(null);
   const act = useAction();
   const toast = useToast();
   const makeSMB = (u: User) =>
@@ -741,6 +743,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
                   )}
                   {u.sso && !u.share_password && <Badge tone="warn">No share password</Badge>}
                   {smb && u.smb_password && <Badge title="Has an SMB password">SMB</Badge>}
+                  {u.second_step && <Badge title="Signs in with a code from an app too">Second step</Badge>}
                 </span>
               </td>
               <td className="actions-cell">
@@ -755,6 +758,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
                     smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
                     !!s3 && { label: "S3 access keys", icon: KeyRound, onSelect: () => setS3For(u) },
                     !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
+                    !sso && u.second_step && { label: "Turn off second step", icon: ShieldOff, onSelect: () => setSecondOff(u) },
                     { label: "Sign out everywhere", icon: LogOut, onSelect: () => signOutEverywhere(u) },
                     { label: "Delete user", icon: Trash2, danger: true, onSelect: () => setDeleting(u) },
                   ]}
@@ -775,6 +779,20 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
         />
       )}
       {password && <UserDialog user={password} onClose={() => setPassword(null)} onSaved={users.reload} />}
+      {secondOff && (
+        <PasswordPrompt
+          title={`Turn off ${secondOff.name}'s second step?`}
+          description={`For someone who lost their phone and recovery codes. ${secondOff.name} signs in with only their password until they turn it on again, or must add it again if you require one.`}
+          label="Turn off"
+          danger
+          onClose={() => setSecondOff(null)}
+          onSubmit={async (pw) => {
+            await api.turnOffSecondStepFor(secondOff.name, pw);
+            toast("ok", `${secondOff.name}'s second step is off`);
+            users.reload();
+          }}
+        />
+      )}
       {addingService && (
         <ServiceAccountDialog
           onClose={() => setAddingService(false)}

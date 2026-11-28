@@ -347,7 +347,11 @@ func (s *Server) SignInProtection() SignInProtection {
 	if ps == nil {
 		ps = []guard.Protected{}
 	}
-	return SignInProtection{Blocked: bs, Protected: ps, Recent: s.signins.guard.Recent(), Limits: SignInLimits{
+	rs := s.signins.guard.Recent()
+	if rs == nil {
+		rs = []guard.Try{}
+	}
+	return SignInProtection{Blocked: bs, Protected: ps, Recent: rs, Limits: SignInLimits{
 		Tries: guard.Tries, WindowMinutes: int(guard.Window / time.Minute), BlockMinutes: int(guard.Block / time.Minute),
 		ProtectMinutes: int(guard.Protect / time.Minute), PlaceDays: int(placeKnown / (24 * time.Hour))}}
 }

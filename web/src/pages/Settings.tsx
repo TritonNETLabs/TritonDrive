@@ -1,11 +1,12 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { Bell, Cloud, Cloudy, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Sun } from "lucide-react";
+import { AppWindow, Bell, Cloud, Cloudy, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
 import { AlertSettings } from "./Alerts";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
+import { AppPasswords, RequireSecondStep, SecondStepSettings } from "./SecondStep";
 import { SecurityLevel } from "./Security";
 import { Sessions, SignInProtection } from "./SignIns";
 import { TangServers } from "./Tang";
@@ -99,6 +100,8 @@ export function Settings({
 }) {
   // A new security level changes the key slots: shown again after it.
   const [slotsShown, setSlotsShown] = useState(0);
+  // Requiring a second step changes whether yours can be turned off.
+  const [stepShown, setStepShown] = useState(0);
   return (
     <>
       <PageHeader
@@ -107,7 +110,7 @@ export function Settings({
           user.admin
             ? "Appearance, Google and Microsoft sign-in, alerts, sign-in protection, the encryption keys, and where you're signed in."
             : signIn.password
-              ? "Appearance, your password, and where you're signed in."
+              ? "Appearance, your password and second step, app passwords, and where you're signed in."
               : "Appearance, your share password, and where you're signed in."
         }
       />
@@ -131,8 +134,31 @@ export function Settings({
           </Section>
         )}
         {signIn.password && (
-          <Section icon={KeyRound} title="Password" subtitle="It signs you in here, and to your shares over WebDAV and SFTP. A new one signs you out everywhere else.">
+          <Section
+            icon={KeyRound}
+            title="Password"
+            subtitle={
+              user.second_step
+                ? "It signs you in here, with a code from your app. WebDAV and SFTP take app passwords instead. A new one signs you out everywhere else."
+                : "It signs you in here, and to your shares over WebDAV and SFTP. A new one signs you out everywhere else."
+            }
+          >
             <ChangePassword />
+          </Section>
+        )}
+        {signIn.password && (
+          <Section icon={Smartphone} title="Second sign-in step" subtitle="After your password, signing in asks for a code from an authenticator app on your phone.">
+            <SecondStepSettings key={stepShown} user={user} onChange={onSignOut} />
+            {user.admin && <RequireSecondStep onChange={() => setStepShown((n) => n + 1)} />}
+          </Section>
+        )}
+        {signIn.password && (
+          <Section
+            icon={AppWindow}
+            title="App passwords"
+            subtitle="For files apps and network drives over WebDAV and SFTP, which can't ask for a code. Make one for each app or device."
+          >
+            <AppPasswords user={user} />
           </Section>
         )}
         {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}

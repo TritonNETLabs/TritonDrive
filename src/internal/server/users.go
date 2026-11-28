@@ -62,17 +62,21 @@ type User struct {
 	// Service marks a service account: no password, and its token opens
 	// the private volumes it holds (ADR-0046).
 	Service bool `json:"service"`
+	// SecondStep reports whether the user has a second sign-in step: an
+	// authenticator app (ADR-0058).
+	SecondStep bool `json:"second_step"`
 }
 
 func toUser(u systemstore.User) User {
 	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0, UID: u.UID,
-		Service: u.Service}
+		Service: u.Service, SecondStep: len(u.Second) > 0}
 }
 
 type authEntry struct {
 	sum     [32]byte
 	expires time.Time
 	user    int64 // where it signs in from is recorded on each use (ADR-0057)
+	app     bool  // an app password (ADR-0058): it opens no private volumes
 }
 
 func (s *Server) hash(password string) ([]byte, error) {
@@ -298,6 +302,17 @@ func (s *Server) check(ctx context.Context, name, password string) (int64, User,
 // verify checks a password against the stored hash: a wrong one is
 // counted, and where a right one came from is recorded (ADR-0057).
 func (s *Server) verify(ctx context.Context, name, password string) (int64, User, error) {
+	id, u, err := s.checkHash(ctx, name, password)
+	if err == nil {
+		s.signedInFrom(ctx, id)
+	}
+	return id, u, err
+}
+
+// checkHash checks a password against the stored hash, counting a wrong
+// one. Where a right one came from is the caller's to record: a sign-in
+// with a second step records it once the code is right (ADR-0058).
+func (s *Server) checkHash(ctx context.Context, name, password string) (int64, User, error) {
 	var u systemstore.User
 	err := s.view(ctx, func(tx systemstore.Tx) (err error) {
 		u, err = tx.UserByName(name)
@@ -306,7 +321,7 @@ func (s *Server) verify(ctx context.Context, name, password string) (int64, User
 	if errors.Is(err, systemstore.ErrNotFound) || (err == nil && len(u.Hash) == 0) {
 		// Spend the same time as a real check, so timing does not reveal
 		// which names exist.
-		bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		checkDummy(password)
 		s.wrongPassword(ctx, name, password)
 		return 0, User{}, ErrDenied
 	}
@@ -317,11 +332,13 @@ func (s *Server) verify(ctx context.Context, name, password string) (int64, User
 		s.wrongPassword(ctx, name, password)
 		return 0, User{}, ErrDenied
 	}
-	s.signedInFrom(ctx, u.ID)
 	return u.ID, toUser(u), nil
 }
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("not a real password"), bcrypt.MinCost)
+
+// checkDummy spends the time of a password check.
+func checkDummy(password string) { bcrypt.CompareHashAndPassword(dummyHash, []byte(password)) }
 
 // VerifyPassword checks a user's password, for actions that ask for it again.
 func (s *Server) VerifyPassword(ctx context.Context, name, password string) error {
@@ -342,15 +359,25 @@ func newToken() (string, []byte, error) {
 // Login signs a user in to the web application with a password and
 // returns a session token. Administrators manage the node; other users see
 // their shares and their files (ADR-0051). Service accounts have no
-// password. With an identity provider, password sign-in is off.
+// password. With an identity provider, password sign-in is off. Someone
+// with a second step, or who must set one up, gets a *NeedSecondStep
+// (ADR-0058): FinishSignIn signs them in once their code is right.
 func (s *Server) Login(ctx context.Context, name, password string) (string, User, error) {
 	if s.oidc != nil {
 		return "", User{}, fmt.Errorf("%w: password sign-in is off; sign in with %s", ErrDenied, s.cfg.OIDC.Name)
 	}
-	id, u, err := s.check(ctx, strings.ToLower(name), password)
+	name = strings.ToLower(name)
+	if err := s.refuseGuessing(ctx, name, password); err != nil {
+		return "", User{}, err
+	}
+	id, u, err := s.checkHash(ctx, name, password)
 	if err != nil {
 		return "", User{}, err
 	}
+	if err := s.needsSecond(ctx, id, password); err != nil {
+		return "", User{}, err
+	}
+	s.signedInFrom(ctx, id)
 	tok, err := s.newSession(ctx, id, kindPassword, s.now())
 	if err != nil {
 		return "", User{}, err
@@ -559,6 +586,8 @@ func (s *Server) endOtherSessions(ctx context.Context) error {
 // password is remembered briefly, since WebDAV clients send it with every
 // request and bcrypt is deliberately slow. Sign-in protection (ADR-0057)
 // refuses even a remembered one from an address that guessed too much.
+// App passwords work too, and only they for someone with a second step
+// (ADR-0058); they open no private volumes.
 func (s *Server) Authenticate(ctx context.Context, name, password string) error {
 	if err := s.refuseGuessing(ctx, name, password); err != nil {
 		return err
@@ -570,12 +599,12 @@ func (s *Server) Authenticate(ctx context.Context, name, password string) error 
 	s.authMu.Unlock()
 	if ok && now.Before(e.expires) && subtle.ConstantTimeCompare(e.sum[:], sum[:]) == 1 {
 		s.signedInFrom(ctx, e.user)
-		if s.priv.anyLocked.Load() || s.Locked() {
+		if !e.app && (s.priv.anyLocked.Load() || s.Locked()) {
 			s.signedIn(ctx, name, password)
 		}
 		return nil
 	}
-	id, _, err := s.verify(ctx, name, password)
+	id, app, err := s.verifyShare(ctx, name, password)
 	if err != nil {
 		if errors.Is(err, ErrDenied) {
 			return adapter.ErrDenied
@@ -583,9 +612,11 @@ func (s *Server) Authenticate(ctx context.Context, name, password string) error 
 		return err
 	}
 	s.authMu.Lock()
-	s.authCache[name] = authEntry{sum: sum, expires: now.Add(authTTL), user: id}
+	s.authCache[name] = authEntry{sum: sum, expires: now.Add(authTTL), user: id, app: app}
 	s.authMu.Unlock()
-	s.signedIn(ctx, name, password)
+	if !app {
+		s.signedIn(ctx, name, password)
+	}
 	return nil
 }
 

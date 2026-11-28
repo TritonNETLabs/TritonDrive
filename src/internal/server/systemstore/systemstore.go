@@ -52,6 +52,24 @@ type User struct {
 	// Service marks a service account (ADR-0046): no password, and no
 	// sign-in anywhere; its token opens the private volumes it holds.
 	Service bool
+	// Second is the sealed secret of the user's authenticator app: their
+	// second sign-in step (ADR-0058). Empty when they have none.
+	Second []byte
+	// SecondStep is the time step of the last code taken, so a code works
+	// once.
+	SecondStep int64
+}
+
+// AppPassword is a password a user made for one app or device (ADR-0058).
+// WebDAV and SFTP take it as theirs. Only its hash is kept.
+type AppPassword struct {
+	ID      int64
+	UserID  int64
+	Name    string
+	Hash    []byte
+	Created time.Time
+	Used    time.Time // zero if never used
+	Address string    // where it was last used from
 }
 
 // VolumeKey is a private volume's key sealed for one holder (ADR-0045).
@@ -293,8 +311,8 @@ type Tx interface {
 	// UserByUID returns the user with a user id.
 	UserByUID(uid int64) (User, error)
 	// DeleteUser removes a user with their sessions, share access, group
-	// memberships, login links and S3 keys; NFS access acting as them acts
-	// as nobody.
+	// memberships, login links, S3 keys, recovery codes and app passwords;
+	// NFS access acting as them acts as nobody.
 	DeleteUser(id int64) error
 
 	// Private volumes' keys, sealed for their holders (ADR-0045).
@@ -356,6 +374,30 @@ type Tx interface {
 	// forgets theirs last used before forget.
 	KnowsPlace(userID int64, places []string, since time.Time) (bool, error)
 	AddPlaces(userID int64, places []string, at, forget time.Time) error
+
+	// A second sign-in step (ADR-0058). SetUserSecond sets a user's sealed
+	// secret, nil removing it, and starts its time steps again;
+	// UseSecondStep takes a code's time step: false if one as late was
+	// taken already.
+	SetUserSecond(id int64, sealed []byte) error
+	UseSecondStep(id, step int64) (bool, error)
+	// SetRecoveryCodes replaces a user's recovery codes, by hash; nil
+	// removes them. UseRecoveryCode takes one once: false if it isn't
+	// theirs or was used. RecoveryCodesLeft counts those not used.
+	SetRecoveryCodes(userID int64, hashes [][]byte) error
+	UseRecoveryCode(userID int64, hash []byte, at time.Time) (bool, error)
+	RecoveryCodesLeft(userID int64) (int, error)
+
+	// App passwords (ADR-0058), each a user's. AppPasswords lists a
+	// user's, the newest first; AppPasswordByHash finds one of theirs;
+	// TouchAppPassword records a use: when, and from where.
+	CreateAppPassword(p AppPassword) (int64, error)
+	AppPasswords(userID int64) ([]AppPassword, error)
+	AppPasswordByHash(userID int64, hash []byte) (AppPassword, error)
+	TouchAppPassword(id int64, used time.Time, address string) error
+	// DeleteAppPassword removes one of a user's; ErrNotFound if it isn't
+	// theirs.
+	DeleteAppPassword(userID, id int64) error
 
 	// Accounts.
 	Accounts(f AccountFilter) ([]Account, error) // by name

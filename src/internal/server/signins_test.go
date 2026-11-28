@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -43,6 +44,12 @@ func tooMany(t *testing.T, what string, err error, account bool) {
 func TestSignInProtection(t *testing.T) {
 	x := newFixture(t)
 	x.admin()
+	// Before anything goes wrong, the lists are empty, not null: the web
+	// app reads their lengths.
+	if b, err := json.Marshal(x.s.SignInProtection()); err != nil ||
+		!strings.Contains(string(b), `"blocked":[],"protected":[],"recent":[]`) {
+		t.Fatalf("a fresh node's sign-in protection: %s %v", b, err)
+	}
 	if _, err := x.s.CreateUser(ctx, "alice", "alice's password", false); err != nil {
 		t.Fatal(err)
 	}

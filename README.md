@@ -143,6 +143,10 @@ Before you rely on it:
   and *Settings* shows who. Behind a reverse proxy, set
   `TD_TRUSTED_PROXIES` to it, so TritonDrive sees people's addresses
   ([operations guide](docs/operations/README.md#wrong-passwords)).
+- **A second sign-in step:** anyone can add an authenticator app in
+  *Settings*, so signing in asks for a code after the password. WebDAV
+  and SFTP apps then use app passwords. Administrators can require it
+  ([operations guide](docs/operations/README.md#a-second-sign-in-step)).
 - **Google Drive** and **OneDrive** accounts need a free Google OAuth client
   or Microsoft app; the web app's *Settings* page walks you through each.
 - **Single sign-on (optional):** to sign in with authentik or another OpenID

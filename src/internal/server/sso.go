@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -315,19 +314,7 @@ func (s *Server) SetSharePassword(ctx context.Context, user string) (string, err
 
 // sharePassword is 20 random letters and digits in groups of five, about
 // 100 bits, easy to type into a drive-mapping dialog.
-func sharePassword() string {
-	const alphabet = "abcdefghjkmnpqrstuvwxyz23456789" // no look-alikes
-	b := make([]byte, 20)
-	rand.Read(b)
-	var sb strings.Builder
-	for i, c := range b {
-		if i > 0 && i%5 == 0 {
-			sb.WriteByte('-')
-		}
-		sb.WriteByte(alphabet[int(c)%len(alphabet)])
-	}
-	return sb.String()
-}
+func sharePassword() string { return randomCode(20, 5) }
 
 // LinkTarget says where a node's system store is, for CreateLoginLink.
 type LinkTarget struct {

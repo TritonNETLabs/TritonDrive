@@ -15,6 +15,59 @@ export interface User {
   uid?: number;
   /** A service account: no password; its token opens its shares' private volumes. */
   service?: boolean;
+  /** Signs in with a code from an authenticator app after the password (ADR-0058). */
+  second_step?: boolean;
+}
+
+/** NextStep is a sign-in's answer when the password was right and a code
+ * is still needed (ADR-0058). "setup": an administrator requires a second
+ * step, which the person adds first. */
+export interface NextStep {
+  next: "code" | "setup";
+  pending: string;
+}
+
+/** SignedIn is a finished sign-in; recovery_codes when the step was just added. */
+export interface SignedIn {
+  user: User;
+  recovery_codes?: string[];
+}
+
+/** SecondStepSetup is what an authenticator app adds: the QR code, or the key typed in. */
+export interface SecondStepSetup {
+  secret: string;
+  uri: string;
+  /** The QR code, as a PNG data URL. */
+  qr: string;
+}
+
+export interface SecondStepStatus {
+  on: boolean;
+  recovery_left: number;
+  /** An administrator requires it: it can't be turned off. */
+  required: boolean;
+}
+
+/** Who must use a second step. */
+export type SecondStepRequired = "off" | "admins" | "everyone";
+
+/** An app password, for WebDAV and SFTP (ADR-0058). */
+export interface AppPassword {
+  id: number;
+  name: string;
+  created: string;
+  used?: string;
+  address?: string;
+}
+
+export interface NewAppPassword extends AppPassword {
+  /** Shown once. */
+  password: string;
+}
+
+/** isNextStep tells a sign-in that needs a code from one that is done. */
+export function isNextStep(r: User | NextStep): r is NextStep {
+  return "next" in r && "pending" in r;
 }
 
 /** A set of users that permissions can name (ADR-0026). */
@@ -148,6 +201,9 @@ export interface Unlocked {
   error?: string;
   /** An administrator who unlocked it is signed in too. */
   user?: User;
+  /** Set when a second step's code is still needed to sign in (ADR-0058). */
+  next?: "code" | "setup";
+  pending?: string;
 }
 
 /** A browser someone is signed in on (ADR-0057). */
@@ -830,7 +886,11 @@ const enc = encodeURIComponent;
 export const api = {
   state: () => request<State>("GET", "/api/state"),
   setup: (username: string, password: string) => request<User>("POST", "/api/setup", { username, password }),
-  login: (username: string, password: string) => request<User>("POST", "/api/login", { username, password }),
+  login: (username: string, password: string) => request<User | NextStep>("POST", "/api/login", { username, password }),
+  /** loginCode finishes a sign-in with a code from the app, or a recovery code. */
+  loginCode: (pending: string, code: string) => request<SignedIn>("POST", "/api/login/code", { pending, code }),
+  /** loginSetup gives a sign-in that must add a second step what the app scans. */
+  loginSetup: (pending: string) => request<SecondStepSetup>("POST", "/api/login/setup", { pending }),
   logout: () => request<void>("POST", "/api/logout"),
   /** unlock unlocks TritonDrive after a restart: with a sign-in, or a recovery key or passphrase. */
   unlock: (how: { username: string; password: string } | { secret: string }) => request<Unlocked>("POST", "/api/unlock", how),
@@ -1008,6 +1068,20 @@ export const api = {
   myS3Keys: () => request<S3Key[]>("GET", "/api/me/s3-keys"),
   createS3Key: (name: string) => request<NewS3Key>("POST", "/api/me/s3-keys", { name }),
   deleteS3Key: (key: string) => request<void>("DELETE", `/api/me/s3-keys/${enc(key)}`),
+  /** The signed-in user's second sign-in step (ADR-0058). */
+  secondStep: () => request<SecondStepStatus>("GET", "/api/me/second-step"),
+  startSecondStep: (password: string) => request<SecondStepSetup>("POST", "/api/me/second-step/start", { password }),
+  confirmSecondStep: (code: string) => request<{ recovery_codes: string[] }>("POST", "/api/me/second-step/confirm", { code }),
+  turnOffSecondStep: (password: string) => request<void>("POST", "/api/me/second-step/off", { password }),
+  newRecoveryCodes: (password: string) => request<{ recovery_codes: string[] }>("POST", "/api/me/second-step/recovery-codes", { password }),
+  appPasswords: () => request<AppPassword[]>("GET", "/api/me/app-passwords"),
+  createAppPassword: (name: string) => request<NewAppPassword>("POST", "/api/me/app-passwords", { name }),
+  deleteAppPassword: (id: number) => request<void>("DELETE", `/api/me/app-passwords/${id}`),
+  /** For administrators: turn off someone's second step, and who must use one. */
+  turnOffSecondStepFor: (name: string, password: string) => request<void>("POST", `/api/users/${enc(name)}/second-step/off`, { password }),
+  secondStepSetting: () => request<{ required: SecondStepRequired }>("GET", "/api/settings/second-step"),
+  setSecondStepSetting: (required: SecondStepRequired, password: string) =>
+    request<{ required: SecondStepRequired }>("PUT", "/api/settings/second-step", { required, password }),
 };
 
 /** Place is where the file browser works (ADR-0051): a volume, for

@@ -244,7 +244,8 @@ don't.
   - The browser they use stays signed in. Their other browsers are signed
     out.
   - The new password works at once over WebDAV and SFTP. The old one stops
-    working there.
+    working there. With a [second sign-in step](#a-second-sign-in-step),
+    WebDAV and SFTP take app passwords instead, which don't change.
   - Their private volumes open with the new password, even ones locked at
     the time.
 - **A forgotten password.** An administrator sets a new one from the users
@@ -308,10 +309,76 @@ on: which browser, from where, when you signed in and last used it.
 
 - **Sign out** next to one ends it at once.
 - **Sign out everywhere else** ends all but this one.
-- Apps that use your shares (WebDAV, SFTP) sign in with your password,
-  not here. Change your password to stop them.
+- Apps that use your shares (WebDAV, SFTP) sign in with your password
+  or an [app password](#app-passwords), not here. Change your password,
+  or delete the app password, to stop them.
 - An administrator signs someone out everywhere from the users list:
   *Sign out everywhere* in their menu.
+
+### A second sign-in step
+
+Anyone who signs in with a password can add a second step (ADR-0058).
+Then signing in asks for the password, then a 6-digit code from an
+authenticator app on their phone: Google Authenticator, Microsoft
+Authenticator, 1Password, or any other.
+
+- **Turning it on.** *Settings → Second sign-in step → Turn on*. Type
+  your password, scan the QR code with the app (or type in the key under
+  it), and type the code the app shows.
+  - Your other browsers are signed out.
+  - You get 10 recovery codes. Save them away from your phone: download
+    them, or write them down. Each signs you in once instead of a code.
+    They aren't shown again.
+  - Over WebDAV and SFTP your password stops working. Make an [app
+    password](#app-passwords) for each app first.
+- **Signing in.** The password, then the code. A recovery code works
+  instead of the code. After 5 wrong codes, or 5 minutes, the password
+  is asked again. Wrong codes count as [wrong
+  passwords](#wrong-passwords).
+- **Running out of recovery codes.** Settings shows how many are left.
+  *New recovery codes*, with your password, replaces them all.
+- **Turning it off.** *Turn off*, with your password.
+- **After a restart** at the Administrator level, the password unlocks
+  TritonDrive, as before. Then the code is asked, to sign in.
+- **A lost phone and lost codes.** An administrator turns the step off:
+  *Turn off second step* in the person's menu under *Users*, with the
+  administrator's own password. The person signs in with their password
+  and can add the app again.
+- **An administrator who lost theirs** signs in with a one-time login
+  link made on the node, which skips the step ([When the provider is
+  down](#when-the-provider-is-down) shows how). Then they turn it off
+  and on again with a new phone.
+- **Requiring it.** Under *Settings → Second sign-in step*, *Who must
+  use a second step*: *Nobody*, *Administrators* or *Everyone*, with
+  your password.
+  - Someone who must and has none adds it the next time they sign in,
+    right after their password.
+  - They can't turn it off while it is required.
+  - Browsers signed in already stay signed in.
+- **The clock.** Codes depend on the time. If every code is refused,
+  check that the node's clock is right (NTP on the host).
+- **With an identity provider** this isn't offered: set up a second step
+  at the provider.
+- **Moving to a new machine** leaves second steps and app passwords
+  behind. People add their app and make app passwords again.
+
+### App passwords
+
+WebDAV and SFTP apps can't ask for a code. They sign in with an app
+password instead: a long random one you make for each app or device.
+
+- **Making one.** *Settings → App passwords*: name it for the app or
+  device ("phone", "laptop drive"), then *Make an app password*. Copy
+  it into the app with your user name. It isn't shown again.
+- **The list** shows when and from where each was last used.
+- **Delete** stops it at once. Do it for a lost or old device.
+- **Where they work.** WebDAV and SFTP only. Not the web app.
+  - Without a second step your own password works there too. With one,
+    only app passwords do.
+  - They don't open a locked private volume. Open it in the web app
+    with your password first.
+- **SMB, S3 and NFS** are unchanged. SMB has its own password, S3 its
+  keys, and NFS has no passwords.
 
 ## SMB and NFS shares
 
@@ -1191,6 +1258,8 @@ removed until no volume uses it.
    *Switch to …* uses it, with your password. *Keep …* keeps the new
    machine's. Until you choose, the new machine stays at its own level: at
    *Automatic*, it unlocks by itself.
+5. People's SMB passwords, S3 keys, second sign-in steps and app
+   passwords stay behind. They make new ones, and add their app again.
 
 ## Day to day
 

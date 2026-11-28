@@ -221,6 +221,7 @@ type Server struct {
 	moves   volumeMoves   // volumes' protection changes (ADR-0052)
 	disks   diskState     // disks' users (ADR-0056)
 	signins signIns       // sign-in protection (ADR-0057)
+	second  secondSteps   // second sign-in steps (ADR-0058)
 }
 
 // Open opens a node's control plane, creating its database on first use,
@@ -262,7 +263,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 		m = observability.New(cfg.Now)
 	}
 	s := &Server{cfg: cfg, sys: m.System(sys), sealer: sealer, log: cfg.Logger, oidc: oc, authCache: map[string]authEntry{},
-		jobs: map[string]*Job{}, metrics: m}
+		jobs: map[string]*Job{}, metrics: m, second: secondSteps{pending: map[[32]byte]*pendingSignIn{}, enrolling: map[int64]enrollment{}}}
 	s.priv.init()
 	s.store.m = m
 	if err := s.endOtherSessions(ctx); err != nil {

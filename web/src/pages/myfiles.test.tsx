@@ -155,6 +155,8 @@ describe("Changing your password", () => {
     const calls = fakeServer({
       "GET /api/me/s3-keys": [],
       "GET /api/me/sessions": [],
+      "GET /api/me/second-step": { on: false, recovery_left: 0, required: false },
+      "GET /api/me/app-passwords": [],
       "POST /api/me/password": () => (++tries === 1 ? apiError(403, "Your current password is wrong.", "denied") : bob),
     });
     render(
@@ -162,7 +164,7 @@ describe("Changing your password", () => {
         <Settings user={bob} onSignOut={() => {}} />
       </ToastProvider>,
     );
-    expect(screen.getByText("Appearance, your password, and where you're signed in.")).toBeInTheDocument();
+    expect(screen.getByText("Appearance, your password and second step, app passwords, and where you're signed in.")).toBeInTheDocument();
     const user = userEvent.setup();
     const form = screen.getByRole("button", { name: "Change password" }).closest("form")!;
     await user.type(within(form).getByLabelText(/^Current password/), "old password");

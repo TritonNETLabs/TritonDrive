@@ -1320,9 +1320,13 @@ describe("My shares", () => {
 });
 
 describe("Settings and Dashboard", () => {
-  // Where you're signed in and sign-in protection (ADR-0057), quiet.
+  // Where you're signed in and sign-in protection (ADR-0057), and the
+  // second step and app passwords (ADR-0058), quiet.
   const signIns = {
     "GET /api/me/sessions": [],
+    "GET /api/me/second-step": { on: false, recovery_left: 0, required: false },
+    "GET /api/me/app-passwords": [],
+    "GET /api/settings/second-step": { required: "off" },
     "GET /api/sign-in-protection": { blocked: [], protected: [], recent: [], limits: { tries: 10, window_minutes: 15, block_minutes: 60, protect_minutes: 15, place_days: 30 }, proxies: { trusted: [] } },
   };
 

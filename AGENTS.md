@@ -57,7 +57,7 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   Tests needing root and `/dev/fuse` run in the `shares` compose service
   and skip elsewhere.
 - **Layer 4 (server, API, web app)**: `docs/architecture/layer4.md`,
-  L4-R1–R21: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
+  L4-R1–R22: `server`, `adapter/httpapi`, `webui`, `web/`, `cmd/tritond`;
   optional sign-in through an OpenID Connect provider such as authentik
   (`auth`, `auth/oidctest`; ADR-0015).
 - **Databases** (ADR-0016): the system records (`server/systemstore`), the
@@ -137,6 +137,15 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   connection or, behind `TD_TRUSTED_PROXIES`, `X-Forwarded-For`; SFTP in
   its password callback. A refusal is `*adapter.TooManyError`: 429
   `too_many` with `Retry-After`.
+- **A second sign-in step** (ADR-0058, `server/secondstep.go`,
+  `auth/totp`): a password sign-in for someone with a step returns
+  `*server.NeedSecondStep`, and `FinishSignIn` takes the code. The
+  app's secret is sealed like every secret, so codes are checked only
+  once the node is unlocked. Waiting sign-ins live in memory. WebDAV and
+  SFTP check `verifyShare`: an app password first, then the password,
+  refused for someone with a step. App passwords never open private
+  volumes or unlock the node: those keys come from the password.
+  `tritond login-link` skips the step.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;
@@ -489,7 +498,8 @@ Tooling notes:
 
 - Go ≥ 1.26 (the image uses 1.27). Dependencies: `klauspost/reedsolomon`,
   `modernc.org/sqlite` (pure Go: keep the daemon cgo-free and static);
-  `hanwen/go-fuse` (pure Go) and go-nfs (forked in, Apache-2.0) for shares.
+  `hanwen/go-fuse` (pure Go) and go-nfs (forked in, Apache-2.0) for shares;
+  `rsc.io/qr` (pure Go, BSD) for the second step's QR code.
 - **The FUSE mount and its own process**: tritond serves the mount, so it
   must never touch it itself, nor start a program whose working directory
   is inside it (os/exec's `Dir`): until that program starts, the FUSE

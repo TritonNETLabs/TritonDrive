@@ -429,7 +429,12 @@ func (s *Server) unlockAs(ctx context.Context, name, password string) bool {
 // the user is signed in too (ADR-0051): token is their session.
 func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) (token string, u *User, err error) {
 	name = strings.ToLower(strings.TrimSpace(name))
-	_, who, err := s.check(ctx, name, password)
+	if err := s.refuseGuessing(ctx, name, password); err != nil {
+		return "", nil, err
+	}
+	// Where they came from is recorded once they are signed in: after
+	// their code, with a second step (ADR-0058).
+	_, who, err := s.checkHash(ctx, name, password)
 	if err != nil {
 		return "", nil, err
 	}

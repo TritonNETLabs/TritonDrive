@@ -37,6 +37,8 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Sessions", func(t *testing.T) { sessions(t, store(t)) })
 	t.Run("SessionDetails", func(t *testing.T) { sessionDetails(t, store(t)) })
 	t.Run("SignInPlaces", func(t *testing.T) { signInPlaces(t, store(t)) })
+	t.Run("SecondStep", func(t *testing.T) { secondStep(t, store(t)) })
+	t.Run("AppPasswords", func(t *testing.T) { appPasswords(t, store(t)) })
 	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
 	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
@@ -382,6 +384,143 @@ func signInPlaces(t *testing.T, s systemstore.Store) {
 	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteUser(a) })
 	if knows(a, time.Time{}, "a:192.0.2.7") {
 		t.Error("a deleted user's places are kept")
+	}
+}
+
+// secondStep: a user's sealed secret, codes taken once by their time step,
+// and recovery codes each used once (ADR-0058).
+func secondStep(t *testing.T, s systemstore.Store) {
+	a := mustUser(t, s, systemstore.User{Name: "a", Hash: []byte("h"), Created: t0})
+	b := mustUser(t, s, systemstore.User{Name: "b", Hash: []byte("h"), Created: t0})
+	user := func(id int64) (u systemstore.User) {
+		view(t, s, func(tx systemstore.Tx) (err error) { u, err = tx.UserByID(id); return err })
+		return u
+	}
+	if u := user(a); len(u.Second) != 0 || u.SecondStep != 0 {
+		t.Fatalf("a new user has a second step: %+v", u)
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSecond(a, []byte("sealed")) })
+	use := func(id, step int64) (ok bool) {
+		update(t, s, func(tx systemstore.Tx) (err error) { ok, err = tx.UseSecondStep(id, step); return err })
+		return ok
+	}
+	if !use(a, 100) || use(a, 100) || use(a, 99) || !use(a, 101) {
+		t.Error("a code's time step is not taken once, in order")
+	}
+	if u := user(a); string(u.Second) != "sealed" || u.SecondStep != 101 {
+		t.Errorf("after codes: %+v", u)
+	}
+	var byName systemstore.User
+	view(t, s, func(tx systemstore.Tx) (err error) { byName, err = tx.UserByName("a"); return err })
+	if string(byName.Second) != "sealed" {
+		t.Error("the user by name lacks the second step")
+	}
+	// A new secret starts the steps again; nil removes it.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSecond(a, []byte("again")) })
+	if u := user(a); string(u.Second) != "again" || u.SecondStep != 0 || !use(a, 50) {
+		t.Errorf("a new secret: %+v", u)
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserSecond(a, nil) })
+	if u := user(a); len(u.Second) != 0 {
+		t.Errorf("removed: %+v", u)
+	}
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetUserSecond(999, []byte("x")) }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a missing user's second step: %v", err)
+	}
+
+	// Recovery codes.
+	left := func(id int64) (n int) {
+		view(t, s, func(tx systemstore.Tx) (err error) { n, err = tx.RecoveryCodesLeft(id); return err })
+		return n
+	}
+	useCode := func(id int64, h string) (ok bool) {
+		update(t, s, func(tx systemstore.Tx) (err error) { ok, err = tx.UseRecoveryCode(id, []byte(h), t0); return err })
+		return ok
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.SetRecoveryCodes(a, [][]byte{[]byte("c1"), []byte("c2"), []byte("c3")})
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetRecoveryCodes(b, [][]byte{[]byte("c9")}) })
+	if left(a) != 3 || left(b) != 1 {
+		t.Fatalf("codes left: %d, %d", left(a), left(b))
+	}
+	if !useCode(a, "c2") || useCode(a, "c2") || useCode(a, "c9") || useCode(a, "nope") {
+		t.Error("a recovery code is not used once, by its user")
+	}
+	if left(a) != 2 || left(b) != 1 {
+		t.Errorf("codes left after one: %d, %d", left(a), left(b))
+	}
+	// New codes replace the old.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetRecoveryCodes(a, [][]byte{[]byte("n1")}) })
+	if left(a) != 1 || useCode(a, "c1") || !useCode(a, "n1") {
+		t.Error("new recovery codes did not replace the old")
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetRecoveryCodes(b, nil) })
+	if left(b) != 0 {
+		t.Error("removing recovery codes left some")
+	}
+	// A user's codes go with them.
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetRecoveryCodes(b, [][]byte{[]byte("c9")}) })
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteUser(b) })
+	if left(b) != 0 {
+		t.Error("a deleted user's recovery codes are kept")
+	}
+}
+
+// appPasswords: each a user's, found by hash, listed newest first, used,
+// and removed (ADR-0058).
+func appPasswords(t *testing.T, s systemstore.Store) {
+	a := mustUser(t, s, systemstore.User{Name: "a", Hash: []byte("h"), Created: t0})
+	b := mustUser(t, s, systemstore.User{Name: "b", Hash: []byte("h"), Created: t0})
+	var laptop, phone int64
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		if laptop, err = tx.CreateAppPassword(systemstore.AppPassword{UserID: a, Name: "laptop", Hash: []byte("h1"), Created: t0}); err != nil {
+			return err
+		}
+		phone, err = tx.CreateAppPassword(systemstore.AppPassword{UserID: a, Name: "phone", Hash: []byte("h2"), Created: t0.Add(time.Minute)})
+		return err
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateAppPassword(systemstore.AppPassword{UserID: b, Name: "same", Hash: []byte("h1"), Created: t0})
+		return err
+	}); !errors.Is(err, systemstore.ErrExists) {
+		t.Errorf("a second app password with the same hash: %v", err)
+	}
+	var list []systemstore.AppPassword
+	view(t, s, func(tx systemstore.Tx) (err error) { list, err = tx.AppPasswords(a); return err })
+	if len(list) != 2 || list[0].ID != phone || list[1].Name != "laptop" || !list[1].Created.Equal(t0) || !list[1].Used.IsZero() {
+		t.Fatalf("a's app passwords: %+v", list)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		if p, err := tx.AppPasswordByHash(a, []byte("h1")); err != nil || p.ID != laptop || p.UserID != a {
+			t.Errorf("by hash: %+v, %v", p, err)
+		}
+		if _, err := tx.AppPasswordByHash(b, []byte("h1")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("another user's app password by hash: %v", err)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.TouchAppPassword(laptop, t0.Add(time.Hour), "192.0.2.7") })
+	view(t, s, func(tx systemstore.Tx) error {
+		p, err := tx.AppPasswordByHash(a, []byte("h1"))
+		if err != nil || !p.Used.Equal(t0.Add(time.Hour)) || p.Address != "192.0.2.7" {
+			t.Errorf("after a use: %+v, %v", p, err)
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.DeleteAppPassword(b, laptop) }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("deleting another user's app password: %v", err)
+	}
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteAppPassword(a, laptop) })
+	view(t, s, func(tx systemstore.Tx) (err error) { list, err = tx.AppPasswords(a); return err })
+	if len(list) != 1 || list[0].ID != phone {
+		t.Errorf("after deleting one: %+v", list)
+	}
+	// A user's app passwords go with them.
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteUser(a) })
+	view(t, s, func(tx systemstore.Tx) (err error) { list, err = tx.AppPasswords(a); return err })
+	if len(list) != 0 {
+		t.Errorf("a deleted user's app passwords are kept: %+v", list)
 	}
 }
 
@@ -1213,6 +1352,19 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if err := tx.SetUserSMB(bob, []byte("sealed-nt")); err != nil {
 			return err
 		}
+		alice, err := tx.UserByName("alice")
+		if err != nil {
+			return err
+		}
+		if err := tx.SetUserSecond(alice.ID, []byte("sealed-secret")); err != nil {
+			return err
+		}
+		if err := tx.SetRecoveryCodes(alice.ID, [][]byte{[]byte("code")}); err != nil {
+			return err
+		}
+		if _, err := tx.CreateAppPassword(systemstore.AppPassword{UserID: alice.ID, Name: "laptop", Hash: []byte("app"), Created: t0}); err != nil {
+			return err
+		}
 		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKBOB", UserID: bob, Name: "laptop", Secret: []byte("sealed"), Created: t0}); err != nil {
 			return err
 		}
@@ -1232,7 +1384,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 			Machines: []systemstore.DiskMachine{{Host: "nqn.2014-08.org.nvmexpress:uuid:aaaa", Network: "10.0.0.7/32"}}}); err != nil {
 			return err
 		}
-		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
+		_, err = tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
 			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true})
 		return err
 	})
@@ -1260,6 +1412,13 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		a, err := tx.UserByIdentity("https://idp", "s1")
 		if err != nil || a.Name != "alice" || !a.Admin {
 			t.Errorf("merged identity link = %+v, %v", a, err)
+		}
+		// A second step and app passwords stay behind: sealed with the other
+		// node's key (ADR-0058).
+		left, _ := tx.RecoveryCodesLeft(a.ID)
+		apps, _ := tx.AppPasswords(a.ID)
+		if len(a.Second) != 0 || left != 0 || len(apps) != 0 {
+			t.Errorf("merged a second step (%q), %d recovery codes, %d app passwords", a.Second, left, len(apps))
 		}
 		if b, _ := tx.UserByName("bob"); string(b.Hash) != "local" {
 			t.Errorf("an existing user was overwritten: %+v", b)

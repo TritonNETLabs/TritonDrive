@@ -238,6 +238,28 @@ var migrations = []string{
 		last    INTEGER NOT NULL,
 		PRIMARY KEY (user_id, place)
 	) WITHOUT ROWID;`,
+
+	// 15: a second sign-in step (ADR-0058): the sealed secret of each
+	// user's authenticator app and the last code's time step, their
+	// recovery codes, and app passwords for WebDAV and SFTP.
+	`ALTER TABLE users ADD COLUMN second BLOB;
+	ALTER TABLE users ADD COLUMN second_step INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE recovery_codes (
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		hash    BLOB    NOT NULL,
+		used    INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (user_id, hash)
+	) WITHOUT ROWID;
+	CREATE TABLE app_passwords (
+		id      INTEGER PRIMARY KEY,
+		user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		name    TEXT    NOT NULL,
+		hash    BLOB    NOT NULL UNIQUE,
+		created INTEGER NOT NULL,
+		used    INTEGER NOT NULL DEFAULT 0,
+		address TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX app_passwords_user ON app_passwords (user_id);`,
 }
 
 // Store is the SQLite system store.
@@ -354,7 +376,8 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			return err
 		}
 		// SMB passwords and S3 keys stay behind: making new ones takes a
-		// click.
+		// click. So do second sign-in steps and app passwords (ADR-0058):
+		// the secrets are sealed with the other node's key.
 		if version >= 4 {
 			// Groups as users: a group here holding an imported id gives it
 			// up, marked for a new one by a negative id.
@@ -556,14 +579,16 @@ func (t *txn) PutLock(protocol, key string, data []byte) error {
 
 // ---- Users ------------------------------------------------------------------------
 
-const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key, u.service`
+const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key, u.service,
+	u.second, u.second_step`
 
 type scanner interface{ Scan(...any) error }
 
 func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
 	var u systemstore.User
 	var created int64
-	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key, &u.Service}, extra...)...)
+	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key, &u.Service,
+		&u.Second, &u.SecondStep}, extra...)...)
 	u.Created = fromNS(created)
 	return u, err
 }
@@ -1025,6 +1050,106 @@ func (t *txn) AddPlaces(userID int64, places []string, at, forget time.Time) err
 	}
 	_, err := t.exec(`DELETE FROM sign_in_places WHERE user_id = ? AND last < ?`, userID, ns(forget))
 	return err
+}
+
+// ---- A second sign-in step and app passwords (ADR-0058) ---------------------------
+
+func (t *txn) SetUserSecond(id int64, sealed []byte) error {
+	var s any
+	if len(sealed) > 0 {
+		s = sealed
+	}
+	res, err := t.exec(`UPDATE users SET second = ?, second_step = 0 WHERE id = ?`, s, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) UseSecondStep(id, step int64) (bool, error) {
+	res, err := t.exec(`UPDATE users SET second_step = ? WHERE id = ? AND second_step < ?`, step, id, step)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (t *txn) SetRecoveryCodes(userID int64, hashes [][]byte) error {
+	if _, err := t.exec(`DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if _, err := t.exec(`INSERT INTO recovery_codes (user_id, hash) VALUES (?, ?)`, userID, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *txn) UseRecoveryCode(userID int64, hash []byte, at time.Time) (bool, error) {
+	res, err := t.exec(`UPDATE recovery_codes SET used = ? WHERE user_id = ? AND hash = ? AND used = 0`, max(ns(at), 1), userID, hash)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+func (t *txn) RecoveryCodesLeft(userID int64) (int, error) {
+	var n int
+	err := t.row(`SELECT COUNT(*) FROM recovery_codes WHERE user_id = ? AND used = 0`, userID).Scan(&n)
+	return n, err
+}
+
+const appPasswordCols = `id, user_id, name, hash, created, used, address`
+
+func scanAppPassword(sc scanner) (systemstore.AppPassword, error) {
+	var p systemstore.AppPassword
+	var created, used int64
+	err := sc.Scan(&p.ID, &p.UserID, &p.Name, &p.Hash, &created, &used, &p.Address)
+	p.Created, p.Used = fromNS(created), fromNS(used)
+	return p, err
+}
+
+func (t *txn) CreateAppPassword(p systemstore.AppPassword) (int64, error) {
+	res, err := t.exec(`INSERT INTO app_passwords (user_id, name, hash, created) VALUES (?, ?, ?, ?)`, p.UserID, p.Name, p.Hash, ns(p.Created))
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: app password", systemstore.ErrExists)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (t *txn) AppPasswords(userID int64) ([]systemstore.AppPassword, error) {
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT `+appPasswordCols+` FROM app_passwords WHERE user_id = ? ORDER BY created DESC, id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.AppPassword
+	for rows.Next() {
+		p, err := scanAppPassword(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) AppPasswordByHash(userID int64, hash []byte) (systemstore.AppPassword, error) {
+	p, err := scanAppPassword(t.row(`SELECT `+appPasswordCols+` FROM app_passwords WHERE user_id = ? AND hash = ?`, userID, hash))
+	return p, notFound(err, "app password")
+}
+
+func (t *txn) TouchAppPassword(id int64, used time.Time, address string) error {
+	res, err := t.exec(`UPDATE app_passwords SET used = ?, address = ? WHERE id = ?`, ns(used), address, id)
+	return mustAffect(res, err, "app password %d", id)
+}
+
+func (t *txn) DeleteAppPassword(userID, id int64) error {
+	res, err := t.exec(`DELETE FROM app_passwords WHERE user_id = ? AND id = ?`, userID, id)
+	return mustAffect(res, err, "app password %d", id)
 }
 
 // ---- Accounts ---------------------------------------------------------------------

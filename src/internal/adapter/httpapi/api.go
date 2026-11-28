@@ -73,6 +73,9 @@ func (a *API) Handler() http.Handler {
 	open("GET /api/state", a.state)
 	open("POST /api/setup", a.setup)
 	open("POST /api/login", a.login)
+	// A second sign-in step (ADR-0058).
+	open("POST /api/login/code", a.loginCode)
+	open("POST /api/login/setup", a.loginSetup)
 	open("POST /api/logout", a.logout)
 	open("POST /api/unlock", a.unlock)
 	open("GET /api/auth/oidc/start", a.startSSO)
@@ -92,6 +95,15 @@ func (a *API) Handler() http.Handler {
 	user("GET /api/me/sessions", a.mySessions)
 	user("DELETE /api/me/sessions/{id}", a.signOutSession)
 	user("POST /api/me/sessions/sign-out-others", a.signOutElsewhere)
+	// A second sign-in step, and app passwords (ADR-0058).
+	user("GET /api/me/second-step", a.mySecondStep)
+	user("POST /api/me/second-step/start", a.startSecondStep)
+	user("POST /api/me/second-step/confirm", a.confirmSecondStep)
+	user("POST /api/me/second-step/off", a.turnOffSecondStep)
+	user("POST /api/me/second-step/recovery-codes", a.newRecoveryCodes)
+	user("GET /api/me/app-passwords", a.appPasswords)
+	user("POST /api/me/app-passwords", a.createAppPassword)
+	user("DELETE /api/me/app-passwords/{id}", a.deleteAppPassword)
 	// A share's files, as its user sees them (ADR-0051).
 	user("GET /api/me/files/{share}", a.inShare(a.list))
 	user("DELETE /api/me/files/{share}", a.inShare(a.remove))
@@ -159,6 +171,7 @@ func (a *API) Handler() http.Handler {
 	auth("PATCH /api/users/{name}", a.patchUser)
 	auth("DELETE /api/users/{name}", a.deleteUser)
 	auth("POST /api/users/{name}/sign-out", a.signOutUser)
+	auth("POST /api/users/{name}/second-step/off", a.turnOffSecondStepFor)
 	auth("POST /api/users/{name}/smb-password", a.userSMBPassword)
 	auth("DELETE /api/users/{name}/smb-password", a.clearUserSMBPassword)
 	auth("GET /api/users/{name}/s3-keys", a.userS3Keys)
@@ -211,6 +224,8 @@ func (a *API) Handler() http.Handler {
 
 	auth("GET /api/sign-in-protection", a.signInProtection)
 	auth("POST /api/sign-in-protection/unblock", a.unblock)
+	auth("GET /api/settings/second-step", a.secondStepSetting)
+	auth("PUT /api/settings/second-step", a.setSecondStepSetting)
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
@@ -310,6 +325,8 @@ func status(err error) (int, string) {
 	switch {
 	case errors.As(err, &tooMany):
 		return http.StatusTooManyRequests, "too_many"
+	case errors.Is(err, server.ErrStartAgain):
+		return http.StatusUnauthorized, "start_again"
 	case errors.Is(err, server.ErrLocked):
 		return http.StatusServiceUnavailable, "node_locked"
 	case errors.Is(err, server.ErrNoPool):
@@ -466,6 +483,13 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusUnauthorized, "denied", "wrong user name or password")
 		return
 	}
+	// The password was right; a code is still needed (ADR-0058). No
+	// cookies yet: /api/login/code sets them.
+	var need *server.NeedSecondStep
+	if errors.As(err, &need) {
+		reply(w, http.StatusOK, stepOf(need))
+		return
+	}
 	if err != nil {
 		a.fail(w, r, err)
 		return
@@ -487,10 +511,15 @@ type unlockReply struct {
 	Locked bool         `json:"locked"`
 	Error  string       `json:"error,omitempty"`
 	User   *server.User `json:"user,omitempty"`
+	// Next and Pending are set when the password unlocked the node and a
+	// second step's code is still needed to sign in (ADR-0058): as for
+	// /api/login.
+	Next    string `json:"next,omitempty"`
+	Pending string `json:"pending,omitempty"`
 }
 
 // unlock unlocks the node (ADR-0049). An administrator's password signs
-// them in too.
+// them in too: after their code, with a second step (ADR-0058).
 func (a *API) unlock(w http.ResponseWriter, r *http.Request) {
 	var body unlockRequest
 	if !decode(w, r, &body) {
@@ -505,6 +534,11 @@ func (a *API) unlock(w http.ResponseWriter, r *http.Request) {
 		var browser *http.Cookie
 		r, browser = a.withBrowser(r)
 		tok, out.User, err = a.S.UnlockWithPassword(r.Context(), body.Username, body.Password)
+		var need *server.NeedSecondStep
+		if errors.As(err, &need) {
+			step := stepOf(need)
+			out.Next, out.Pending, err = step.Next, step.Pending, nil
+		}
 		if tok != "" {
 			a.setCookie(w, tok, 0)
 			http.SetCookie(w, browser)
