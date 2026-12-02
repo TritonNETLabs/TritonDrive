@@ -155,6 +155,7 @@ describe("Changing your password", () => {
     const calls = fakeServer({
       "GET /api/me/s3-keys": [],
       "GET /api/me/sessions": [],
+      "GET /api/me/activity": [],
       "GET /api/me/second-step": { on: false, recovery_left: 0, required: false },
       "GET /api/me/app-passwords": [],
       "POST /api/me/password": () => (++tries === 1 ? apiError(403, "Your current password is wrong.", "denied") : bob),
@@ -188,7 +189,7 @@ describe("Changing your password", () => {
   });
 
   it("isn't offered where people sign in through an identity provider", () => {
-    fakeServer({ "GET /api/me/sessions": [] });
+    fakeServer({ "GET /api/me/sessions": [], "GET /api/me/activity": [] });
     render(<Settings user={{ ...bob, sso: true }} signIn={{ password: false, sso: "authentik" }} onSignOut={() => {}} />);
     expect(screen.queryByRole("button", { name: "Change password" })).not.toBeInTheDocument();
   });

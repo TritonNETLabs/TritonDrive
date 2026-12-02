@@ -276,6 +276,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeSecondStepAppPasswords` (`secondstep_test.go`) | Before the step, the user's password and an app password both sign in over WebDAV and SFTP. With the step on, only the app password does; it doesn't sign in to the web app; the list shows when and where it was used. Deleted, WebDAV and SFTP refuse it at once |
 | `TestSmokeSecondStepRequired` (`secondstep_test.go`) | An administrator requires a step of everyone: a user without one adds it right after their password -- the QR code, the first code, ten recovery codes -- and can't turn it off. With the requirement off they keep it |
 | `TestSmokeSignInSessions` (`signins_test.go`) | Signed in on a laptop (IPv4, Firefox) and a phone (IPv6, Safari): the list shows both with their address and browser; the laptop signs the phone out, then every other browser; an administrator signs the user out everywhere |
+| `TestSmokeAuditLog` (`audit_test.go`) | An administrator adds a user and a share for them; the user signs in from a browser and changes their password (ADR-0059). The activity log shows each, the newest first, with who, the address, how and the browser, and who may use the share; the CSV download has the same rows and no password. The user sees their own account's activity, not the share, and can't read the log |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Sign-in protection** (`signins_test.go`; ADR-0057). The runner is the
@@ -292,6 +293,10 @@ secret TritonDrive gives. A code is taken once, so the app waits for the
 next 30 seconds when it used both it can. Requiring a step of everyone
 doesn't sign anyone out, so the bench's own sessions go on; the scenario
 sets it back to nobody when it ends.
+
+**The activity log** (`audit_test.go`; ADR-0059) keeps a year, so the
+scenario reads only the entries made since it started: earlier runs'
+are left out.
 
 **Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
 client: nvme-cli in the client container and the `nvme-tcp` module in the

@@ -178,7 +178,8 @@ Bottom up, and resist adding adapters early:
    synced writes logged, not re-encrypted ✅ (ADR-0054); NFSv3 handling a
    connection's requests at once ✅ (ADR-0055); disks over NVMe/TCP ✅
    (ADR-0056); sign-in protection and sessions ✅ (ADR-0057); a second
-   sign-in step and app passwords ✅ (ADR-0058).
+   sign-in step and app passwords ✅ (ADR-0058); an activity log ✅
+   (ADR-0059).
    Next: a server database driver.
 
 The milestone that proves the foundation: write a file, destroy a backend, read

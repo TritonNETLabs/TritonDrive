@@ -39,6 +39,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("SignInPlaces", func(t *testing.T) { signInPlaces(t, store(t)) })
 	t.Run("SecondStep", func(t *testing.T) { secondStep(t, store(t)) })
 	t.Run("AppPasswords", func(t *testing.T) { appPasswords(t, store(t)) })
+	t.Run("Audit", func(t *testing.T) { audit(t, store(t)) })
 	t.Run("Accounts", func(t *testing.T) { accounts(t, store(t)) })
 	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
@@ -522,6 +523,75 @@ func appPasswords(t *testing.T, s systemstore.Store) {
 	if len(list) != 0 {
 		t.Errorf("a deleted user's app passwords are kept: %+v", list)
 	}
+}
+
+// audit: entries listed newest first, picked by who, area, whom, text
+// and time, a page at a time, and the old ones removed (ADR-0059).
+func audit(t *testing.T, s systemstore.Store) {
+	entries := []systemstore.AuditEntry{
+		{Time: t0, By: "admin", Address: "192.0.2.1", Protocol: "web", Agent: "Firefox", Area: "users", Action: "user.add",
+			Text: "Added user alice.", About: "alice", Changes: `[{"what":"Administrator","to":"no"}]`},
+		{Time: t0.Add(time.Minute), By: "alice", Address: "192.0.2.7", Protocol: "web", Area: "sign-ins", Action: "sign-in",
+			Text: "Signed in.", About: "alice"},
+		{Time: t0.Add(2 * time.Minute), By: "admin", Protocol: "web", Area: "shares", Action: "share.add", Text: "Added share Photos."},
+		{Time: t0.Add(3 * time.Minute), Area: "volumes", Action: "volume.renamed", Text: "Finished renaming volume family."},
+	}
+	ids := make([]int64, len(entries))
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		for i, e := range entries {
+			if ids[i], err = tx.AddAudit(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	pick := func(f systemstore.AuditFilter) []int64 {
+		t.Helper()
+		var got []systemstore.AuditEntry
+		view(t, s, func(tx systemstore.Tx) (err error) { got, err = tx.Audit(f); return err })
+		out := []int64{}
+		for _, e := range got {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	same := func(what string, got []int64, want ...int64) {
+		t.Helper()
+		if fmt.Sprint(got) != fmt.Sprint(append([]int64{}, want...)) {
+			t.Errorf("%s: %v, want %v", what, got, want)
+		}
+	}
+	var all []systemstore.AuditEntry
+	view(t, s, func(tx systemstore.Tx) (err error) { all, err = tx.Audit(systemstore.AuditFilter{}); return err })
+	if len(all) != 4 || all[3].ID != ids[0] {
+		t.Fatalf("every entry: %+v", all)
+	}
+	want := entries[0]
+	want.ID = ids[0]
+	if got := all[3]; !got.Time.Equal(t0) || got.By != want.By || got.Address != want.Address || got.Protocol != want.Protocol ||
+		got.Agent != want.Agent || got.Area != want.Area || got.Action != want.Action || got.Text != want.Text ||
+		got.About != want.About || got.Changes != want.Changes {
+		t.Errorf("an entry read back: %+v, want %+v", got, want)
+	}
+	same("by admin", pick(systemstore.AuditFilter{By: "admin"}), ids[2], ids[0])
+	same("in shares", pick(systemstore.AuditFilter{Area: "shares"}), ids[2])
+	same("alice's", pick(systemstore.AuditFilter{Mine: "alice"}), ids[1], ids[0])
+	same("photos, in any case", pick(systemstore.AuditFilter{Search: "PHOTOS"}), ids[2])
+	same("an address", pick(systemstore.AuditFilter{Search: "192.0.2.7"}), ids[1])
+	same("a change", pick(systemstore.AuditFilter{Search: "administrator"}), ids[0])
+	same("a time", pick(systemstore.AuditFilter{Since: t0.Add(time.Minute), Until: t0.Add(3 * time.Minute)}), ids[2], ids[1])
+	same("a page", pick(systemstore.AuditFilter{Limit: 2}), ids[3], ids[2])
+	same("the next page", pick(systemstore.AuditFilter{Before: ids[2], Limit: 2}), ids[1], ids[0])
+	same("nothing", pick(systemstore.AuditFilter{By: "bob"}))
+	var n int64
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		n, err = tx.DeleteAuditBefore(t0.Add(2 * time.Minute))
+		return err
+	})
+	if n != 2 {
+		t.Errorf("removed %d old entries, want 2", n)
+	}
+	same("after removing old ones", pick(systemstore.AuditFilter{}), ids[3], ids[2])
 }
 
 func accounts(t *testing.T, s systemstore.Store) {
@@ -1365,6 +1435,9 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		if _, err := tx.CreateAppPassword(systemstore.AppPassword{UserID: alice.ID, Name: "laptop", Hash: []byte("app"), Created: t0}); err != nil {
 			return err
 		}
+		if _, err := tx.AddAudit(systemstore.AuditEntry{Time: t0, By: "alice", Area: "sign-ins", Action: "sign-in", Text: "Signed in."}); err != nil {
+			return err
+		}
 		if err := tx.CreateS3Key(systemstore.S3Key{AccessKey: "TDKBOB", UserID: bob, Name: "laptop", Secret: []byte("sealed"), Created: t0}); err != nil {
 			return err
 		}
@@ -1419,6 +1492,10 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		apps, _ := tx.AppPasswords(a.ID)
 		if len(a.Second) != 0 || left != 0 || len(apps) != 0 {
 			t.Errorf("merged a second step (%q), %d recovery codes, %d app passwords", a.Second, left, len(apps))
+		}
+		// So does the audit log (ADR-0059).
+		if es, _ := tx.Audit(systemstore.AuditFilter{}); len(es) != 0 {
+			t.Errorf("merged the audit log: %+v", es)
 		}
 		if b, _ := tx.UserByName("bob"); string(b.Hash) != "local" {
 			t.Errorf("an existing user was overwritten: %+v", b)

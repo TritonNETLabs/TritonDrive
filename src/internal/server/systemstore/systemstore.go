@@ -280,6 +280,42 @@ type LoginLink struct {
 	Expires   time.Time
 }
 
+// AuditEntry is one change in the audit log (ADR-0059).
+type AuditEntry struct {
+	ID   int64
+	Time time.Time
+	// By is who made the change: a user's or a service account's name;
+	// "" for TritonDrive itself and the command line.
+	By string
+	// Address, Protocol and Agent say where from: "web", "cli" and so on;
+	// all "" for TritonDrive's own work.
+	Address  string
+	Protocol string
+	Agent    string
+	Area     string // sign-ins, users, shares, volumes, disks, storage, security, alerts
+	Action   string // a code for scripts, such as share.add
+	Text     string // a plain sentence
+	About    string // the user it is about, if any
+	Changes  string // what changed, as JSON; "" for nothing more
+}
+
+// AuditFilter picks audit entries. Zero fields pick every entry.
+type AuditFilter struct {
+	By   string
+	Area string
+	// Mine picks entries made by or about this user.
+	Mine string
+	// Search picks entries with this text, in any case, in the sentence,
+	// who, whom, the address or the changes.
+	Search string
+	// Since (inclusive) and Until (exclusive) bound the time.
+	Since, Until time.Time
+	// Before picks entries older than this id: the next page.
+	Before int64
+	// Limit caps how many are returned; 0 returns all.
+	Limit int
+}
+
 // Tx is one unit of work. Methods of a View that change something fail.
 // Lookups of something missing return an error wrapping ErrNotFound;
 // creating something that clashes with an existing record, ErrExists.
@@ -469,6 +505,14 @@ type Tx interface {
 	TakeSSOState(state string) (SSOState, error)
 	PutLoginLink(l LoginLink, now time.Time) error
 	TakeLoginLink(tokenHash []byte) (LoginLink, error)
+
+	// The audit log (ADR-0059). AddAudit appends an entry and returns its
+	// id; Audit lists entries, the newest first; DeleteAuditBefore removes
+	// those older than t and says how many. Entries stay on this node: an
+	// export carries them, but a merge leaves them out.
+	AddAudit(e AuditEntry) (int64, error)
+	Audit(f AuditFilter) ([]AuditEntry, error)
+	DeleteAuditBefore(t time.Time) (int64, error)
 }
 
 // Store is the system store. It is safe for concurrent use.

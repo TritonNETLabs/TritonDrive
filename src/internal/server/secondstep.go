@@ -233,7 +233,7 @@ func (s *Server) FinishSignIn(ctx context.Context, pending, code string) (string
 	if err := s.refuseGuessing(ctx, p.name, guess); err != nil {
 		return "", User{}, nil, err
 	}
-	ok, codes, err := s.takeCode(ctx, p, code)
+	ok, codes, how, err := s.takeCode(ctx, p, code)
 	if err != nil {
 		return "", User{}, nil, err
 	}
@@ -271,52 +271,53 @@ func (s *Server) FinishSignIn(ctx context.Context, pending, code string) (string
 		return "", User{}, nil, err
 	}
 	s.signedIn(ctx, p.name, password)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in", Text: "Signed in with a password and " + how + ".", By: p.name})
 	return tok, u, codes, nil
 }
 
 // takeCode checks a sign-in's code: a code of the person's app, taken
 // once, or a recovery code; while setting up, the first code of the new
-// secret, which turns the step on.
-func (s *Server) takeCode(ctx context.Context, p *pendingSignIn, code string) (bool, []string, error) {
+// secret, which turns the step on. how says which, for the audit log.
+func (s *Server) takeCode(ctx context.Context, p *pendingSignIn, code string) (ok bool, codes []string, how string, err error) {
 	now := s.now()
+	const fromApp = "a code from the app"
 	if p.setup {
 		s.second.mu.Lock()
 		secret := p.secret
 		s.second.mu.Unlock()
 		if secret == nil {
-			return false, nil, fmt.Errorf("%w: add TritonDrive to your app first", ErrInvalid)
+			return false, nil, "", fmt.Errorf("%w: add TritonDrive to your app first", ErrInvalid)
 		}
 		step, ok := totp.Check(secret, code, now, 0)
 		if !ok {
-			return false, nil, nil
+			return false, nil, "", nil
 		}
 		codes, err := s.turnOn(ctx, p.user, secret, step)
-		return err == nil, codes, err
+		return err == nil, codes, fromApp, err
 	}
 	var u systemstore.User
 	if err := s.view(ctx, func(tx systemstore.Tx) (err error) { u, err = tx.UserByID(p.user); return err }); err != nil {
-		return false, nil, err
+		return false, nil, "", err
 	}
 	if len(u.Second) == 0 {
 		// Turned off meanwhile, by them or an administrator.
-		return false, nil, plainError{"Your second step was turned off. Sign in again.", ErrStartAgain}
+		return false, nil, "", plainError{"Your second step was turned off. Sign in again.", ErrStartAgain}
 	}
 	if _, isCode := totp.Normal(code); isCode {
 		secret, err := s.unseal(ctx, u.Second)
 		if err != nil {
-			return false, nil, err
+			return false, nil, "", err
 		}
 		defer clear(secret)
 		step, ok := totp.Check(secret, code, now, u.SecondStep)
 		if !ok {
-			return false, nil, nil
+			return false, nil, "", nil
 		}
 		err = s.update(ctx, func(tx systemstore.Tx) (err error) { ok, err = tx.UseSecondStep(u.ID, step); return err })
-		return ok, nil, err
+		return ok, nil, fromApp, err
 	}
-	var ok bool
 	var left int
-	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+	err = s.update(ctx, func(tx systemstore.Tx) (err error) {
 		if ok, err = tx.UseRecoveryCode(u.ID, recoveryHash(code), now); err != nil || !ok {
 			return err
 		}
@@ -326,7 +327,7 @@ func (s *Server) takeCode(ctx context.Context, p *pendingSignIn, code string) (b
 	if ok {
 		s.log.Info("a user signed in with a recovery code", "user", u.Name, "left", left)
 	}
-	return ok, nil, err
+	return ok, nil, "a recovery code, with " + count(left, "code", "codes") + " left", err
 }
 
 // turnOn turns a user's second step on with secret, whose code of step
@@ -358,6 +359,7 @@ func (s *Server) turnOn(ctx context.Context, user int64, secret []byte, step int
 	// Their own password stops working over WebDAV and SFTP at once.
 	s.forget(name)
 	s.log.Info("a user turned on a second sign-in step", "user", name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "second-step.on", Text: "Turned on a second sign-in step, with an authenticator app.", By: name})
 	return codes, nil
 }
 
@@ -542,6 +544,7 @@ func (s *Server) TurnOffSecondStep(ctx context.Context, token, password string) 
 		return err
 	}
 	s.log.Info("a user turned off their second sign-in step", "user", u.Name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "second-step.off", Text: "Turned off their second sign-in step."})
 	return nil
 }
 
@@ -569,6 +572,7 @@ func (s *Server) NewRecoveryCodes(ctx context.Context, token, password string) (
 		return nil, err
 	}
 	s.log.Info("a user made new recovery codes", "user", u.Name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "recovery-codes.new", Text: "Made new recovery codes. The old ones stopped working."})
 	return codes, nil
 }
 
@@ -595,6 +599,7 @@ func (s *Server) TurnOffSecondStepFor(ctx context.Context, token, password, name
 	}
 	by, _ := s.Session(ctx, token)
 	s.log.Info("an administrator turned off a user's second sign-in step", "user", name, "by", by.Name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "second-step.off", Text: "Turned off " + name + "'s second sign-in step.", About: name})
 	return nil
 }
 
@@ -625,7 +630,15 @@ func (s *Server) SetSecondStepRequired(ctx context.Context, token, password, who
 	if err := s.confirm(ctx, token, password, "change who must use a second step"); err != nil {
 		return err
 	}
-	err := s.update(ctx, func(tx systemstore.Tx) error {
+	was, err := s.SecondStepRequired(ctx)
+	if err != nil {
+		return err
+	}
+	if was == who {
+		s.unchanged(ctx)
+		return nil
+	}
+	err = s.update(ctx, func(tx systemstore.Tx) error {
 		if who == RequireNobody {
 			return tx.DeleteSetting(settingSecondRequired)
 		}
@@ -636,8 +649,13 @@ func (s *Server) SetSecondStepRequired(ctx context.Context, token, password, who
 	}
 	by, _ := s.Session(ctx, token)
 	s.log.Info("who must use a second sign-in step changed", "required", who, "by", by.Name)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "second-step.required", Text: "Changed who must use a second sign-in step.",
+		Changes: []Change{{What: "Who must use a second step", From: requiredText[was], To: requiredText[who]}}})
 	return nil
 }
+
+// requiredText says who must use a second step.
+var requiredText = map[string]string{RequireNobody: "nobody", RequireAdmins: "administrators", RequireEveryone: "everyone"}
 
 // ---- App passwords ----------------------------------------------------------------
 
@@ -693,6 +711,7 @@ func (s *Server) CreateAppPassword(ctx context.Context, token, name string) (App
 		return AppPasswordInfo{}, "", err
 	}
 	s.log.Info("a user made an app password", "user", u.Name, "name", name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "app-password.add", Text: "Made app password " + name + "."})
 	return appPasswordInfo(p), pw, nil
 }
 
@@ -703,10 +722,24 @@ func (s *Server) DeleteAppPassword(ctx context.Context, token string, id int64) 
 	if err != nil {
 		return err
 	}
-	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteAppPassword(u.ID, id) }); err != nil {
+	name := ""
+	err = s.update(ctx, func(tx systemstore.Tx) error {
+		list, err := tx.AppPasswords(u.ID)
+		if err != nil {
+			return err
+		}
+		for _, p := range list {
+			if p.ID == id {
+				name = p.Name
+			}
+		}
+		return tx.DeleteAppPassword(u.ID, id)
+	})
+	if err != nil {
 		return err
 	}
 	s.forget(u.Name)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "app-password.delete", Text: "Deleted app password " + name + "."})
 	return nil
 }
 

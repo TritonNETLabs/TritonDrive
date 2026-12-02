@@ -260,6 +260,24 @@ var migrations = []string{
 		address TEXT    NOT NULL DEFAULT ''
 	);
 	CREATE INDEX app_passwords_user ON app_passwords (user_id);`,
+
+	// 16: the audit log (ADR-0059): who changed what, and when.
+	`CREATE TABLE audit (
+		id       INTEGER PRIMARY KEY,
+		time     INTEGER NOT NULL,
+		by_name  TEXT    NOT NULL DEFAULT '',
+		address  TEXT    NOT NULL DEFAULT '',
+		protocol TEXT    NOT NULL DEFAULT '',
+		agent    TEXT    NOT NULL DEFAULT '',
+		area     TEXT    NOT NULL,
+		action   TEXT    NOT NULL,
+		text     TEXT    NOT NULL,
+		about    TEXT    NOT NULL DEFAULT '',
+		changes  TEXT    NOT NULL DEFAULT ''
+	);
+	CREATE INDEX audit_time ON audit (time);
+	CREATE INDEX audit_by ON audit (by_name, id);
+	CREATE INDEX audit_about ON audit (about, id);`,
 }
 
 // Store is the SQLite system store.
@@ -1685,4 +1703,78 @@ func (t *txn) TakeLoginLink(tokenHash []byte) (systemstore.LoginLink, error) {
 	}
 	l.Expires = fromNS(expires)
 	return l, nil
+}
+
+// ---- The audit log ----------------------------------------------------------------
+
+const auditCols = `id, time, by_name, address, protocol, agent, area, action, text, about, changes`
+
+func (t *txn) AddAudit(e systemstore.AuditEntry) (int64, error) {
+	res, err := t.exec(`INSERT INTO audit (time, by_name, address, protocol, agent, area, action, text, about, changes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ns(e.Time), e.By, e.Address, e.Protocol, e.Agent, e.Area, e.Action, e.Text, e.About, e.Changes)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (t *txn) Audit(f systemstore.AuditFilter) ([]systemstore.AuditEntry, error) {
+	var where []string
+	var args []any
+	add := func(cond string, a ...any) { where, args = append(where, cond), append(args, a...) }
+	if f.By != "" {
+		add(`by_name = ?`, f.By)
+	}
+	if f.Area != "" {
+		add(`area = ?`, f.Area)
+	}
+	if f.Mine != "" {
+		add(`(by_name = ? OR about = ?)`, f.Mine, f.Mine)
+	}
+	if f.Search != "" {
+		add(`instr(lower(text || char(10) || by_name || char(10) || about || char(10) || address || char(10) || changes), lower(?)) > 0`, f.Search)
+	}
+	if !f.Since.IsZero() {
+		add(`time >= ?`, ns(f.Since))
+	}
+	if !f.Until.IsZero() {
+		add(`time < ?`, ns(f.Until))
+	}
+	if f.Before > 0 {
+		add(`id < ?`, f.Before)
+	}
+	q := `SELECT ` + auditCols + ` FROM audit`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, ` AND `)
+	}
+	q += ` ORDER BY id DESC`
+	if f.Limit > 0 {
+		q += ` LIMIT ?`
+		args = append(args, f.Limit)
+	}
+	rows, err := t.rows(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.AuditEntry
+	for rows.Next() {
+		var e systemstore.AuditEntry
+		var at int64
+		if err := rows.Scan(&e.ID, &at, &e.By, &e.Address, &e.Protocol, &e.Agent, &e.Area, &e.Action, &e.Text, &e.About, &e.Changes); err != nil {
+			return nil, err
+		}
+		e.Time = fromNS(at)
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) DeleteAuditBefore(before time.Time) (int64, error) {
+	res, err := t.exec(`DELETE FROM audit WHERE time < ?`, ns(before))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }

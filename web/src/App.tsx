@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Cloud, Database, FolderOpen, HardDrive, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
+import { Cloud, Database, FolderOpen, HardDrive, History, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
 import { api, type PoolStatus, type Security, type State } from "./api";
 import { Alert, Avatar, Button, Logo, healthToneOf, message } from "./components";
 import { formatAgo } from "./format";
@@ -15,6 +15,7 @@ import { Shares } from "./pages/Shares";
 import { Disks } from "./pages/Disks";
 import { MyShares } from "./pages/MyShares";
 import { Settings } from "./pages/Settings";
+import { Activity } from "./pages/Activity";
 import { ImportedLevel } from "./pages/Security";
 
 const nav: { group: string; items: { page: string; label: string; icon: LucideIcon }[] }[] = [
@@ -34,7 +35,13 @@ const nav: { group: string; items: { page: string; label: string; icon: LucideIc
       { page: "disks", label: "Disks", icon: HardDrive },
     ],
   },
-  { group: "System", items: [{ page: "settings", label: "Settings", icon: SettingsIcon }] },
+  {
+    group: "System",
+    items: [
+      { page: "activity", label: "Activity log", icon: History },
+      { page: "settings", label: "Settings", icon: SettingsIcon },
+    ],
+  },
 ];
 
 /** shareUserNav is the menu of people who are not administrators. */
@@ -150,6 +157,9 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       break;
     case "disks":
       page = <Disks nvmePort={state.nvme_port ?? 0} />;
+      break;
+    case "activity":
+      page = <Activity />;
       break;
     case "settings":
       page = settings;

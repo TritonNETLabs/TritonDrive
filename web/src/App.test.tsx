@@ -103,6 +103,7 @@ describe("App", () => {
       "GET /api/users": [admin],
       "GET /api/profiles": [],
       "GET /api/settings/google": { client_id: "", configured: false, redirect_url: "" }, "GET /api/settings/microsoft": { client_id: "", configured: false, redirect_url: "" },
+      "GET /api/audit": { entries: [], more: false },
     });
     render(<App />);
     await screen.findByText("Getting started");
@@ -111,6 +112,7 @@ describe("App", () => {
       ["Storage pool", "Storage pool"],
       ["Volumes", "Volumes"],
       ["Shares & users", "Shares"],
+      ["Activity log", "Activity log"],
       ["Settings", "Settings"],
     ]) {
       window.location.hash = screen.getByRole("link", { name: link }).getAttribute("href")!;
@@ -184,6 +186,7 @@ describe("App", () => {
     const sidebar = screen.getByRole("complementary", { name: "Main" });
     expect(within(sidebar).getByText("Share user")).toBeInTheDocument();
     expect(within(sidebar).queryByRole("link", { name: "Cloud accounts" })).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole("link", { name: "Activity log" })).not.toBeInTheDocument();
     expect(within(sidebar).getByRole("link", { name: "Settings" })).toBeInTheDocument();
     const card = await screen.findByRole("article", { name: "photos" });
     expect(within(card).getByText("Read only")).toBeInTheDocument();

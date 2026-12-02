@@ -200,6 +200,9 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 		res.User = toUser(u)
 		return err
 	})
+	if err == nil {
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in", Text: "Signed in with " + s.cfg.OIDC.Name + ".", By: res.User.Name})
+	}
 	return res, err
 }
 
@@ -248,10 +251,22 @@ func (s *Server) provision(ctx context.Context, id auth.Identity, admin bool) (i
 	}
 	if created {
 		s.log.Info("added a user from the identity provider", "user", name, "admin", admin)
+		kind := "user"
+		if admin {
+			kind = "administrator"
+		}
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "user.add", By: name,
+			Text: "Added " + kind + " " + name + " at their first sign-in with " + s.cfg.OIDC.Name + "."})
 	}
 	s.forget(name)
 	if roleChanged {
 		s.privateChanged(ctx) // administrators hold every private volume's key
+		text := "Made " + name + " a user, not an administrator, as " + s.cfg.OIDC.Name + " says."
+		if admin {
+			text = "Made " + name + " an administrator, as " + s.cfg.OIDC.Name + " says."
+		}
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "user.change", By: name, Text: text,
+			Changes: []Change{{What: "Administrator", From: yesNo(!admin), To: yesNo(admin)}}})
 	}
 	return uid, nil
 }
@@ -309,6 +324,7 @@ func (s *Server) SetSharePassword(ctx context.Context, user string) (string, err
 	}
 	s.forget(user)
 	s.privateChanged(ctx)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "share-password.new", Text: "Made a new share password.", Changes: []Change{{What: "Share password"}}})
 	return pw, nil
 }
 
@@ -352,7 +368,12 @@ func CreateLoginLink(ctx context.Context, at LinkTarget, user string) (string, e
 			return notAdmin(tx, user)
 		}
 		now := time.Now()
-		return tx.PutLoginLink(systemstore.LoginLink{TokenHash: sum, UserID: u.ID, Expires: now.Add(loginLinkTTL)}, now)
+		if err := tx.PutLoginLink(systemstore.LoginLink{TokenHash: sum, UserID: u.ID, Expires: now.Add(loginLinkTTL)}, now); err != nil {
+			return err
+		}
+		_, err = tx.AddAudit(auditEntry(FromCommandLine(ctx), now, Entry{Area: AreaSignIns, Action: "login-link.add",
+			Text: "Made a sign-in link for " + u.Name + " on the command line.", About: u.Name}))
+		return err
 	})
 	if err != nil {
 		return "", err
@@ -408,5 +429,6 @@ func (s *Server) UseLoginLink(ctx context.Context, token string) (string, User, 
 		return "", User{}, err
 	}
 	s.log.Warn("signed in with a login link", "user", u.Name)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in", Text: "Signed in with a sign-in link from the command line.", By: u.Name})
 	return tok, toUser(u), nil
 }

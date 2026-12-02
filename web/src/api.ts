@@ -65,6 +65,60 @@ export interface NewAppPassword extends AppPassword {
   password: string;
 }
 
+/** The parts of the activity log (ADR-0059). */
+export type AuditArea = "sign-ins" | "users" | "shares" | "volumes" | "disks" | "storage" | "security" | "alerts";
+
+/** What a change altered. A secret has neither value: it changed. */
+export interface AuditChange {
+  what: string;
+  from?: string;
+  to?: string;
+}
+
+/** An entry of the activity log: who changed what, and when. */
+export interface AuditEntry {
+  id: number;
+  time: string;
+  /** Who made the change; "" for TritonDrive itself. */
+  by: string;
+  address: string;
+  /** How: web, webdav, sftp, smb, cli (the command line on the node). */
+  protocol: string;
+  /** The browser or app. */
+  agent: string;
+  area: AuditArea;
+  /** A code for scripts, such as share.add. */
+  action: string;
+  /** A plain sentence: "Added share photos on volume family." */
+  text: string;
+  /** The user it is about, if any. */
+  about: string;
+  changes: AuditChange[];
+}
+
+/** AuditFilter picks entries of the log; since and until are times. */
+export interface AuditFilter {
+  by?: string;
+  area?: string;
+  q?: string;
+  since?: string;
+  until?: string;
+}
+
+export interface AuditPage {
+  entries: AuditEntry[];
+  /** Older entries match too: ask with before. */
+  more: boolean;
+}
+
+function auditQuery(f: AuditFilter, before?: number): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(f)) if (v) q.set(k, v);
+  if (before) q.set("before", String(before));
+  const s = q.toString();
+  return s ? "?" + s : "";
+}
+
 /** isNextStep tells a sign-in that needs a code from one that is done. */
 export function isNextStep(r: User | NextStep): r is NextStep {
   return "next" in r && "pending" in r;
@@ -971,6 +1025,10 @@ export const api = {
   /** unblock lets an address sign in again, or an account take sign-ins from anywhere again. */
   unblock: (what: { address: string } | { name: string }) => request<void>("POST", "/api/sign-in-protection/unblock", what),
   createServiceAccount: (name: string) => request<{ user: User; token: string }>("POST", "/api/service-accounts", { name }),
+  /** The activity log (ADR-0059): a page of entries, the newest first; before is the last entry's id. */
+  audit: (f: AuditFilter, before?: number) => request<AuditPage>("GET", `/api/audit${auditQuery(f, before)}`),
+  /** auditCSVURL downloads every entry the filter picks, as a spreadsheet. */
+  auditCSVURL: (f: AuditFilter) => `/api/audit.csv${auditQuery(f)}`,
   newServiceToken: (name: string) => request<{ token: string }>("POST", `/api/service-accounts/${enc(name)}/token`),
 
   groups: () => request<Group[]>("GET", "/api/groups"),
@@ -1062,6 +1120,8 @@ export const api = {
   mySessions: () => request<SessionInfo[]>("GET", "/api/me/sessions"),
   signOutSession: (id: string) => request<void>("DELETE", `/api/me/sessions/${enc(id)}`),
   signOutOthers: () => request<{ signed_out: number }>("POST", "/api/me/sessions/sign-out-others"),
+  /** myActivity lists what was done by or to the signed-in user's account in the last 30 days. */
+  myActivity: () => request<AuditEntry[]>("GET", "/api/me/activity"),
   sharePassword: () => request<{ password: string }>("POST", "/api/me/share-password"),
   smbPassword: () => request<{ password: string }>("POST", "/api/me/smb-password"),
   clearSMBPassword: () => request<void>("DELETE", "/api/me/smb-password"),

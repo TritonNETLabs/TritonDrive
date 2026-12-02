@@ -140,6 +140,7 @@ func (s *Server) Setup(ctx context.Context, name, password string) (string, User
 	if err != nil {
 		return "", User{}, err
 	}
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "setup", Text: "Set up TritonDrive, with administrator " + name + ".", By: name})
 	return s.Login(ctx, name, password)
 }
 
@@ -169,8 +170,10 @@ func (s *Server) CreateUser(ctx context.Context, name, password string, admin bo
 	}
 	if admin {
 		s.privateChanged(ctx) // administrators hold every private volume's key
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "user.add", Text: "Added administrator " + name + ".", About: name})
 	} else {
 		s.syncWays(ctx) // they may unlock the node (ADR-0049)
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "user.add", Text: "Added user " + name + ".", About: name})
 	}
 	return toUser(u), nil
 }
@@ -208,7 +211,9 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 		// keys are sealed for it again (ADR-0045).
 		key = newUserKey(*u.Password)
 	}
+	roleChanged := false
 	err := s.update(ctx, func(tx systemstore.Tx) error {
+		roleChanged = false
 		cur, err := tx.UserByName(name)
 		if err != nil {
 			return err
@@ -249,6 +254,7 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 				return err
 			}
 		}
+		roleChanged = true
 		return tx.SetUserAdmin(cur.ID, *u.Admin)
 	})
 	if err != nil {
@@ -256,16 +262,42 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 	}
 	s.forget(name)
 	s.privateChanged(ctx)
+	var said []string
+	var c changes
+	if h != nil {
+		said = append(said, "changed "+name+"'s password")
+		c.secret("Password")
+	}
+	if roleChanged {
+		if *u.Admin {
+			said = append(said, "made "+name+" an administrator")
+		} else {
+			said = append(said, "made "+name+" a user, not an administrator")
+		}
+		c.add("Administrator", yesNo(!*u.Admin), yesNo(*u.Admin))
+	}
+	if len(said) == 0 {
+		s.unchanged(ctx)
+		return nil
+	}
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "user.change", Text: sentence(strings.Join(said, ", and ")), About: name, Changes: c})
 	return nil
 }
 
 // DeleteUser removes a user and their sessions and share access. The last
 // administrator cannot be deleted.
 func (s *Server) DeleteUser(ctx context.Context, name string) error {
+	kind := "user"
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByName(name)
 		if err != nil {
 			return err
+		}
+		switch {
+		case u.Service:
+			kind = "service account"
+		case u.Admin:
+			kind = "administrator"
 		}
 		if u.Admin {
 			if n, err := tx.CountAdmins(); err != nil {
@@ -286,6 +318,7 @@ func (s *Server) DeleteUser(ctx context.Context, name string) error {
 	s.s3.forget()
 	s.changes.notify()
 	s.privateChanged(ctx)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "user.delete", Text: "Deleted " + kind + " " + name + ".", About: name})
 	return nil
 }
 
@@ -375,6 +408,8 @@ func (s *Server) Login(ctx context.Context, name, password string) (string, User
 		return "", User{}, err
 	}
 	if err := s.needsSecond(ctx, id, password); err != nil {
+		// Signed in once their code is right.
+		s.unchanged(ctx)
 		return "", User{}, err
 	}
 	s.signedInFrom(ctx, id)
@@ -383,6 +418,7 @@ func (s *Server) Login(ctx context.Context, name, password string) (string, User
 		return "", User{}, err
 	}
 	s.signedIn(ctx, u.Name, password)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in", Text: "Signed in with a password.", By: u.Name})
 	return tok, u, nil
 }
 
@@ -558,6 +594,7 @@ func (s *Server) ChangePassword(ctx context.Context, token, current, password st
 	s.forget(me.Name)
 	s.privateChanged(ctx)
 	s.log.Info("a user changed their password", "user", me.Name, "private_volume_keys", resealed)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "password.change", Text: "Changed their password.", Changes: []Change{{What: "Password"}}})
 	tok, err := s.newSession(ctx, id, kindPassword, s.now())
 	if err != nil {
 		return "", User{}, err
@@ -569,7 +606,25 @@ func (s *Server) ChangePassword(ctx context.Context, token, current, password st
 // Logout ends a session.
 func (s *Server) Logout(ctx context.Context, token string) error {
 	sum := sha256.Sum256([]byte(token))
-	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSession(sum[:]) })
+	name := ""
+	err := s.update(ctx, func(tx systemstore.Tx) error {
+		name = ""
+		if _, u, err := tx.Session(sum[:]); err == nil {
+			name = u.Name
+		} else if !errors.Is(err, systemstore.ErrNotFound) {
+			return err
+		}
+		return tx.DeleteSession(sum[:])
+	})
+	if err != nil {
+		return err
+	}
+	if name == "" {
+		s.unchanged(ctx) // signed out already
+		return nil
+	}
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-out", Text: "Signed out.", By: name})
+	return nil
 }
 
 // endOtherSessions signs out sessions made the other way, for when the

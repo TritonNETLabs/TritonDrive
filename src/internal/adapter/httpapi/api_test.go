@@ -63,7 +63,8 @@ func newEnv(t *testing.T, tweak ...func(*server.Config)) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	api := &API{S: s, Version: "test", SFTPPort: 2222, NFSPort: cfg.NFSPort, SMB: cfg.SMB, S3: cfg.S3URL, Log: cfg.Logger}
+	api := &API{S: s, Version: "test", SFTPPort: 2222, NFSPort: cfg.NFSPort, SMB: cfg.SMB, S3: cfg.S3URL, Log: cfg.Logger,
+		Unrecorded: func(p string) { t.Errorf("%s worked but wrote nothing to the audit log", p) }}
 	srv := httptest.NewServer(api.Handler())
 	t.Cleanup(srv.Close)
 	jar, _ := cookiejar.New(nil)

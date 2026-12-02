@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
@@ -43,7 +44,15 @@ func (s *Server) TakeSnapshot(ctx context.Context, volume, name string) (vfs.Sna
 	if err != nil {
 		return vfs.Snapshot{}, err
 	}
-	return f.TakeSnapshot(ctx, volume, name)
+	snap, err := f.TakeSnapshot(ctx, volume, name)
+	if err == nil {
+		label := strconv.FormatInt(snap.ID, 10)
+		if name != "" {
+			label += " (" + name + ")"
+		}
+		s.Record(ctx, Entry{Area: AreaVolumes, Action: "snapshot.add", Text: "Took snapshot " + label + " of volume " + volume + "."})
+	}
+	return snap, err
 }
 
 // DeleteSnapshot deletes a snapshot; vfs.ErrLocked while it is locked.
@@ -52,11 +61,44 @@ func (s *Server) DeleteSnapshot(ctx context.Context, volume string, id int64) er
 	if err != nil {
 		return err
 	}
+	name := snapshotName(ctx, f, volume, id)
 	if err := f.DeleteSnapshot(ctx, volume, id); err != nil {
 		return err
 	}
 	s.log.Info("deleted a volume snapshot", "volume", volume, "snapshot", id)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "snapshot.delete", Text: "Deleted snapshot " + name + " of volume " + volume + "."})
 	return nil
+}
+
+// snapshotName names a volume's snapshot for the audit log: its id, with
+// its name if it has one.
+func snapshotName(ctx context.Context, f *vfs.FS, volume string, id int64) string {
+	name := strconv.FormatInt(id, 10)
+	if list, err := f.Snapshots(ctx, volume); err == nil {
+		for _, sn := range list {
+			if sn.ID == id && sn.Name != "" {
+				name += " (" + sn.Name + ")"
+			}
+		}
+	}
+	return name
+}
+
+// RecordRestore records that path p of a volume was restored from a
+// snapshot, to the path to; replace says it replaced what was at p. The
+// file browser restores through the volume itself.
+func (s *Server) RecordRestore(ctx context.Context, volume string, snapshot int64, p, to string, replace bool) {
+	name := strconv.FormatInt(snapshot, 10)
+	if f, err := s.FS(); err == nil {
+		name = snapshotName(ctx, f, volume, snapshot)
+	}
+	text := "Restored " + p + " in volume " + volume + " from snapshot " + name
+	if replace {
+		text += ", replacing what was there."
+	} else {
+		text += ", as " + to + "."
+	}
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.restore", Text: text})
 }
 
 // SetSnapshotPolicy changes a volume's snapshot schedule.
@@ -65,12 +107,28 @@ func (s *Server) SetSnapshotPolicy(ctx context.Context, volume string, p vfs.Pol
 	if err != nil {
 		return err
 	}
+	was, err := s.volumeInfo(ctx, f, volume)
+	if err != nil {
+		return err
+	}
+	var c changes
+	n := strconv.Itoa
+	c.add("Hourly snapshots kept", n(was.Policy.Hourly), n(p.Hourly))
+	c.add("Daily snapshots kept", n(was.Policy.Daily), n(p.Daily))
+	c.add("Weekly snapshots kept", n(was.Policy.Weekly), n(p.Weekly))
+	c.add("Monthly snapshots kept", n(was.Policy.Monthly), n(p.Monthly))
+	c.add("Days each is locked", n(was.Policy.LockDays), n(p.LockDays))
+	if len(c) == 0 {
+		s.unchanged(ctx)
+		return nil
+	}
 	defer s.access.changed()
 	if err := f.SetPolicy(ctx, volume, p); err != nil {
 		return err
 	}
 	s.log.Info("changed a volume's snapshot schedule", "volume", volume, "hourly", p.Hourly, "daily", p.Daily,
 		"weekly", p.Weekly, "monthly", p.Monthly, "lock_days", p.LockDays)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.snapshots", Text: "Changed volume " + volume + "'s snapshot schedule.", Changes: c})
 	return nil
 }
 

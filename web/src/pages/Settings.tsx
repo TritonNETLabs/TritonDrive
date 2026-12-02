@@ -1,8 +1,9 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { AppWindow, Bell, Cloud, Cloudy, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
+import { AppWindow, Bell, Cloud, Cloudy, History, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
+import { MyActivity } from "./Activity";
 import { AlertSettings } from "./Alerts";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
@@ -207,6 +208,9 @@ export function Settings({
         )}
         <Section icon={LogOut} title="Where you're signed in" subtitle="Browsers signed in as you. Sign out any you don't know or no longer use.">
           <Sessions user={user} signIn={signIn} onSignOut={onSignOut} />
+        </Section>
+        <Section icon={History} title="Recent activity on your account" subtitle="What you did in the last 30 days, and the changes an administrator made to your account.">
+          <MyActivity user={user} />
         </Section>
       </div>
     </>

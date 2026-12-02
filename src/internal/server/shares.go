@@ -201,7 +201,52 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	}
 	s.changes.notify()
 	s.privateChanged(ctx)
+	c := shareChanges(systemstore.Share{}, systemstore.Share{Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access),
+		NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait})
+	for i := range c {
+		c[i].From = ""
+	}
+	s.Record(ctx, Entry{Area: AreaShares, Action: "share.add", Text: "Added share " + req.Name + " on volume " + req.Volume + ".", Changes: c})
 	return s.Share(ctx, req.Name)
+}
+
+// shareChanges says what differs between two versions of a share.
+func shareChanges(was, now systemstore.Share) changes {
+	access := func(as []systemstore.Access) string {
+		var out []string
+		for _, a := range as {
+			if a.Writable {
+				out = append(out, a.User+" (read and write)")
+			} else {
+				out = append(out, a.User+" (read only)")
+			}
+		}
+		return list(out)
+	}
+	nfs := func(ns []systemstore.NFSAccess) string {
+		var out []string
+		for _, n := range ns {
+			s := n.Network
+			if n.Writable {
+				s += " (read and write"
+			} else {
+				s += " (read only"
+			}
+			if n.User != "" {
+				s += ", as " + n.User
+			}
+			out = append(out, s+")")
+		}
+		return list(out)
+	}
+	var c changes
+	c.add("Volume", was.Volume, now.Volume)
+	c.add("Folder", was.Path, now.Path)
+	c.add("Users", access(was.Access), access(now.Access))
+	c.add("NFS clients", nfs(was.NFS), nfs(now.NFS))
+	c.add("SMB clients keep no copies", yesNo(was.SMBNoCaching), yesNo(now.SMBNoCaching))
+	c.add("NFS clients wait while locked", yesNo(was.NFSWait), yesNo(now.NFSWait))
+	return c
 }
 
 // UpdateShare changes a share's volume, folder and access list.
@@ -210,6 +255,7 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 	if err := s.prepare(ctx, &req); err != nil {
 		return Share{}, err
 	}
+	var was, now systemstore.Share
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		// Options left out are as they were.
 		all, err := tx.Shares()
@@ -219,7 +265,7 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		var noCaching, wait bool
 		for _, sh := range all {
 			if sh.Name == name {
-				noCaching, wait = sh.SMBNoCaching, sh.NFSWait
+				was, noCaching, wait = sh, sh.SMBNoCaching, sh.NFSWait
 			}
 		}
 		if req.SMBNoCaching != nil {
@@ -228,14 +274,20 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		if req.NFSWait != nil {
 			wait = *req.NFSWait
 		}
-		return tx.UpdateShare(systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients),
-			SMBNoCaching: noCaching, NFSWait: wait})
+		now = systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients),
+			SMBNoCaching: noCaching, NFSWait: wait}
+		return tx.UpdateShare(now)
 	})
 	if err != nil {
 		return Share{}, err
 	}
 	s.changes.notify()
 	s.privateChanged(ctx)
+	if c := shareChanges(was, now); len(c) > 0 {
+		s.Record(ctx, Entry{Area: AreaShares, Action: "share.change", Text: "Changed share " + name + ".", Changes: c})
+	} else {
+		s.unchanged(ctx)
+	}
 	return s.Share(ctx, name)
 }
 
@@ -246,6 +298,7 @@ func (s *Server) DeleteShare(ctx context.Context, name string) error {
 	}
 	s.changes.notify()
 	s.privateChanged(ctx)
+	s.Record(ctx, Entry{Area: AreaShares, Action: "share.delete", Text: "Deleted share " + name + ". Its files stay in the volume."})
 	return nil
 }
 

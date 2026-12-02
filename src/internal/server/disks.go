@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNET/TritonDrive/src/internal/alert"
 	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs"
 )
@@ -284,7 +285,22 @@ func (s *Server) CreateDisk(ctx context.Context, req DiskRequest) (Disk, error) 
 	}
 	s.changes.notify()
 	s.log.Info("disk created", "disk", req.Name, "volume", req.Volume, "size", req.Size)
+	s.Record(ctx, Entry{Area: AreaDisks, Action: "disk.add", Text: "Added disk " + req.Name + " in volume " + req.Volume + ".",
+		Changes: []Change{{What: "Size", To: alert.FormatBytes(req.Size)}, {What: "Machines", To: machinesText(toStoreMachines(machines))}}})
 	return s.Disk(ctx, req.Name)
+}
+
+// machinesText says which machines may use a disk.
+func machinesText(ms []systemstore.DiskMachine) string {
+	var out []string
+	for _, m := range ms {
+		if m.Host == "" {
+			out = append(out, "any machine in "+m.Network)
+		} else {
+			out = append(out, m.Host+" in "+m.Network)
+		}
+	}
+	return list(out)
 }
 
 // UpdateDisk changes the machines that may use a disk. One using it that
@@ -314,6 +330,13 @@ func (s *Server) UpdateDisk(ctx context.Context, name string, req DiskRequest) (
 		return Disk{}, err
 	}
 	s.changes.notify()
+	var c changes
+	c.add("Machines", machinesText(r.Machines), machinesText(toStoreMachines(machines)))
+	if len(c) == 0 {
+		s.unchanged(ctx)
+	} else {
+		s.Record(ctx, Entry{Area: AreaDisks, Action: "disk.change", Text: "Changed the machines that may use disk " + name + ".", Changes: c})
+	}
 	return s.Disk(ctx, name)
 }
 
@@ -383,6 +406,7 @@ func (s *Server) DeleteDisk(ctx context.Context, name string) error {
 	}
 	s.changes.notify()
 	s.log.Info("disk deleted", "disk", name, "volume", r.Volume)
+	s.Record(ctx, Entry{Area: AreaDisks, Action: "disk.delete", Text: "Deleted disk " + name + " in volume " + r.Volume + ", with everything on it."})
 	return nil
 }
 

@@ -229,7 +229,7 @@ func (a *API) setPermissions(w http.ResponseWriter, r *http.Request) {
 		err = v.SetACL(r.Context(), p, next)
 	}
 	if err == nil {
-		a.Log.Info("permissions changed", "volume", v.Name(), "path", p, "below", body.ReplaceBelow, "user", userOf(r).Name)
+		a.recordPermissions(r, v.Name(), p, perm, owner, group, next, body.ACL != nil || body.RemoveACL, body.ReplaceBelow, names)
 	}
 	a.respond(w, r, 0, nil, err)
 }

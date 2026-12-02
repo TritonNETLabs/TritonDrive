@@ -272,7 +272,15 @@ func (s *Server) SetGoogle(ctx context.Context, clientID, secret string) error {
 	if strings.TrimSpace(clientID) == "" || strings.TrimSpace(secret) == "" {
 		return invalid("both the client ID and the client secret are required")
 	}
-	return s.setClient(ctx, googleSignIn, oauthClient{ID: strings.TrimSpace(clientID), Secret: strings.TrimSpace(secret)})
+	was, _, _ := s.client(ctx, googleSignIn)
+	if err := s.setClient(ctx, googleSignIn, oauthClient{ID: strings.TrimSpace(clientID), Secret: strings.TrimSpace(secret)}); err != nil {
+		return err
+	}
+	var c changes
+	c.add("Client ID", was.ID, strings.TrimSpace(clientID))
+	c.secret("Client secret")
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "google.app", Text: "Set the Google app that Google Drive accounts sign in with.", Changes: c})
+	return nil
 }
 
 // StartGoogle begins adding a Google Drive account: it returns the Google
@@ -329,9 +337,19 @@ func (s *Server) SetMicrosoft(ctx context.Context, clientID, secret string, expi
 	if !expires.After(s.now()) {
 		return invalid("that secret has expired: make a new one")
 	}
+	was, _, _ := s.client(ctx, microsoftSignIn)
 	if err := s.setClient(ctx, microsoftSignIn, oauthClient{ID: clientID, Secret: secret, Expires: expires.UTC()}); err != nil {
 		return err
 	}
+	var c changes
+	c.add("Application ID", was.ID, clientID)
+	c.secret("Client secret")
+	wasExpires := ""
+	if !was.Expires.IsZero() {
+		wasExpires = was.Expires.UTC().Format("2 January 2006")
+	}
+	c.add("Secret expires", wasExpires, expires.UTC().Format("2 January 2006"))
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "microsoft.app", Text: "Set the Microsoft app that OneDrive accounts sign in with.", Changes: c})
 	return s.newSecret(ctx, clientID, secret)
 }
 

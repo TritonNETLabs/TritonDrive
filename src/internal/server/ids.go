@@ -201,14 +201,15 @@ func (s *Server) CreateGroup(ctx context.Context, name string, members []string)
 		return Group{}, err
 	}
 	s.changes.notify()
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "group.add", Text: "Added group " + name + ".", Changes: []Change{{What: "Members", To: list(g.Members)}}})
 	return toGroup(g), nil
 }
 
 // SetGroupMembers replaces a group's members.
 func (s *Server) SetGroupMembers(ctx context.Context, name string, members []string) (Group, error) {
-	var g systemstore.Group
-	err := s.update(ctx, func(tx systemstore.Tx) error {
-		if _, err := tx.Group(name); err != nil {
+	var g, was systemstore.Group
+	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+		if was, err = tx.Group(name); err != nil {
 			return err
 		}
 		if err := tx.SetGroupMembers(name, cleanMembers(members)); err != nil {
@@ -217,7 +218,6 @@ func (s *Server) SetGroupMembers(ctx context.Context, name string, members []str
 			}
 			return err
 		}
-		var err error
 		g, err = tx.Group(name)
 		return err
 	})
@@ -225,6 +225,13 @@ func (s *Server) SetGroupMembers(ctx context.Context, name string, members []str
 		return Group{}, err
 	}
 	s.changes.notify()
+	var c changes
+	c.add("Members", list(was.Members), list(g.Members))
+	if len(c) == 0 {
+		s.unchanged(ctx)
+	} else {
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "group.change", Text: "Changed group " + name + "'s members.", Changes: c})
+	}
 	return toGroup(g), nil
 }
 
@@ -235,6 +242,7 @@ func (s *Server) DeleteGroup(ctx context.Context, name string) error {
 		return err
 	}
 	s.changes.notify()
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "group.delete", Text: "Deleted group " + name + "."})
 	return nil
 }
 

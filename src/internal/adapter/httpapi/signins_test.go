@@ -120,7 +120,8 @@ func (b *browser) signIn(name, password string, wantStatus int) *http.Response {
 func newProxiedEnv(t *testing.T) *env {
 	e := newEnv(t)
 	p := &Proxies{Trusted: []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}}
-	api := &API{S: e.s, Version: "test", Proxies: p}
+	api := &API{S: e.s, Version: "test", Proxies: p,
+		Unrecorded: func(p string) { t.Errorf("%s worked but wrote nothing to the audit log", p) }}
 	e.srv = httptest.NewServer(p.Wrap(api.Handler()))
 	t.Cleanup(e.srv.Close)
 	return e

@@ -28,7 +28,16 @@ func (s *Server) CreateVolume(ctx context.Context, name, profile string, quota i
 		return vfs.VolumeInfo{}, err
 	}
 	defer s.access.changed()
-	return f.CreateVolume(ctx, name, profile, quota)
+	info, err := f.CreateVolume(ctx, name, profile, quota)
+	if err == nil {
+		s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.add", Text: "Added volume " + name + ".", Changes: newVolumeChanges(profile, quota)})
+	}
+	return info, err
+}
+
+// newVolumeChanges are a new volume's settings, for the audit log.
+func newVolumeChanges(profile string, quota int64) []Change {
+	return []Change{{What: "Protection", To: profileLabel(profile)}, {What: "Quota", To: sizeOr(quota, "none")}}
 }
 
 // SetVolumeQuota changes a volume's quota; 0 removes it.
@@ -37,8 +46,21 @@ func (s *Server) SetVolumeQuota(ctx context.Context, name string, quota int64) e
 	if err != nil {
 		return err
 	}
+	was, err := s.volumeInfo(ctx, f, name)
+	if err != nil {
+		return err
+	}
+	if was.Quota == quota {
+		s.unchanged(ctx)
+		return nil
+	}
 	defer s.access.changed()
-	return f.SetQuota(ctx, name, quota)
+	if err := f.SetQuota(ctx, name, quota); err != nil {
+		return err
+	}
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.quota", Text: "Changed volume " + name + "'s quota.",
+		Changes: []Change{{What: "Quota", From: sizeOr(was.Quota, "none"), To: sizeOr(quota, "none")}}})
+	return nil
 }
 
 // DeleteVolume deletes a volume and everything in it. A volume that shares
@@ -69,6 +91,7 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	if err := f.DeleteVolume(ctx, name); err != nil {
 		return err
 	}
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.delete", Text: "Deleted volume " + name + ", with everything in it."})
 	defer s.refreshLocked(ctx)
 	return s.forgetVolumeKeys(ctx, name)
 }

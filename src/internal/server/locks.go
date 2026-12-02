@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -219,9 +220,21 @@ func (s *Server) ReleaseLock(ctx context.Context, file int64, protocol string, o
 	if release == nil {
 		return fmt.Errorf("%w: %s locks go when their client lets go", ErrInvalid, protocol)
 	}
+	what := "file " + strconv.FormatInt(file, 10)
+	if held, err := s.Locks(ctx); err == nil {
+		for _, l := range held {
+			if l.File == file && l.Protocol == protocol && l.Owner == owner {
+				what = l.Path + " in volume " + l.Volume
+				if l.Holder != "" {
+					what += ", held by " + l.Holder
+				}
+			}
+		}
+	}
 	if err := release(ctx, file, vfs.LockOwner{Protocol: protocol, ID: owner}); err != nil {
 		return err
 	}
 	s.log.Info("lock released", "protocol", protocol, "file", file)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "lock.release", Text: "Released a lock on " + what + "."})
 	return nil
 }

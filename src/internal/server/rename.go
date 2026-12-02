@@ -50,6 +50,8 @@ func (s *Server) RenameVolume(ctx context.Context, name, to string) error {
 		s.access.changed()
 		s.changes.notify()
 		s.refreshLocked(ctx)
+		s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.rename", Text: "Renamed volume " + name + " to " + to + ".",
+			Changes: []Change{{What: "Name", From: name, To: to}}})
 	}
 	return err
 }

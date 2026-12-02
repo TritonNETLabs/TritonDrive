@@ -1304,6 +1304,50 @@ removed until no volume uses it.
   space until Microsoft empties it, 30 days on. The account's card says
   how much the bin holds.
 
+## Activity log
+
+TritonDrive keeps a record of who changed what, and when (ADR-0059).
+Administrators see it on *Activity log*, under *System*.
+
+- **What's in it.**
+  - Every change an administrator makes: users, groups, service
+    accounts, shares, volumes (with snapshots, restores and file
+    permissions), disks, cloud accounts, the pool, encryption keys, Tang
+    servers, the security level, alerts and sign-in settings.
+  - People's changes to their own account: password, second step,
+    recovery codes, app passwords, SMB password, S3 keys, share password,
+    and signing out other browsers.
+  - Signing in to the web app and signing out, unlocking after a restart,
+    sign-in links made on the node, and addresses blocked after wrong
+    passwords.
+  - Long jobs, such as a check or a rebalance: who started one, and when
+    it finished. TritonDrive's own entries say *TritonDrive* as who, and
+    sign-in links made on the node *Someone on the node*.
+- **What isn't.** Changes to files themselves (uploads, deletes, renames),
+  each WebDAV, SFTP or SMB connection, changes that were refused, and
+  things people only looked at.
+- **Each entry** says when, who, from which address, how (web app or
+  command line), and what happened, in a sentence. Below it, what changed:
+  the old and new values. Passwords, keys and other secrets are never in
+  it: it only says they changed.
+- **Finding things.** Filter by person, area or dates, or search for
+  words. *Show older* goes further back.
+- **Download CSV** downloads every entry the filters pick, for a
+  spreadsheet. Times in it are in UTC.
+- **How long.** A year. Older entries are removed once a day.
+- **Your own account.** *Settings → Recent activity on your account*
+  shows everyone what they did in the last 30 days, and the changes an
+  administrator made to their account. Something there you
+  didn't do? Change your password and sign out everywhere else.
+- **In the node's log.** Each entry is also a line in the node's log,
+  with `msg=audit`, for a log collector.
+- **Moving to a new machine** leaves the activity log behind, with the
+  old node.
+- **For scripts.** `GET /api/audit` and `GET /api/audit.csv`, with an
+  administrator's session, take `by`, `area`, `q`, `since` and `until`
+  (`2026-12-09` or a full time). Each entry has an `action` code, such as
+  `share.add`.
+
 ## Alerts
 
 TritonDrive can tell you when something needs you: by email, on your phone

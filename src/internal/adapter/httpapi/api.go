@@ -51,6 +51,9 @@ type API struct {
 	// Proxies, if set, works out who requests are from; Settings shows the
 	// proxies it trusts, and one it doesn't (ADR-0057).
 	Proxies *Proxies
+	// Unrecorded, if set, hears of a change route that worked but wrote
+	// nothing to the audit log (ADR-0059); by default it's logged.
+	Unrecorded func(pattern string)
 }
 
 type ctxKey struct{}
@@ -66,9 +69,12 @@ func (a *API) Handler() http.Handler {
 		a.Log = slog.Default()
 	}
 	m := http.NewServeMux()
-	open := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelOpen)) }
-	user := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelUser)) }
-	auth := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(h, levelAdmin)) }
+	open := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(pattern, h, levelOpen)) }
+	user := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(pattern, h, levelUser)) }
+	auth := func(pattern string, h http.HandlerFunc) { m.Handle(pattern, a.guard(pattern, h, levelAdmin)) }
+	service := func(pattern string, h func(w http.ResponseWriter, r *http.Request, token string)) {
+		m.Handle(pattern, a.service(pattern, h))
+	}
 
 	open("GET /api/state", a.state)
 	open("POST /api/setup", a.setup)
@@ -104,6 +110,8 @@ func (a *API) Handler() http.Handler {
 	user("GET /api/me/app-passwords", a.appPasswords)
 	user("POST /api/me/app-passwords", a.createAppPassword)
 	user("DELETE /api/me/app-passwords/{id}", a.deleteAppPassword)
+	// What was done by or to their account lately (ADR-0059).
+	user("GET /api/me/activity", a.myActivity)
 	// A share's files, as its user sees them (ADR-0051).
 	user("GET /api/me/files/{share}", a.inShare(a.list))
 	user("DELETE /api/me/files/{share}", a.inShare(a.remove))
@@ -166,8 +174,8 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/service-accounts", a.createServiceAccount)
 	auth("POST /api/service-accounts/{name}/token", a.newServiceToken)
 	// A service account's client: its token, not a session (ADR-0046).
-	m.Handle("GET /api/service/shares", a.service(a.serviceShares))
-	m.Handle("POST /api/service/open", a.service(a.serviceOpen))
+	service("GET /api/service/shares", a.serviceShares)
+	service("POST /api/service/open", a.serviceOpen)
 	auth("PATCH /api/users/{name}", a.patchUser)
 	auth("DELETE /api/users/{name}", a.deleteUser)
 	auth("POST /api/users/{name}/sign-out", a.signOutUser)
@@ -229,6 +237,10 @@ func (a *API) Handler() http.Handler {
 
 	auth("GET /api/locks", a.locks)
 	auth("POST /api/locks/release", a.releaseLock)
+
+	// The audit log (ADR-0059).
+	auth("GET /api/audit", a.audit)
+	auth("GET /api/audit.csv", a.auditCSV)
 	m.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found", "no such endpoint")
 	}))
@@ -244,8 +256,9 @@ const (
 
 // guard applies the CSRF header check and the route's access level. While
 // the node is locked (ADR-0049) only the open routes answer: the rest need
-// what the master keys open.
-func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
+// what the master keys open. The changes a request makes are recorded as
+// its user's (ADR-0059).
+func (a *API) guard(pattern string, h http.HandlerFunc, level int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("X-TritonDrive") != "1" {
@@ -271,7 +284,7 @@ func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 				fail(w, http.StatusForbidden, "admin_only", "only administrators may do this")
 				return
 			}
-			ctx := context.WithValue(r.Context(), ctxKey{}, u)
+			ctx := server.Acting(context.WithValue(r.Context(), ctxKey{}, u), u.Name)
 			if level == levelAdmin {
 				// The file browser acts as the server, which no ACL keeps
 				// out; what an administrator makes is theirs (ADR-0026).
@@ -279,15 +292,17 @@ func (a *API) guard(h http.HandlerFunc, level int) http.Handler {
 				ctx = vfs.WithActor(ctx, vfs.Actor{User: u.UID, System: true, Protocol: "web"})
 			}
 			r = r.WithContext(ctx)
+		} else {
+			r = r.WithContext(server.Acting(r.Context(), ""))
 		}
-		h(w, r)
+		a.recorded(pattern, h, w, r)
 	})
 }
 
 // service guards a service account's routes (ADR-0046): the token comes
 // in the Authorization header as a bearer token. Browsers never send that
 // header by themselves, so no CSRF header is asked for.
-func (a *API) service(h func(w http.ResponseWriter, r *http.Request, token string)) http.Handler {
+func (a *API) service(pattern string, h func(w http.ResponseWriter, r *http.Request, token string)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -296,7 +311,8 @@ func (a *API) service(h func(w http.ResponseWriter, r *http.Request, token strin
 			fail(w, http.StatusUnauthorized, "signed_out", "send a service account's token: Authorization: Bearer TDSA1-...")
 			return
 		}
-		h(w, r, token)
+		r = r.WithContext(server.Acting(r.Context(), ""))
+		a.recorded(pattern, func(w http.ResponseWriter, r *http.Request) { h(w, r, token) }, w, r)
 	})
 }
 
@@ -559,6 +575,8 @@ func (a *API) unlock(w http.ResponseWriter, r *http.Request) {
 func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(CookieName); err == nil {
 		a.S.Logout(r.Context(), c.Value)
+	} else {
+		server.Unchanged(r.Context()) // no one was signed in
 	}
 	a.setCookie(w, "", -1)
 	w.WriteHeader(http.StatusNoContent)
@@ -936,9 +954,9 @@ func (a *API) unblock(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case body.Address != "" && body.Name == "":
-		err = a.S.Unblock(body.Address, userOf(r).Name)
+		err = a.S.Unblock(r.Context(), body.Address, userOf(r).Name)
 	case body.Name != "" && body.Address == "":
-		err = a.S.LiftProtection(body.Name, userOf(r).Name)
+		err = a.S.LiftProtection(r.Context(), body.Name, userOf(r).Name)
 	default:
 		fail(w, http.StatusBadRequest, "invalid", "give an address or a name")
 		return
@@ -1847,8 +1865,7 @@ func (a *API) restore(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &body) {
 		p, err := v.Restore(r.Context(), body.Snapshot, body.Path, body.Replace)
 		if err == nil {
-			a.Log.Info("restored from a volume snapshot", "volume", v.Name(), "snapshot", body.Snapshot,
-				"path", body.Path, "replace", body.Replace, "user", userOf(r).Name)
+			a.S.RecordRestore(r.Context(), v.Name(), body.Snapshot, path.Join("/", body.Path), p, body.Replace)
 		}
 		a.respond(w, r, http.StatusOK, map[string]string{"path": p}, err)
 	}

@@ -54,12 +54,17 @@ func (s *Server) initSignIns() error {
 	s.signins.guard = guard.New(s.cfg.Now)
 	s.signins.written = map[placeOf]time.Time{}
 	s.signins.guard.OnRefuse = func(e guard.Event) {
+		until := e.Until.UTC().Format("15:04 UTC")
 		if e.Address != "" {
 			s.log.Warn("sign-in: an address is blocked after many wrong passwords", "address", e.Address, "user", e.Name,
 				"protocol", e.Protocol, "until", e.Until.Format(time.RFC3339))
+			s.recordByNode(Entry{Area: AreaSignIns, Action: "sign-in-protection.block",
+				Text: "Blocked " + e.Address + " after many wrong passwords, until " + until + ".", About: e.Name})
 		} else {
 			s.log.Warn("sign-in: an account refuses new places after many wrong passwords", "user", e.Name,
 				"protocol", e.Protocol, "until", e.Until.Format(time.RFC3339))
+			s.recordByNode(Entry{Area: AreaSignIns, Action: "sign-in-protection.protect",
+				Text: "Refusing sign-ins to " + e.Name + " from new places after many wrong passwords, until " + until + ".", About: e.Name})
 		}
 		s.alertsNow()
 	}
@@ -210,6 +215,7 @@ func (s *Server) SignOut(ctx context.Context, token, id string) (bool, error) {
 	}
 	cur := sha256.Sum256([]byte(token))
 	var current bool
+	var gone systemstore.Session
 	err = s.update(ctx, func(tx systemstore.Tx) error {
 		list, err := tx.Sessions(me)
 		if err != nil {
@@ -217,13 +223,24 @@ func (s *Server) SignOut(ctx context.Context, token, id string) (bool, error) {
 		}
 		for _, x := range list {
 			if sessionID(x.TokenHash) == id {
-				current = string(x.TokenHash) == string(cur[:])
+				current, gone = string(x.TokenHash) == string(cur[:]), x
 				return tx.DeleteSession(x.TokenHash)
 			}
 		}
 		return fmt.Errorf("%w: that session has ended already", ErrNotFound)
 	})
-	return current, err
+	if err != nil {
+		return false, err
+	}
+	switch {
+	case current:
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-out", Text: "Signed out."})
+	case gone.Address != "":
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "session.sign-out", Text: "Signed out a session from " + gone.Address + "."})
+	default:
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "session.sign-out", Text: "Signed out a session."})
+	}
+	return current, nil
 }
 
 // SignOutElsewhere ends the signed-in user's other sessions, and says how
@@ -250,7 +267,15 @@ func (s *Server) SignOutElsewhere(ctx context.Context, token string) (int, error
 		}
 		return nil
 	})
-	return n, err
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		s.unchanged(ctx)
+		return 0, nil
+	}
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "session.sign-out", Text: "Signed out everywhere else: " + count(n, "session", "sessions") + "."})
+	return n, nil
 }
 
 // SignOutEverywhere ends every session of a user, for an administrator:
@@ -282,6 +307,7 @@ func (s *Server) SignOutEverywhere(ctx context.Context, name string) (int, error
 	})
 	if err == nil {
 		s.log.Info("a user was signed out everywhere", "user", name, "sessions", n)
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "session.sign-out", Text: "Signed " + name + " out everywhere: " + count(n, "session", "sessions") + ".", About: name})
 	}
 	return n, err
 }
@@ -358,7 +384,7 @@ func (s *Server) SignInProtection() SignInProtection {
 
 // Unblock lets an address sign in again, forgetting its wrong passwords.
 // by is the administrator, for the log.
-func (s *Server) Unblock(address, by string) error {
+func (s *Server) Unblock(ctx context.Context, address, by string) error {
 	p, ok := guard.ParsePlace(strings.TrimSpace(address))
 	if !ok {
 		return invalid("%q is not an address", address)
@@ -367,17 +393,19 @@ func (s *Server) Unblock(address, by string) error {
 		return fmt.Errorf("%w: no wrong passwords from %s", ErrNotFound, guard.Show(p))
 	}
 	s.log.Info("sign-in: an administrator unblocked an address", "address", guard.Show(p), "by", by)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in-protection.unblock", Text: "Unblocked " + guard.Show(p) + "."})
 	return nil
 }
 
 // LiftProtection lets an account take sign-ins from anywhere again,
 // forgetting its wrong passwords. by is the administrator, for the log.
-func (s *Server) LiftProtection(name, by string) error {
+func (s *Server) LiftProtection(ctx context.Context, name, by string) error {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if !s.signins.guard.Lift(name) {
 		return fmt.Errorf("%w: no wrong passwords for %s", ErrNotFound, name)
 	}
 	s.log.Info("sign-in: an administrator lifted an account's protection", "user", name, "by", by)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in-protection.lift", Text: "Let " + name + " sign in from new places again.", About: name})
 	return nil
 }
 

@@ -438,10 +438,14 @@ func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) 
 	if err != nil {
 		return "", nil, err
 	}
-	if s.Locked() && !s.unlockAs(ctx, name, password) {
-		return "", nil, plainError{name + " can't unlock TritonDrive. Ask an administrator.", ErrDenied}
+	if s.Locked() {
+		if !s.unlockAs(ctx, name, password) {
+			return "", nil, plainError{name + " can't unlock TritonDrive. Ask an administrator.", ErrDenied}
+		}
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "unlock", Text: "Unlocked TritonDrive with their password.", By: who.Name})
 	}
 	if s.oidc != nil {
+		s.unchanged(ctx)
 		return "", nil, nil
 	}
 	token, who, err = s.Login(ctx, name, password)
@@ -456,6 +460,7 @@ func (s *Server) UnlockWithPassword(ctx context.Context, name, password string) 
 func (s *Server) UnlockWithSecret(ctx context.Context, secret string) error {
 	k := s.cfg.Keeper
 	if k == nil || !s.Locked() {
+		s.unchanged(ctx)
 		return nil
 	}
 	secret = strings.TrimSpace(secret)
@@ -478,6 +483,7 @@ func (s *Server) UnlockWithSecret(ctx context.Context, secret string) error {
 		by += " (" + si.Label + ")"
 	}
 	s.afterUnlock(by)
+	s.Record(ctx, Entry{Area: AreaSignIns, Action: "unlock", Text: "Unlocked TritonDrive with " + by + "."})
 	return nil
 }
 
@@ -699,7 +705,11 @@ func (s *Server) SecurityStatus(ctx context.Context) (Security, error) {
 // KeepSecurity keeps this node's level rather than the one the machine the
 // pool came from had: the choice is no longer shown.
 func (s *Server) KeepSecurity(ctx context.Context) error {
-	return s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSetting(importedKey) })
+	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteSetting(importedKey) }); err != nil {
+		return err
+	}
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "security.keep", Text: "Kept this node's security level, not the one the pool's old machine had."})
+	return nil
 }
 
 // mergeSystem merges an imported pool's records (ADR-0016) but keeps this
@@ -796,6 +806,7 @@ func (s *Server) SetSecurity(ctx context.Context, token, password string, c Secu
 		return Security{}, ErrLocked
 	}
 	c = c.normal()
+	wasLevel, wasAlso := k.Level()
 	s.sec.mu.Lock()
 	err = s.setWays(ctx, c)
 	var re keys.RuleError
@@ -816,7 +827,29 @@ func (s *Server) SetSecurity(ctx context.Context, token, password string, c Secu
 	if err != nil {
 		return Security{}, err
 	}
+	var ch changes
+	ch.add("Security level", levelName(wasLevel), levelName(c.Level))
+	ch.add("Who else unlocks", alsoText(wasAlso), alsoText(c.Also))
+	if len(ch) == 0 {
+		s.unchanged(ctx)
+	} else {
+		s.Record(ctx, Entry{Area: AreaSecurity, Action: "security.level", Text: "Changed the security level to " + levelName(c.Level) + ".", Changes: ch})
+	}
 	return s.SecurityStatus(ctx)
+}
+
+// alsoText says who else may unlock the node at a level.
+func alsoText(also []string) string {
+	var out []string
+	for _, a := range also {
+		switch a {
+		case "services":
+			out = append(out, "service accounts")
+		default:
+			out = append(out, a)
+		}
+	}
+	return list(out)
 }
 
 // levelName is a level as the web app names it.

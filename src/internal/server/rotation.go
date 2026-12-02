@@ -91,6 +91,7 @@ func (s *Server) RotateKeys(ctx context.Context, token, password string) (KeyRot
 	if err := s.beginRotation(ctx); err != nil {
 		return KeyRotation{}, err
 	}
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "key.rotate", Text: "Started rotating the master key. Everything it seals is sealed again in the background."})
 	return *s.rotation, nil
 }
 
@@ -171,10 +172,14 @@ func (s *Server) startRotation(rec rotationRecord) {
 		if err != nil {
 			s.rotation.Error = err.Error()
 			s.log.Warn("master key rotation stopped; rotating again goes on from here", "stage", s.rotation.Stage, "err", err)
+			if s.bg.Err() == nil {
+				s.recordByNode(Entry{Area: AreaSecurity, Action: "key.rotate.failed", Text: "Rotating the master key stopped: " + err.Error() + "."})
+			}
 			return
 		}
 		s.rotation.Stage = RotateDone
 		s.log.Info("master key rotated", "rewrapped", s.rotation.Rewrapped, "resealed", s.rotation.Resealed, "retired", s.rotation.Retired)
+		s.recordByNode(Entry{Area: AreaSecurity, Action: "key.rotate.done", Text: "Finished rotating the master key."})
 		// A way in went meanwhile: the new master key was sealed for it
 		// too, so another rotation follows (ADR-0049).
 		if _, wanted, err := s.setting(s.bg, rotationWanted); err == nil && wanted && s.bg.Err() == nil {

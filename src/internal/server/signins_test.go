@@ -104,16 +104,16 @@ func TestSignInProtection(t *testing.T) {
 	}
 
 	// Lifting both.
-	if err := x.s.Unblock("a.b.c.d", "admin"); !errors.Is(err, ErrInvalid) {
+	if err := x.s.Unblock(ctx, "a.b.c.d", "admin"); !errors.Is(err, ErrInvalid) {
 		t.Errorf("unblocking nonsense: %v", err)
 	}
-	if err := x.s.Unblock("198.51.100.1", "admin"); err != nil {
+	if err := x.s.Unblock(ctx, "198.51.100.1", "admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := x.s.Unblock("198.51.100.1", "admin"); !errors.Is(err, ErrNotFound) {
+	if err := x.s.Unblock(ctx, "198.51.100.1", "admin"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unblocking twice: %v", err)
 	}
-	if err := x.s.LiftProtection("Alice", "admin"); err != nil {
+	if err := x.s.LiftProtection(ctx, "Alice", "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := x.s.signInAlert(); ok {

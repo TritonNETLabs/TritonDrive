@@ -104,6 +104,7 @@ func (s *Server) CreateServiceAccount(ctx context.Context, name string) (NewServ
 	}
 	s.log.Info("service account created", "account", name)
 	s.syncWays(ctx) // it may unlock the node (ADR-0049)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "service-account.add", Text: "Added service account " + name + ".", About: name})
 	return NewServiceAccount{User: toUser(u), Token: token}, nil
 }
 
@@ -155,6 +156,8 @@ func (s *Server) NewServiceToken(ctx context.Context, name string) (string, erro
 	}
 	s.log.Info("service account token replaced", "account", name)
 	s.privateChanged(ctx)
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "service-account.token", Text: "Made a new token for service account " + name + ". The old one stopped working.",
+		About: name, Changes: []Change{{What: "Token"}}})
 	return token, nil
 }
 
@@ -209,6 +212,11 @@ func (s *Server) ServiceShares(ctx context.Context, token string, open bool, sha
 		if !s.unlockWith(u.Name, pk.Public, func() ([]byte, error) { return slices.Clone(priv), nil }) || s.Locked() {
 			return nil, ErrLocked
 		}
+		s.Record(ctx, Entry{Area: AreaSignIns, Action: "unlock", Text: "Unlocked TritonDrive with service account " + u.Name + "'s token.", By: u.Name})
+	}
+	if open {
+		// Recorded if a volume opens.
+		s.unchanged(ctx)
 	}
 	f, err := s.FS()
 	if err != nil {

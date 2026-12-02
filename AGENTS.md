@@ -146,6 +146,17 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   refused for someone with a step. App passwords never open private
   volumes or unlock the node: those keys come from the password.
   `tritond login-link` skips the step.
+- **The audit log** (ADR-0059, `server/audit.go`): a change that works
+  calls `s.Record(ctx, Entry{...})` with a plain sentence and its
+  `Changes` (`changes.add` skips equal values; `secret` never keeps a
+  value). Who acts travels in ctx: `httpapi` sets `server.Acting` on
+  every route, the CLI `FromCommandLine`, and `recordByNode` writes
+  TritonDrive's own (jobs' ends, blocks). A request that changes
+  nothing calls `s.unchanged(ctx)` (`server.Unchanged` in an adapter).
+  `httpapi` checks that a change route answering 2xx recorded
+  something or is in `quiet` (`httpapi/audit.go`); tests set
+  `API.Unrecorded` to fail. So a new change route needs a record,
+  `unchanged`, or a `quiet` entry. File changes aren't recorded.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;

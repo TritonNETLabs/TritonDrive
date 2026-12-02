@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -223,6 +224,7 @@ func (s *Server) CreatePrivateVolume(ctx context.Context, name, profile string, 
 	s.priv.keys[name] = map[string][]byte{w.ID(): raw}
 	s.access.changed()
 	s.log.Info("private volume created", "volume", name)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.add", Text: "Added private volume " + name + ".", Changes: newVolumeChanges(profile, quota)})
 	return info, nil
 }
 
@@ -298,6 +300,7 @@ func (s *Server) MakeVolumePrivate(ctx context.Context, name string) (vfs.Volume
 	}
 	s.access.changed()
 	s.log.Info("volume made private", "volume", name)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.private", Text: "Made volume " + name + " private. Its files' keys change in the background."})
 	return s.volumeInfo(ctx, f, name)
 }
 
@@ -547,6 +550,7 @@ func (s *Server) changeVolumeKeyOnce(ctx context.Context, name string) (again bo
 		}
 	}
 	s.log.Info("a private volume's key changed", "volume", name, "key", next, "rewrapped", n)
+	s.recordByNode(Entry{Area: AreaVolumes, Action: "volume.key.done", Text: "Finished changing private volume " + name + "'s key."})
 	return again, nil
 }
 
@@ -661,6 +665,13 @@ func (s *Server) openAs(ctx context.Context, holder string, pub []byte, volume s
 	if len(opened) > 0 {
 		s.log.Info("private volumes opened", "by", holder, "volumes", opened)
 	}
+	by, _ := strings.CutPrefix(holder, "user:")
+	if strings.HasPrefix(holder, "slot:") {
+		by = ""
+	}
+	for _, vol := range opened {
+		s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.open", Text: "Opened " + s.volumeFor(ctx, holder, vol) + ".", By: by})
+	}
 	return opened, errors.Join(errs...)
 }
 
@@ -734,6 +745,8 @@ func (s *Server) OpenVolume(ctx context.Context, token, name, secret string) (vf
 		if err := s.openWithSecret(ctx, u, name, secret); err != nil {
 			return vfs.VolumeInfo{}, err
 		}
+	} else {
+		s.unchanged(ctx)
 	}
 	return s.volumeInfo(ctx, f, name)
 }
@@ -832,6 +845,7 @@ func (s *Server) LockVolume(ctx context.Context, token, name string) (vfs.Volume
 	s.releaseDisksOn(ctx, name) // any that connected again meanwhile
 	s.refreshLocked(ctx)
 	s.log.Info("private volume locked", "volume", name, "by", u.Name)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.lock", Text: "Locked " + s.volumeFor(ctx, userHolder(u.Name), name) + "."})
 	return s.volumeInfo(ctx, f, name)
 }
 

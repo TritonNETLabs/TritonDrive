@@ -118,6 +118,7 @@ func (s *Server) CreateS3Key(ctx context.Context, user, name string) (NewS3Key, 
 	if err != nil {
 		return NewS3Key{}, err
 	}
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "s3-key.add", Text: "Made S3 key " + name + forUser(ctx, user) + ": " + k.AccessKey + ".", About: user})
 	return NewS3Key{S3Key: toS3Key(k), Secret: secret}, nil
 }
 
@@ -145,8 +146,9 @@ func (s *Server) S3Keys(ctx context.Context, user string) ([]S3Key, error) {
 // DeleteS3Key deletes an S3 key, which stops working at once. With user
 // set, the key must be theirs; "" deletes anyone's, for administrators.
 func (s *Server) DeleteS3Key(ctx context.Context, user, accessKey string) error {
-	err := s.update(ctx, func(tx systemstore.Tx) error {
-		k, err := tx.S3Key(accessKey)
+	var k systemstore.S3Key
+	err := s.update(ctx, func(tx systemstore.Tx) (err error) {
+		k, err = tx.S3Key(accessKey)
 		if err != nil {
 			return err
 		}
@@ -156,6 +158,9 @@ func (s *Server) DeleteS3Key(ctx context.Context, user, accessKey string) error 
 		return tx.DeleteS3Key(accessKey)
 	})
 	s.s3.forget()
+	if err == nil {
+		s.Record(ctx, Entry{Area: AreaUsers, Action: "s3-key.delete", Text: "Deleted S3 key " + k.Name + forUser(ctx, k.User) + ": " + accessKey + ".", About: k.User})
+	}
 	return err
 }
 

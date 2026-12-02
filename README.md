@@ -147,6 +147,10 @@ Before you rely on it:
   *Settings*, so signing in asks for a code after the password. WebDAV
   and SFTP apps then use app passwords. Administrators can require it
   ([operations guide](docs/operations/README.md#a-second-sign-in-step)).
+- **Activity log:** administrators see who changed what, and when, on
+  *Activity log*, and can download it. Everyone sees their own
+  account's recent activity in *Settings*
+  ([operations guide](docs/operations/README.md#activity-log)).
 - **Google Drive** and **OneDrive** accounts need a free Google OAuth client
   or Microsoft app; the web app's *Settings* page walks you through each.
 - **Single sign-on (optional):** to sign in with authentik or another OpenID

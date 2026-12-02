@@ -667,7 +667,11 @@ func (s *Server) snapshot(ctx context.Context) error {
 func (s *Server) Snapshot(ctx context.Context) error {
 	s.poolMu.Lock()
 	defer s.poolMu.Unlock()
-	return s.snapshot(ctx)
+	if err := s.snapshot(ctx); err != nil {
+		return err
+	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.snapshot", Text: "Saved a copy of the storage pool's records to its accounts."})
+	return nil
 }
 
 // ---- Pool lifecycle ------------------------------------------------------------------
@@ -770,6 +774,11 @@ func (s *Server) CreatePool(ctx context.Context, name string, accounts []string)
 		return err
 	}
 	s.saveKeysLater(ctx)
+	var names []string
+	for _, r := range rows {
+		names = append(names, r.Name)
+	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.add", Text: "Made storage pool " + name + " from cloud accounts " + list(names) + "."})
 	return nil
 }
 
@@ -825,6 +834,7 @@ func (s *Server) AddToPool(ctx context.Context, name string) error {
 		s.setMembership(ctx, name, false, false)
 		return err
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.account.add", Text: "Added cloud account " + name + " to the storage pool."})
 	return nil
 }
 
@@ -883,10 +893,18 @@ func (s *Server) SetDraining(ctx context.Context, name string, draining bool) er
 		return err
 	}
 	if draining {
-		s.job("drain:"+name, func(ctx context.Context) error {
+		if s.job("drain:"+name, func(ctx context.Context) error {
 			_, err := st.Redundancy.Drain(ctx, name)
 			return err
-		})
+		}) {
+			s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.account.drain", Text: "Started " + jobText("drain:"+name) + ". Its data moves to the other accounts in the background."})
+		} else {
+			s.unchanged(ctx)
+		}
+	} else if r.Draining {
+		s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.account.keep", Text: "Stopped " + jobText("drain:"+name) + ". It keeps the pool's data again."})
+	} else {
+		s.unchanged(ctx)
 	}
 	return nil
 }
@@ -916,6 +934,7 @@ func (s *Server) RemoveFromPool(ctx context.Context, name string) error {
 		s.setMembership(ctx, name, true, true)
 		return err
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.account.remove", Text: "Took cloud account " + name + " out of the storage pool."})
 	return nil
 }
 
@@ -941,15 +960,39 @@ func (s *Server) job(name string, run func(ctx context.Context) error) bool {
 	go func() {
 		err := run(s.bg)
 		s.busyMu.Lock()
-		defer s.busyMu.Unlock()
 		j := s.jobs[name]
 		t := s.now()
 		j.Running, j.Finished = false, &t
 		if err != nil {
 			j.Error = err.Error()
 		}
+		s.busyMu.Unlock()
+		switch {
+		case s.bg.Err() != nil:
+			// The node is stopping.
+		case err != nil:
+			s.recordByNode(Entry{Area: AreaStorage, Action: "job.failed", Text: "Stopped " + jobText(name) + ": " + err.Error() + "."})
+		default:
+			s.recordByNode(Entry{Area: AreaStorage, Action: "job.done", Text: "Finished " + jobText(name) + "."})
+		}
 	}()
 	return true
+}
+
+// jobText says what a job does.
+func jobText(name string) string {
+	if account, ok := strings.CutPrefix(name, "drain:"); ok {
+		return "moving the pool's data off cloud account " + account
+	}
+	switch name {
+	case "scrub:" + string(redundancy.ScrubLight):
+		return "a light scrub of the storage pool"
+	case "scrub:" + string(redundancy.ScrubDeep):
+		return "a deep scrub of the storage pool"
+	case "rebalance":
+		return "rebalancing the storage pool"
+	}
+	return name
 }
 
 // Jobs lists background jobs, newest first.
@@ -981,6 +1024,7 @@ func (s *Server) Scrub(ctx context.Context, deep bool) error {
 	}) {
 		return fmt.Errorf("%w: a %s scrub is already running", ErrConflict, mode)
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.scrub", Text: "Started " + jobText("scrub:"+string(mode)) + "."})
 	return nil
 }
 
@@ -1019,6 +1063,7 @@ func (s *Server) Rebalance(ctx context.Context) error {
 	}) {
 		return fmt.Errorf("%w: rebalancing is already running", ErrConflict)
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.rebalance", Text: "Started " + jobText("rebalance") + "."})
 	return nil
 }
 
@@ -1029,6 +1074,7 @@ func (s *Server) StopRebalance(ctx context.Context) error {
 		return ErrNoPool
 	}
 	st.Redundancy.StopRebalance()
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.rebalance.stop", Text: "Stopped rebalancing the storage pool."})
 	return nil
 }
 
@@ -1452,5 +1498,7 @@ func (s *Server) importPool(ctx context.Context, poolID string, accounts []strin
 		s.changes.notify()
 	}
 	s.saveKeysLater(ctx)
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.import", Text: "Imported storage pool " + rep.Name + ", with " + count(rep.Volumes, "volume", "volumes") +
+		", " + count(rep.Shares, "share", "shares") + " and " + count(rep.Users, "user", "users") + "."})
 	return rep, nil
 }

@@ -287,6 +287,7 @@ describe("Settings after a level change", () => {
       "GET /api/tang": [],
       "GET /api/security": { level: "admin", also: [], env: false },
       "GET /api/me/sessions": [],
+      "GET /api/me/activity": [],
       "GET /api/sign-in-protection": { blocked: [], protected: [], recent: [], limits: { tries: 10, window_minutes: 15, block_minutes: 60, protect_minutes: 15, place_days: 30 }, proxies: { trusted: [] } },
       "PUT /api/security": () => {
         slots = [{ id: "n1", kind: "node", label: "", created: "" }];

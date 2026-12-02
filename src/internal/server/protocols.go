@@ -199,22 +199,31 @@ func (s *Server) SetSMBPassword(ctx context.Context, user string) (string, error
 		return "", err
 	}
 	s.changes.notify()
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "smb-password.new", Text: "Made a new SMB password" + forUser(ctx, user) + ".", About: user,
+		Changes: []Change{{What: "SMB password"}}})
 	return pw, nil
 }
 
 // ClearSMBPassword removes a user's SMB password; their SMB sessions end.
 func (s *Server) ClearSMBPassword(ctx context.Context, user string) error {
+	had := false
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		u, err := tx.UserByName(user)
 		if err != nil {
 			return err
 		}
+		had = len(u.SMB) > 0
 		return tx.SetUserSMB(u.ID, nil)
 	})
 	if err != nil {
 		return err
 	}
 	s.changes.notify()
+	if !had {
+		s.unchanged(ctx)
+		return nil
+	}
+	s.Record(ctx, Entry{Area: AreaUsers, Action: "smb-password.remove", Text: "Removed the SMB password" + forUser(ctx, user) + ".", About: user})
 	return nil
 }
 

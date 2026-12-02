@@ -166,7 +166,16 @@ func (s *Server) AddRecoveryKey(ctx context.Context, token, password, label stri
 	}
 	s.log.Info("recovery key added", "slot", slot.ID)
 	s.privateChanged(ctx) // it opens private volumes too (ADR-0045)
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "key.recovery.add", Text: "Added a recovery key" + labelText(label) + "."})
 	return NewRecoveryKey{Key: text, Slot: slot, Saved: s.saveKeysLater(ctx)}, nil
+}
+
+// labelText says a key slot's label, if it has one.
+func labelText(label string) string {
+	if label == "" {
+		return ""
+	}
+	return ", " + label
 }
 
 // AddPassphrase adds a slot for a passphrase.
@@ -191,6 +200,7 @@ func (s *Server) AddPassphrase(ctx context.Context, token, password, label, pass
 	s.log.Info("passphrase added", "slot", slot.ID)
 	s.privateChanged(ctx) // it opens private volumes too (ADR-0045)
 	s.saveKeysLater(ctx)
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "key.passphrase.add", Text: "Added a passphrase" + labelText(label) + "."})
 	return slot, nil
 }
 
@@ -204,6 +214,12 @@ func (s *Server) RemoveKeySlot(ctx context.Context, token, password, id string) 
 	if err := s.confirm(ctx, token, password, "remove a recovery key or passphrase"); err != nil {
 		return err
 	}
+	what := "key slot " + id
+	for _, h := range k.Holders() {
+		if h.Slot.ID == id {
+			what = "a " + h.Slot.Kind + labelText(h.Slot.Label)
+		}
+	}
 	switch err := k.Remove(id); {
 	case errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("%w: no key slot %s", ErrNotFound, id)
@@ -215,6 +231,7 @@ func (s *Server) RemoveKeySlot(ctx context.Context, token, password, id string) 
 	s.log.Info("key slot removed", "slot", id)
 	s.privateChanged(ctx)
 	s.saveKeysLater(ctx)
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "key.remove", Text: "Removed " + what + "."})
 	return nil
 }
 

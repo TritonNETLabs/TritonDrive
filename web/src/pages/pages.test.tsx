@@ -1324,6 +1324,7 @@ describe("Settings and Dashboard", () => {
   // second step and app passwords (ADR-0058), quiet.
   const signIns = {
     "GET /api/me/sessions": [],
+    "GET /api/me/activity": [],
     "GET /api/me/second-step": { on: false, recovery_left: 0, required: false },
     "GET /api/me/app-passwords": [],
     "GET /api/settings/second-step": { required: "off" },

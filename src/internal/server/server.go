@@ -196,6 +196,7 @@ type Server struct {
 	keep   keeper // locks kept across restarts
 
 	trafficDone chan struct{} // closed when the traffic saver stops
+	auditDone   chan struct{} // closed when the audit log's trimming stops
 	maint       *maintenance
 
 	authMu    sync.Mutex
@@ -291,6 +292,7 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	s.alerts.kick = make(chan struct{}, 1)
 	s.startKeeper()
 	s.startTraffic(ctx)
+	s.startAuditTrim()
 	if cfg.Keeper != nil && cfg.Keeper.Locked() {
 		s.startLocked()
 		s.startAlerts()
@@ -322,6 +324,9 @@ func (s *Server) Close() error {
 	}
 	s.stopPool()
 	s.cancel()
+	if s.auditDone != nil {
+		<-s.auditDone
+	}
 	errs = append(errs, s.closeKeeper(), s.closeTraffic())
 	s.fsMu.Lock()
 	if s.fs != nil {

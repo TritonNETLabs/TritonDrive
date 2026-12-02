@@ -183,6 +183,7 @@ func (s *Server) SetVolumeProfile(ctx context.Context, name, profile string) err
 		return err
 	}
 	if profile == info.Profile {
+		s.unchanged(ctx)
 		return nil
 	}
 	if profile, err = s.checkProfile(ctx, profile); err != nil {
@@ -210,6 +211,8 @@ func (s *Server) SetVolumeProfile(ctx context.Context, name, profile string) err
 	s.moves.kick(name) // the pass under way, for the old profile, stops
 	s.moves.with(name, rec, func(*moveState) {})
 	s.log.Info("volume protection changing", "volume", name, "from", rec.From, "to", profile)
+	s.Record(ctx, Entry{Area: AreaVolumes, Action: "volume.protection", Text: "Started changing volume " + name + "'s protection. Its blocks move in the background.",
+		Changes: []Change{{What: "Protection", From: profileLabel(rec.From), To: profileLabel(profile)}}})
 	return nil
 }
 
@@ -420,6 +423,8 @@ func (s *Server) moveDone(ctx context.Context, f *vfs.FS, name string, rec moveR
 	if same {
 		s.moves.forget(name)
 		s.log.Info("volume protection changed", "volume", name, "to", rec.To, "took", s.now().Sub(rec.Started).Round(time.Second))
+		s.recordByNode(Entry{Area: AreaVolumes, Action: "volume.protection.done",
+			Text: "Finished changing volume " + name + "'s protection to " + profileLabel(rec.To) + "."})
 	}
 	return same
 }

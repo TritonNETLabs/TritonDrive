@@ -247,6 +247,8 @@ func (s *Server) AddTang(ctx context.Context, token, password, raw, thp string) 
 		return TangServer{}, err
 	}
 	s.syncWays(ctx) // at Your network, it unlocks the node (ADR-0049)
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "tang.add", Text: "Added Tang server " + t.URL + ".",
+		Changes: []Change{{What: "Signing keys", To: strings.Join(thumbprints(t.Trusted), ", ")}}})
 	return s.tangInfo(ctx, t.ID)
 }
 
@@ -320,6 +322,8 @@ func (s *Server) TrustTang(ctx context.Context, token, password, id, thp string)
 		return TangServer{}, err
 	}
 	s.log.Info("a Tang server's new keys trusted", "tang", id, "thumbprints", thumbprints(adv.Signing))
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "tang.trust", Text: "Trusted Tang server " + t.URL + "'s new signing keys.",
+		Changes: []Change{{What: "Signing keys", From: strings.Join(thumbprints(t.Trusted), ", "), To: strings.Join(thumbprints(adv.Signing), ", ")}}})
 	t.Trusted = adv.Signing
 	s.tang.tick.Lock()
 	s.tangCheck(ctx, t)
@@ -333,6 +337,7 @@ func (s *Server) RemoveTang(ctx context.Context, token, password, id string) err
 	if err := s.confirm(ctx, token, password, "remove a Tang server"); err != nil {
 		return err
 	}
+	url := id
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		ts, err := tangServers(tx)
 		if err != nil {
@@ -347,6 +352,7 @@ func (s *Server) RemoveTang(ctx context.Context, token, password, id string) err
 		case len(ts) == 1 && s.Level() == keys.LevelNetwork:
 			return refused("It's the only Tang server the Your network level unlocks with. Change the level first.")
 		}
+		url = ts[i].URL
 		return setTangServers(tx, slices.Delete(ts, i, i+1))
 	})
 	if err != nil {
@@ -357,6 +363,7 @@ func (s *Server) RemoveTang(ctx context.Context, token, password, id string) err
 	s.tang.mu.Unlock()
 	s.log.Info("Tang server removed", "tang", id)
 	s.syncWays(ctx)
+	s.Record(ctx, Entry{Area: AreaSecurity, Action: "tang.remove", Text: "Removed Tang server " + url + "."})
 	return nil
 }
 
@@ -379,10 +386,20 @@ func (s *Server) SetVolumeTang(ctx context.Context, token, password, volume stri
 	if key == "" {
 		return invalid("volume %s is not private", volume)
 	}
+	var was, now []string
 	err = s.update(ctx, func(tx systemstore.Tx) error {
+		was, now = nil, nil
 		ts, err := tangServers(tx)
 		if err != nil {
 			return err
+		}
+		for _, t := range ts {
+			if slices.Contains(t.Volumes, volume) {
+				was = append(was, t.URL)
+			}
+			if slices.Contains(servers, t.ID) {
+				now = append(now, t.URL)
+			}
 		}
 		for _, id := range servers {
 			if !slices.ContainsFunc(ts, func(t tangServer) bool { return t.ID == id }) {
@@ -402,6 +419,13 @@ func (s *Server) SetVolumeTang(ctx context.Context, token, password, volume stri
 		return err
 	}
 	s.log.Info("the Tang servers that open a volume chosen", "volume", volume, "tang", servers)
+	var c changes
+	c.add("Tang servers", list(was), list(now))
+	if len(c) == 0 {
+		s.unchanged(ctx)
+	} else {
+		s.Record(ctx, Entry{Area: AreaSecurity, Action: "volume.tang", Text: "Changed the Tang servers that open volume " + volume + ".", Changes: c})
+	}
 	return s.syncVolume(ctx, f, volume)
 }
 

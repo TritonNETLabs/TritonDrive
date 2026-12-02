@@ -877,6 +877,8 @@ func (s *Server) AddAlertChannel(ctx context.Context, c alert.Channel) (AlertCha
 		return AlertChannel{}, err
 	}
 	s.log.Info("alert channel added", "kind", c.Kind, "to", c.Label())
+	s.Record(ctx, Entry{Area: AreaAlerts, Action: "alerts.add", Text: "Sent alerts by " + c.Kind + " to " + c.Label() + ".",
+		Changes: []Change{{What: "Urgent alerts only", To: yesNo(c.UrgentOnly)}}})
 	return channelInfo(c), nil
 }
 
@@ -941,6 +943,10 @@ func (s *Server) ChangeAlertChannel(ctx context.Context, token, id string, c ale
 		return AlertChannel{}, err
 	}
 	s.log.Info("alert channel changed", "kind", c.Kind, "to", c.Label())
+	var ch changes
+	ch.add("Sends to", old.Label(), c.Label())
+	ch.add("Urgent alerts only", yesNo(old.UrgentOnly), yesNo(c.UrgentOnly))
+	s.Record(ctx, Entry{Area: AreaAlerts, Action: "alerts.change", Text: "Changed the " + c.Kind + " alerts to " + c.Label() + ".", Changes: ch})
 	return channelInfo(c), nil
 }
 
@@ -963,6 +969,7 @@ func (s *Server) RemoveAlertChannel(ctx context.Context, token, id string) error
 		return err
 	}
 	s.log.Info("alert channel removed", "kind", gone.Kind, "to", gone.Label())
+	s.Record(ctx, Entry{Area: AreaAlerts, Action: "alerts.remove", Text: "Stopped sending alerts by " + gone.Kind + " to " + gone.Label() + "."})
 	s.tellLeaving(ctx, token, gone, "removed this alert destination in TritonDrive's Settings. Alerts don't come here any more.")
 	return nil
 }

@@ -354,6 +354,8 @@ func (s *Server) register(ctx context.Context, name, provider, domain string, se
 	if err != nil {
 		return Account{}, err
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "account.add", Text: "Added cloud account " + name + ": " + s.providers[provider].Label + ", " + domain + ".",
+		Changes: []Change{{What: "Most the pool stores in it", To: sizeOr(quota, "as much as it has free")}}})
 	return s.Account(ctx, name)
 }
 
@@ -622,8 +624,25 @@ func (s *Server) UpdateAccount(ctx context.Context, name string, c AccountChange
 		}
 		return nil
 	})
-	if err != nil || !r.InPool {
+	if err != nil {
 		return err
+	}
+	var ch changes
+	if c.Quota != nil {
+		ch.add("Most the pool stores in it", sizeOr(r.Quota, "as much as it has free"), sizeOr(*c.Quota, "as much as it has free"))
+	}
+	ch.add("Daily upload limit", sizeOr(r.DailyUpload, "none"), sizeOr(up, "none"))
+	ch.add("Daily download limit", sizeOr(r.DailyDownload, "none"), sizeOr(down, "none"))
+	if c.AutoRebalance != nil {
+		ch.add("Automatic rebalancing", yesNo(r.AutoRebalance), yesNo(*c.AutoRebalance))
+	}
+	if len(ch) == 0 {
+		s.unchanged(ctx)
+	} else {
+		s.Record(ctx, Entry{Area: AreaStorage, Action: "account.change", Text: "Changed cloud account " + name + ".", Changes: ch})
+	}
+	if !r.InPool {
+		return nil
 	}
 	if c.Quota != nil && *c.Quota != r.Quota {
 		return s.reload(ctx) // the new stack takes every setting from the records
@@ -661,6 +680,7 @@ func (s *Server) DeleteAccount(ctx context.Context, name string) error {
 		return err
 	}
 	s.metrics.ForgetAccount(name)
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "account.delete", Text: "Deleted cloud account " + name + ". Its storage is left as it was."})
 	return nil
 }
 
@@ -718,6 +738,21 @@ func (s *Server) recredential(ctx context.Context, name, domain string, settings
 	if r.Domain != domain {
 		return Account{}, fmt.Errorf("%w: %s changed while its credentials were checked", ErrConflict, name)
 	}
+	var ch changes
+	if old, err := s.settingsOf(ctx, r); err == nil {
+		for _, f := range s.providers[r.Provider].Fields {
+			switch {
+			case old[f.Key] == settings[f.Key]:
+			case f.Kind == "secret":
+				ch.secret(f.Label)
+			default:
+				ch.add(f.Label, old[f.Key], settings[f.Key])
+			}
+		}
+	}
+	if len(ch) == 0 {
+		ch.secret("Credentials")
+	}
 	bc := backend.Config{Name: r.Name, Provider: r.Provider, Domain: r.Domain, Settings: settings}
 	pr, err := s.probe(ctx, bc)
 	if err != nil {
@@ -743,6 +778,7 @@ func (s *Server) recredential(ctx context.Context, name, domain string, settings
 	if err != nil {
 		return Account{}, err
 	}
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "account.credentials", Text: "Gave cloud account " + name + " new credentials.", Changes: ch})
 	if r.InPool {
 		if err := s.reload(ctx); err != nil {
 			return Account{}, err
