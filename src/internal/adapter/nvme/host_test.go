@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+// hostWait is how long a test host waits on each write and on each PDU it
+// reads: a hang fails within it, however long the whole test takes, as it
+// may under a full race run's load. Tests that wait for the connection to
+// close set their own read deadline before reading.
+const hostWait = 30 * time.Second
+
 // host is a test's NVMe/TCP host: one queue's connection, whose commands
 // it sends one at a time, or several before reading their answers.
 type host struct {
@@ -28,7 +34,7 @@ func dial(t *testing.T, addr string, hdgst, ddgst bool) *host {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { nc.Close() })
-	nc.SetDeadline(time.Now().Add(30 * time.Second))
+	nc.SetDeadline(time.Now().Add(hostWait))
 	h := &host{t: t, nc: nc, br: bufio.NewReader(nc), hdgst: hdgst, ddgst: ddgst}
 	b := make([]byte, hlenIC)
 	b[2] = hlenIC
@@ -92,6 +98,7 @@ func (h *host) write(p pdu) {
 			b = binary.LittleEndian.AppendUint32(b, digest(p.data))
 		}
 	}
+	h.nc.SetWriteDeadline(time.Now().Add(hostWait))
 	if _, err := h.nc.Write(b); err != nil {
 		h.t.Fatal(err)
 	}
@@ -100,6 +107,7 @@ func (h *host) write(p pdu) {
 // recv reads one PDU: its type, header and data.
 func (h *host) recv() (uint8, []byte, []byte) {
 	h.t.Helper()
+	h.nc.SetReadDeadline(time.Now().Add(hostWait))
 	var ch [8]byte
 	if _, err := io.ReadFull(h.br, ch[:]); err != nil {
 		h.t.Fatal(err)
