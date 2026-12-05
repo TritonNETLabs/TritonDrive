@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"regexp"
 	"strconv"
@@ -120,6 +118,18 @@ func (a *API) Handler() http.Handler {
 	user("POST /api/me/files/{share}/mkdir", a.inShare(a.mkdir))
 	user("POST /api/me/files/{share}/move", a.inShare(a.move))
 	user("POST /api/me/files/{share}/open", a.inShare(a.openShare))
+	// The trash, uploads in pieces, search and zips (ADR-0060).
+	user("GET /api/me/files/{share}/trash", a.inShare(a.trash))
+	user("DELETE /api/me/files/{share}/trash", a.inShare(a.emptyTrash))
+	user("POST /api/me/files/{share}/trash/{id}/restore", a.inShare(a.untrash))
+	user("DELETE /api/me/files/{share}/trash/{id}", a.inShare(a.deleteTrashed))
+	user("POST /api/me/files/{share}/uploads", a.inShare(a.startUpload))
+	user("GET /api/me/files/{share}/uploads/{id}", a.inShare(a.uploadStatus))
+	user("PUT /api/me/files/{share}/uploads/{id}", a.inShare(a.uploadPiece))
+	user("POST /api/me/files/{share}/uploads/{id}/finish", a.inShare(a.finishUpload))
+	user("DELETE /api/me/files/{share}/uploads/{id}", a.inShare(a.cancelUpload))
+	user("GET /api/me/files/{share}/search", a.inShare(a.search))
+	user("GET /api/me/files/{share}/zip", a.inShare(a.zipDownload))
 
 	auth("GET /api/providers", func(w http.ResponseWriter, r *http.Request) { reply(w, http.StatusOK, a.S.Providers()) })
 	auth("GET /api/accounts", a.accounts)
@@ -203,6 +213,18 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/files/{volume}/mkdir", a.inVolume(a.mkdir))
 	auth("POST /api/files/{volume}/move", a.inVolume(a.move))
 	auth("POST /api/files/{volume}/restore", a.restore)
+	// The trash, uploads in pieces, search and zips (ADR-0060).
+	auth("GET /api/files/{volume}/trash", a.inVolume(a.trash))
+	auth("DELETE /api/files/{volume}/trash", a.inVolume(a.emptyTrash))
+	auth("POST /api/files/{volume}/trash/{id}/restore", a.inVolume(a.untrash))
+	auth("DELETE /api/files/{volume}/trash/{id}", a.inVolume(a.deleteTrashed))
+	auth("POST /api/files/{volume}/uploads", a.inVolume(a.startUpload))
+	auth("GET /api/files/{volume}/uploads/{id}", a.inVolume(a.uploadStatus))
+	auth("PUT /api/files/{volume}/uploads/{id}", a.inVolume(a.uploadPiece))
+	auth("POST /api/files/{volume}/uploads/{id}/finish", a.inVolume(a.finishUpload))
+	auth("DELETE /api/files/{volume}/uploads/{id}", a.inVolume(a.cancelUpload))
+	auth("GET /api/files/{volume}/search", a.inVolume(a.search))
+	auth("GET /api/files/{volume}/zip", a.inVolume(a.zipDownload))
 	auth("GET /api/files/{volume}/permissions", a.permissions)
 	auth("PUT /api/files/{volume}/permissions", a.setPermissions)
 	auth("GET /api/groups", a.groups)
@@ -1917,7 +1939,9 @@ func (a *API) remove(w http.ResponseWriter, r *http.Request, pl place) {
 		a.fail(w, r, pl.said(err, asked))
 		return
 	}
-	a.respond(w, r, 0, nil, pl.said(pl.v.RemoveAll(r.Context(), p), asked))
+	// The web app's deletes go to the trash (ADR-0060).
+	_, err = pl.v.Trash(r.Context(), p, userOf(r).Name)
+	a.respond(w, r, 0, nil, pl.said(err, asked))
 }
 
 func (a *API) download(w http.ResponseWriter, r *http.Request, pl place) {
@@ -1945,39 +1969,16 @@ func (a *API) download(w http.ResponseWriter, r *http.Request, pl place) {
 	}
 	defer f.Close()
 	fi, _ := f.Stat()
-	w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(path.Base(path.Clean("/"+asked))))
-	w.Header().Set("Content-Type", "application/octet-stream")
+	name := path.Base(path.Clean("/" + asked))
+	if r.URL.Query().Get("inline") == "1" {
+		previewHeaders(w, name) // a preview (ADR-0060)
+	} else {
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "", fi.ModTime(), f)
-}
-
-func (a *API) upload(w http.ResponseWriter, r *http.Request, pl place) {
-	if pl.readOnly(w) {
-		return
-	}
-	v := pl.v
-	asked := r.URL.Query().Get("path")
-	p := pl.atNew(r, asked)
-	f, err := v.OpenFile(r.Context(), p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	if err != nil {
-		a.fail(w, r, pl.said(err, asked))
-		return
-	}
-	if _, err := io.Copy(f, r.Body); err != nil {
-		f.Abort()
-		a.fail(w, r, fmt.Errorf("upload %s: %w", path.Clean("/"+asked), err))
-		return
-	}
-	if err := f.CloseContext(r.Context()); err != nil {
-		a.fail(w, r, pl.said(err, asked))
-		return
-	}
-	e, err := v.Stat(r.Context(), p)
-	var names server.IDNames
-	if err == nil {
-		names, err = a.names(r, pl)
-	}
-	a.respond(w, r, http.StatusCreated, pl.entry(e, names), pl.said(err, asked))
 }
 
 func (a *API) mkdir(w http.ResponseWriter, r *http.Request, pl place) {

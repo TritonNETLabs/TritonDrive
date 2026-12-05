@@ -108,11 +108,22 @@ func TestHardLinksInTheFileBrowser(t *testing.T) {
 	if len(list) != 2 || list[0].Names != 2 || list[1].Names != 2 || list[0].Size != 5 {
 		t.Fatalf("listing = %+v", list)
 	}
+	// The deleted name waits in the trash (ADR-0060) until it is emptied.
 	e.call("DELETE", "/api/files/v?path=/a.txt", nil, http.StatusNoContent, nil)
 	var after []entryJSON
 	e.call("GET", "/api/files/v?path=/", nil, http.StatusOK, &after)
-	if len(after) != 1 || after[0].Name != "b.txt" || after[0].Names != 0 {
+	if len(after) != 1 || after[0].Name != "b.txt" || after[0].Names != 2 {
 		t.Fatalf("after deleting a name: %+v", after)
+	}
+	var emptied struct{ Deleted, Left int }
+	e.call("DELETE", "/api/files/v/trash", nil, http.StatusOK, &emptied)
+	if emptied.Deleted != 1 {
+		t.Errorf("emptied = %+v", emptied)
+	}
+	var emptiedList []entryJSON
+	e.call("GET", "/api/files/v?path=/", nil, http.StatusOK, &emptiedList)
+	if len(emptiedList) != 1 || emptiedList[0].Name != "b.txt" || emptiedList[0].Names != 0 {
+		t.Fatalf("after emptying the trash: %+v", emptiedList)
 	}
 	var body []byte
 	e.call("GET", "/api/files/v/content?path=/b.txt", nil, http.StatusOK, &body)

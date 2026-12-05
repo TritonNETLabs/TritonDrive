@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path"
 	"slices"
+	"strings"
 
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
 	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
@@ -169,7 +170,9 @@ func (f *Folder) ListXattrs(id int64) ([]string, bool, error) {
 	}
 	names := make([]string, 0, len(f.kids[i].xattrs))
 	for name := range f.kids[i].xattrs {
-		names = append(names, name)
+		if !strings.HasPrefix(name, reservedXattrs) {
+			names = append(names, name)
+		}
 	}
 	slices.Sort(names)
 	return names, true, nil

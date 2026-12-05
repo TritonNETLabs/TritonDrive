@@ -764,6 +764,35 @@ export interface Entry {
   acl?: boolean;
 }
 
+/** What an upload does where a file of its name is (ADR-0060): fail
+ * (409 exists), replace it (it goes to the trash), or keep both. */
+export type Exists = "fail" | "replace" | "keep";
+
+/** An entry of the trash (ADR-0060). */
+export interface TrashItem {
+  id: string;
+  /** Where it was. */
+  path: string;
+  dir: boolean;
+  size: number;
+  deleted: string;
+  /** Who deleted it; in a share, only if it was you. */
+  by?: string;
+}
+
+/** An upload in pieces: Have of Size bytes are on the node. */
+export interface UploadInfo {
+  id: string;
+  path: string;
+  size: number;
+  have: number;
+}
+
+/** An entry a search found, and the folder it is in. */
+export interface Found extends Entry {
+  folder: string;
+}
+
 export interface Access {
   user: string;
   writable: boolean;
@@ -1064,29 +1093,32 @@ export const api = {
     request<Entry[]>("GET", `${filesBase(place)}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
   mkdir: (place: Place, path: string) => request<void>("POST", `${filesBase(place)}/mkdir`, { path }),
   move: (place: Place, from: string, to: string) => request<void>("POST", `${filesBase(place)}/move`, { from, to }),
+  /** remove moves an entry to the trash (ADR-0060). */
   remove: (place: Place, path: string) => request<void>("DELETE", `${filesBase(place)}?path=${enc(path)}`),
   downloadURL: (place: Place, path: string, snapshot?: number) => `${filesBase(place)}/content?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`,
-  upload: (place: Place, path: string, file: Blob, onProgress?: (fraction: number) => void) =>
-    new Promise<Entry>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open("PUT", `${filesBase(place)}/content?path=${enc(path)}`);
-      xhr.setRequestHeader("X-TritonDrive", "1");
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
-      };
-      xhr.onload = () => {
-        let data: { error?: string; code?: string } = {};
-        try {
-          data = JSON.parse(xhr.responseText);
-        } catch {
-          /* empty */
-        }
-        if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as Entry);
-        else reject(new ApiError(xhr.status, data.code ?? "error", data.error ?? `upload failed (${xhr.status})`));
-      };
-      xhr.onerror = () => reject(new ApiError(0, "network", "the upload was interrupted"));
-      xhr.send(file);
-    }),
+  /** previewURL shows a file in the browser: pictures, PDFs, sound and video as what they are, the rest as text. */
+  previewURL: (place: Place, path: string, snapshot?: number) => `${filesBase(place)}/content?path=${enc(path)}&inline=1${snapshot ? `&snapshot=${snapshot}` : ""}`,
+  /** zipURL downloads a folder, or the named entries of it, as one zip. */
+  zipURL: (place: Place, path: string, names: string[] = [], snapshot?: number) =>
+    `${filesBase(place)}/zip?path=${enc(path)}${names.map((n) => `&name=${enc(n)}`).join("")}${snapshot ? `&snapshot=${snapshot}` : ""}`,
+  /** upload sends a whole file in one request; it is put in place once it is all there. */
+  upload: (place: Place, path: string, file: Blob, onProgress?: (fraction: number) => void, exists: Exists = "fail") =>
+    sendXHR<Entry & { path: string }>("PUT", `${filesBase(place)}/content?path=${enc(path)}&exists=${exists}`, file, onProgress),
+  /** Uploads in pieces (ADR-0060): start, send pieces at the offset the node has, finish. */
+  startUpload: (place: Place, path: string, size: number, exists: Exists) => request<UploadInfo>("POST", `${filesBase(place)}/uploads`, { path, size, exists }),
+  uploadStatus: (place: Place, id: string) => request<UploadInfo>("GET", `${filesBase(place)}/uploads/${enc(id)}`),
+  uploadPiece: (place: Place, id: string, offset: number, piece: Blob, onProgress?: (fraction: number) => void) =>
+    sendXHR<UploadInfo>("PUT", `${filesBase(place)}/uploads/${enc(id)}?offset=${offset}`, piece, onProgress),
+  finishUpload: (place: Place, id: string, exists: Exists) => request<Entry & { path: string }>("POST", `${filesBase(place)}/uploads/${enc(id)}/finish`, { exists }),
+  cancelUpload: (place: Place, id: string) => request<void>("DELETE", `${filesBase(place)}/uploads/${enc(id)}`),
+  /** search finds entries below path whose names have every word of q. */
+  search: (place: Place, path: string, q: string, snapshot?: number) =>
+    request<{ results: Found[]; more: boolean }>("GET", `${filesBase(place)}/search?path=${enc(path)}&q=${enc(q)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
+  /** The trash (ADR-0060): in a share, what was deleted from inside its folder. */
+  trash: (place: Place) => request<TrashItem[]>("GET", `${filesBase(place)}/trash`),
+  restoreTrashed: (place: Place, id: string) => request<{ path: string }>("POST", `${filesBase(place)}/trash/${enc(id)}/restore`),
+  deleteTrashed: (place: Place, id: string) => request<void>("DELETE", `${filesBase(place)}/trash/${enc(id)}`),
+  emptyTrash: (place: Place) => request<{ deleted: number; left: number }>("DELETE", `${filesBase(place)}/trash`),
 
   keys: () => request<KeyStatus>("GET", "/api/keys"),
   /** Key slot changes need the password again, or with an identity provider a fresh sign-in there (password undefined). */
@@ -1148,6 +1180,31 @@ export const api = {
  * administrators, or one of the signed-in user's shares. A string names a
  * volume. */
 export type Place = string | { volume: string } | { share: string };
+
+/** sendXHR sends a body with XMLHttpRequest, which reports upload
+ * progress, and reads a JSON reply as request does. */
+function sendXHR<T>(method: string, url: string, body: Blob, onProgress?: (fraction: number) => void) {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    xhr.setRequestHeader("X-TritonDrive", "1");
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      let data: { error?: string; code?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* empty */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data as unknown as T);
+      else reject(new ApiError(xhr.status, data.code ?? "error", data.error ?? `upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "network", "the upload was interrupted"));
+    xhr.send(body);
+  });
+}
 
 function filesBase(p: Place): string {
   if (typeof p === "string") return `/api/files/${enc(p)}`;

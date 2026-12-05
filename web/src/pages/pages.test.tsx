@@ -898,7 +898,7 @@ describe("Files", () => {
     await user.click(screen.getByRole("button", { name: "Actions for films" }));
     expect(within(screen.getByRole("menu")).queryByRole("menuitem", { name: "Download" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("menuitem", { name: "Delete" }));
-    expect(screen.getByText(/everything in it will be deleted/)).toBeInTheDocument();
+    expect(screen.getByText(/everything in it go to the trash/)).toBeInTheDocument();
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE" && c.path.includes("films"))).toBe(true));
   });
@@ -941,7 +941,7 @@ describe("Files", () => {
     const user = userEvent.setup();
     await user.upload(screen.getByTestId("upload"), new File(["abc"], "up.bin"));
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0].url).toBe("/api/files/media/content?path=%2Fup.bin");
+    expect(sent[0].url).toBe("/api/files/media/content?path=%2Fup.bin&exists=fail");
 
     const zone = container.querySelector(".dropzone")!;
     const dropped = new File(["xyz"], "dropped.txt");
@@ -950,7 +950,7 @@ describe("Files", () => {
     await waitFor(() => expect(zone).toHaveClass("over"));
     fireEvent.drop(zone, { dataTransfer });
     await waitFor(() => expect(sent).toHaveLength(2));
-    expect(sent[1].url).toBe("/api/files/media/content?path=%2Fdropped.txt");
+    expect(sent[1].url).toBe("/api/files/media/content?path=%2Fdropped.txt&exists=fail");
     expect(zone).not.toHaveClass("over");
     vi.unstubAllGlobals();
   });
@@ -973,10 +973,10 @@ describe("Files", () => {
     await screen.findByRole("link", { name: "two.txt" });
     const user = userEvent.setup();
     await pick(user, "Actions for two.txt", "Delete");
-    expect(screen.getByText("This name will be deleted. The file has 1 other name, and stays under it.")).toBeInTheDocument();
+    expect(screen.getByText("This name goes to the trash. The file has 1 other name, and stays under it.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Cancel" }));
     await pick(user, "Actions for three.txt", "Delete");
-    expect(screen.getByText("This name will be deleted. The file has 2 other names, and stays under them.")).toBeInTheDocument();
+    expect(screen.getByText("This name goes to the trash. The file has 2 other names, and stays under them.")).toBeInTheDocument();
   });
 
   it("shows symbolic links with their targets, and deletes the link", async () => {

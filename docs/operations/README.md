@@ -233,6 +233,8 @@ don't.
   - **Browse** opens a share's files in the browser. They can download,
     and where the share lets them write, upload, make folders, rename and
     delete. A read-only share says *Read only* and lets them only read.
+    What they delete goes to the share's trash
+    ([the file browser](#the-file-browser)).
   - They see only what is inside the share. Permissions on files and
     folders apply to them, as over WebDAV or SFTP. What they make is
     theirs.
@@ -813,6 +815,56 @@ it instead.
 A private volume can't be made normal again. The API is `POST
 /api/volumes/{name}/private`.
 
+## The file browser
+
+Administrators browse a volume with *Browse* on *Volumes*; everyone else
+browses their shares from *My shares* (ADR-0051). Besides listing,
+uploading and downloading, it does this (ADR-0060):
+
+- **Trash.** What you delete in the web app goes to the trash. *Trash*,
+  above the file list, shows what was deleted, where from, by whom and
+  when.
+  - *Restore* puts an item back where it was, making folders that are
+    gone. If something has its name now, it comes back beside it, as
+    "report (2).pdf".
+  - *Delete forever* removes one item. *Empty trash* removes them all.
+  - Items are removed 30 days after they were deleted. Until then they
+    count towards the volume's size limit.
+  - Administrators see a volume's whole trash. Everyone else sees, in
+    each share, what was deleted from its folder, by anyone. They
+    restore and remove only where the share lets them write.
+  - Only the web app's deletes go there. Files deleted over WebDAV, SFTP,
+    SMB, NFS or S3 are gone at once, as before: snapshots keep them.
+- **Uploads ask first.** If a file of that name is there, you choose
+  *Replace*, *Keep both* or *Skip*, for that file or for all. A replaced
+  file goes to the trash. A file is put in place only when all of it has
+  come, so a broken upload leaves the old file as it was.
+- **Big files** (over 32 MiB) go up in pieces. If the connection drops,
+  the upload goes on from where it stopped. One left unfinished for a
+  day is removed, and holds its space until then.
+- **Folders.** Drag a folder in, or use *Upload folder*. A dragged folder
+  keeps its empty folders. One picked with *Upload folder* doesn't:
+  browsers leave them out.
+- **Several at once.** Tick files and folders to delete them, move them
+  to another folder, or download them as one zip.
+- **Zip downloads.** *Download as zip* on a folder's menu, or *Download*
+  with entries ticked. The zip is made as it downloads, not compressed.
+  Links aren't in it. Files you may not read are left out and listed in
+  `NOT INCLUDED.txt`. It works when looking at a snapshot too.
+- **Search** finds files and folders by name, in the folder you are in
+  and below it: every word you type, in any case, at most 500 results.
+  It doesn't look inside files.
+- **Previews.** Click a file to look at it: pictures, PDFs, sound,
+  video, and text up to 1 MiB. *Previous* and *Next*, or the arrow
+  keys, go through the folder. Web pages and SVG files show as text, so
+  nothing in a file runs in the web app.
+- **The activity log** doesn't record any of this, like other changes to
+  files.
+- **For scripts.** Under `/api/files/{volume}`, or `/api/me/files/{share}`
+  for a share's user: `trash`, `uploads`, `search` and `zip`.
+  `PUT …/content` still replaces a file that is there, as before, unless
+  you add `exists=fail` or `exists=keep`.
+
 ## Volume snapshots
 
 A snapshot is a read-only copy of a whole volume as it was at one moment
@@ -1303,6 +1355,9 @@ removed until no volume uses it.
   refuses that, what it deletes goes to the bin, which counts as used
   space until Microsoft empties it, 30 days on. The account's card says
   how much the bin holds.
+- **The trash**: what is deleted in the web app is kept for 30 days and
+  counts towards the volume's size until then. *Empty trash* frees it
+  at once ([the file browser](#the-file-browser)).
 
 ## Activity log
 

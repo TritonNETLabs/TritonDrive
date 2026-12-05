@@ -46,6 +46,21 @@ var quiet = map[string]bool{
 	"PUT /api/files/{volume}/content":     true,
 	"POST /api/files/{volume}/mkdir":      true,
 	"POST /api/files/{volume}/move":       true,
+	// The trash and uploads in pieces (ADR-0060).
+	"DELETE /api/me/files/{share}/trash":             true,
+	"POST /api/me/files/{share}/trash/{id}/restore":  true,
+	"DELETE /api/me/files/{share}/trash/{id}":        true,
+	"POST /api/me/files/{share}/uploads":             true,
+	"PUT /api/me/files/{share}/uploads/{id}":         true,
+	"POST /api/me/files/{share}/uploads/{id}/finish": true,
+	"DELETE /api/me/files/{share}/uploads/{id}":      true,
+	"DELETE /api/files/{volume}/trash":               true,
+	"POST /api/files/{volume}/trash/{id}/restore":    true,
+	"DELETE /api/files/{volume}/trash/{id}":          true,
+	"POST /api/files/{volume}/uploads":               true,
+	"PUT /api/files/{volume}/uploads/{id}":           true,
+	"POST /api/files/{volume}/uploads/{id}/finish":   true,
+	"DELETE /api/files/{volume}/uploads/{id}":        true,
 }
 
 // statusWriter notes the status a handler answers with.

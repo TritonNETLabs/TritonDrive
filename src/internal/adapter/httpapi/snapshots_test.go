@@ -27,6 +27,9 @@ func TestSnapshots(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	e.call("PUT", "/api/files/v/content?path=/a.txt", []byte("second"), http.StatusCreated, nil)
+	// The replaced file waits in the trash (ADR-0060): only once it is
+	// emptied does the snapshot alone hold it.
+	e.call("DELETE", "/api/files/v/trash", nil, http.StatusOK, nil)
 
 	var list struct {
 		Snapshots []snapshotJSON `json:"snapshots"`

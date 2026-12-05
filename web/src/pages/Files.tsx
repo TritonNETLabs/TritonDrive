@@ -1,8 +1,9 @@
-import { type DragEvent, type FormEvent, useMemo, useRef, useState } from "react";
+import { type DragEvent, type FormEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
   ChevronRight,
+  Copy,
   Database,
   Download,
   File as FileGeneric,
@@ -15,23 +16,33 @@ import {
   FileSymlink,
   FileVideo,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   FolderSymlink,
+  FolderUp,
   KeyRound,
   Link2Off,
   Lock,
   type LucideIcon,
   Pencil,
+  Replace,
   RotateCcw,
+  Search,
+  SkipForward,
   Trash2,
   Upload,
+  X,
 } from "lucide-react";
-import { api, ApiError, type Entry, type Place } from "../api";
-import { Alert, Badge, Button, Card, Confirm, ErrorBanner, Menu, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
+import { api, ApiError, type Entry, type Exists, type Found, type Place } from "../api";
+import { Alert, Badge, Button, Card, Checkbox, Confirm, ErrorBanner, Menu, message, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
+import { fromDropped, fromPicked, type Upload as Item, uploadFile } from "../uploads";
+import { FileViewer, type Viewed } from "./FileViewer";
+import { MoveDialog } from "./MoveDialog";
 import { PermissionsDialog } from "./Permissions";
 import { filesHref, RestoreDialog, snapshotLabel } from "./Snapshots";
+import { trashHref } from "./Trash";
 import { OpenVolume } from "./Volumes";
 
 /** myFilesHref links to a folder of one of the signed-in user's shares. */
@@ -63,12 +74,21 @@ function entryIcon(e: Entry): LucideIcon {
 
 type SortKey = "name" | "size" | "modified";
 
-/** Files browses a volume: list, upload (button or drag and drop),
- * download, new folder, rename and delete. Given a snapshot, it browses
- * that snapshot read-only, and restores from it. Given a share instead,
- * it browses that share of the signed-in user's, as them (ADR-0051): no
- * snapshots, owners or permissions, and no changes where they may only
- * read. */
+/** A question an upload asks: a file of its name is there. */
+interface Asking {
+  name: string;
+  /** How many files are still to go after it. */
+  left: number;
+  answer: (choice: Exists | null, forAll: boolean) => void;
+}
+
+/** Files browses a volume: list, search, preview, upload files and
+ * folders (button or drag and drop), download one file or a zip, new
+ * folder, rename, move and delete to the trash, one entry or several
+ * ticked. Given a snapshot, it browses that snapshot read-only, and
+ * restores from it. Given a share instead, it browses that share of the
+ * signed-in user's, as them (ADR-0051): no snapshots, owners or
+ * permissions, and no changes where they may only read. */
 export function Files({ volume = "", share, path, snapshot }: { volume?: string; share?: string; path: string; snapshot?: number }) {
   const mine = share !== undefined;
   const place: Place = mine ? { share } : volume;
@@ -91,17 +111,33 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
   // The share's access says whether its user may change it.
   const mineShare = useLoad(async () => (mine ? ((await api.myShares()).find((s) => s.name === share) ?? null) : null), [share]);
   const writable = !mine || (mineShare.data?.access[0]?.writable ?? false);
+  const changes = writable && !snapshot;
   const act = useAction();
   const toast = useToast();
   const [uploads, setUploads] = useState<{ name: string; progress: number }[]>([]);
+  const [asking, setAsking] = useState<Asking | null>(null);
+  const sticky = useRef<{ choice: Exists | null } | null>(null);
   const [mkdir, setMkdir] = useState(false);
   const [renaming, setRenaming] = useState<Entry | null>(null);
-  const [deleting, setDeleting] = useState<Entry | null>(null);
+  const [deleting, setDeleting] = useState<Entry[] | null>(null);
+  const [moving, setMoving] = useState<string[] | null>(null);
   const [restoring, setRestoring] = useState<{ path: string; dir: boolean } | null>(null);
   const [permissions, setPermissions] = useState<Entry | null>(null);
+  const [viewing, setViewing] = useState<{ files: Viewed[]; at: number } | null>(null);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [found, setFound] = useState<{ q: string; results: Found[]; more: boolean } | null>(null);
   const [over, setOver] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false });
   const picker = useRef<HTMLInputElement>(null);
+  const folderPicker = useRef<HTMLInputElement | null>(null);
+
+  // Another folder starts with nothing ticked and no search.
+  useEffect(() => {
+    setSelected(new Set());
+    setFound(null);
+    setQuery("");
+  }, [path, snapshot]);
 
   const parts = path.split("/").filter(Boolean);
   const here = parts.length ? parts[parts.length - 1] : name;
@@ -121,37 +157,114 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
     });
     return items;
   }, [shown, sort]);
+  const ticked = entries.filter((e) => selected.has(e.name));
+  const viewable = (es: Entry[], dirOf: (e: Entry) => string): Viewed[] =>
+    es.filter((e) => !opensAsFolder(e) && !e.link_broken).map((e) => ({ name: e.name, path: joinPath(dirOf(e), e.name), size: e.size }));
 
-  const uploadFiles = async (files: File[]) => {
-    let ok = 0;
-    for (const file of files) {
-      setUploads((u) => [...u, { name: file.name, progress: 0 }]);
-      const done = await act.run(() =>
-        api.upload(place, joinPath(path, file.name), file, (p) => setUploads((u) => u.map((x) => (x.name === file.name ? { ...x, progress: p } : x)))),
-      );
-      if (done) ok++;
-      setUploads((u) => u.filter((x) => x.name !== file.name));
+  /** ask asks what to do where a file of an upload's name is, unless a
+   * choice was made for all. */
+  const ask = (name: string, left: number) => (): Promise<Exists | null> => {
+    if (sticky.current) return Promise.resolve(sticky.current.choice);
+    return new Promise((resolve) =>
+      setAsking({
+        name,
+        left,
+        answer: (choice, forAll) => {
+          if (forAll) sticky.current = { choice };
+          setAsking(null);
+          resolve(choice);
+        },
+      }),
+    );
+  };
+
+  /** upload makes the folders, then uploads the files, one by one. */
+  const upload = async (items: Item[]) => {
+    sticky.current = null;
+    act.setError(null);
+    const files = items.filter((i) => i.file);
+    try {
+      for (const d of items.filter((i) => !i.file)) await api.mkdir(place, joinPath(path, d.path));
+    } catch (e) {
+      act.setError(message(e));
+      list.reload();
+      return;
     }
-    if (ok > 0) toast("ok", ok === 1 ? `Uploaded ${files[0].name}` : `Uploaded ${ok} files`);
+    let done = 0;
+    let skipped = 0;
+    const failed: string[] = [];
+    for (const [i, it] of files.entries()) {
+      setUploads((u) => [...u, { name: it.path, progress: 0 }]);
+      try {
+        const r = await uploadFile(place, joinPath(path, it.path), it.file!, ask(it.path, files.length - i - 1), (p) =>
+          setUploads((u) => u.map((x) => (x.name === it.path ? { ...x, progress: p } : x))),
+        );
+        if (r === "done") done++;
+        else skipped++;
+      } catch (e) {
+        failed.push(`${it.path}: ${message(e)}`);
+      }
+      setUploads((u) => u.filter((x) => x.name !== it.path));
+    }
+    if (failed.length) act.setError(failed.length === 1 ? `Couldn't upload ${failed[0]}` : `Couldn't upload ${failed.length} files. ${failed.join(" · ")}`);
+    if (done > 0) toast("ok", done === 1 && files.length === 1 ? `Uploaded ${files[0].path}` : `Uploaded ${done} files${skipped ? `, skipped ${skipped}` : ""}`);
+    else if (skipped > 0) toast("info", skipped === 1 ? "Skipped 1 file" : `Skipped ${skipped} files`);
     list.reload();
   };
   const onPick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
-    uploadFiles(files);
+    upload(files.map((f) => ({ path: f.name, file: f })));
+  };
+  const onPickFolder = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    if (files.length) upload(fromPicked(files));
   };
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setOver(false);
-    const files = Array.from(e.dataTransfer.files ?? []);
-    if (files.length) uploadFiles(files);
+    fromDropped(e.dataTransfer).then((items) => {
+      if (items.length) upload(items);
+    });
   };
-  const download = (e: Entry) => {
+  const save = (url: string, as: string) => {
     const a = document.createElement("a");
-    a.href = api.downloadURL(place, joinPath(path, e.name), snapshot);
-    a.download = e.name;
+    a.href = url;
+    a.download = as;
     a.click();
   };
+  const download = (e: Entry) =>
+    opensAsFolder(e) ? save(api.zipURL(place, joinPath(path, e.name), [], snapshot), `${e.name}.zip`) : save(api.downloadURL(place, joinPath(path, e.name), snapshot), e.name);
+  const downloadTicked = () => {
+    if (ticked.length === 1) download(ticked[0]);
+    else save(api.zipURL(place, path, ticked.map((e) => e.name), snapshot), `${here}.zip`);
+  };
+  /** open shows a file: a click on its name previews it; with a modifier key the browser does as it does with links. */
+  const open = (ev: MouseEvent, files: Viewed[], p: string) => {
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    setViewing({ files, at: Math.max(0, files.findIndex((f) => f.path === p)) });
+  };
+  const search = async (e: FormEvent) => {
+    e.preventDefault();
+    const q = query.trim();
+    if (!q) {
+      setFound(null);
+      return;
+    }
+    await act.run(async () => {
+      const r = await api.search(place, path, q, snapshot);
+      setFound({ q, ...r });
+    });
+  };
+  const tick = (n: string, on: boolean) =>
+    setSelected((s) => {
+      const t = new Set(s);
+      if (on) t.add(n);
+      else t.delete(n);
+      return t;
+    });
   const sortBy = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : false }));
   const SortHead = ({ k, children, className }: { k: SortKey; children: string; className?: string }) => (
     <th className={className} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : "none"}>
@@ -161,6 +274,7 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
       </button>
     </th>
   );
+  const files = viewable(entries, () => path);
 
   return (
     <>
@@ -213,10 +327,24 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                 <Button icon={FolderPlus} onClick={() => setMkdir(true)} disabled={locked}>
                   New folder
                 </Button>
+                <Button icon={FolderUp} onClick={() => folderPicker.current?.click()} disabled={locked}>
+                  Upload folder
+                </Button>
                 <Button variant="primary" icon={Upload} onClick={() => picker.current?.click()} disabled={locked}>
                   Upload files
                 </Button>
                 <input ref={picker} type="file" multiple hidden onChange={onPick} data-testid="upload" />
+                <input
+                  ref={(el) => {
+                    folderPicker.current = el;
+                    el?.setAttribute("webkitdirectory", "");
+                  }}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={onPickFolder}
+                  data-testid="upload-folder"
+                />
               </>
             ) : (
               mineShare.data && <Badge tone="neutral">Read only</Badge>
@@ -257,32 +385,84 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
         className={`dropzone${over ? " over" : ""}`}
         data-drop={`Drop to upload to ${here}`}
         onDragOver={(e) => {
-          if (snapshot || !writable) return;
+          if (!changes) return;
           e.preventDefault();
           setOver(true);
         }}
         onDragLeave={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false);
         }}
-        onDrop={snapshot || !writable ? undefined : onDrop}
+        onDrop={changes ? onDrop : undefined}
       >
         <Card>
-          {!list.data && !list.error && (
+          {!locked && (shown || found) && (
+            <div className="files-bar">
+              {ticked.length > 0 && !found ? (
+                <div className="row" style={{ gap: 8 }} role="toolbar" aria-label="Ticked">
+                  <strong className="small">{ticked.length} selected</strong>
+                  <Button size="sm" icon={Download} onClick={downloadTicked}>
+                    Download
+                  </Button>
+                  {changes && (
+                    <Button size="sm" icon={FolderInput} onClick={() => setMoving(ticked.map((e) => e.name))}>
+                      Move to…
+                    </Button>
+                  )}
+                  {changes && (
+                    <Button size="sm" variant="danger" icon={Trash2} onClick={() => setDeleting(ticked)}>
+                      Delete
+                    </Button>
+                  )}
+                  <Button size="sm" variant="ghost" icon={X} onClick={() => setSelected(new Set())}>
+                    Clear
+                  </Button>
+                </div>
+              ) : (
+                <form className="search" role="search" onSubmit={search}>
+                  <Search size={15} aria-hidden />
+                  <input className="input" type="search" placeholder={`Search in ${here}`} aria-label="Search by name" value={query} onChange={(e) => setQuery(e.target.value)} />
+                </form>
+              )}
+              {!snapshot && (
+                <a className="btn sm ghost" href={trashHref(mine ? { share } : { volume })}>
+                  <Trash2 size={14} aria-hidden />
+                  Trash
+                </a>
+              )}
+            </div>
+          )}
+          {found && (
+            <SearchResults
+              found={found}
+              here={here}
+              href={(p) => href(p, snapshot)}
+              onClear={() => {
+                setFound(null);
+                setQuery("");
+              }}
+              onOpen={(ev, f) => {
+                const fs = viewable(found.results, (e) => (e as Found).folder);
+                open(ev, fs, joinPath(f.folder, f.name));
+              }}
+              link={(f) => api.downloadURL(place, joinPath(f.folder, f.name), snapshot)}
+            />
+          )}
+          {!found && !list.data && !list.error && (
             <div className="card-body stack" style={{ gap: 14 }}>
               {[0, 1, 2, 3].map((i) => (
                 <Skeleton key={i} height={14} width={`${70 - i * 10}%`} />
               ))}
             </div>
           )}
-          {shown && shown.length === 0 && (
+          {!found && shown && shown.length === 0 && (
             <div className="empty">
               <div className="tile-icon">
                 <FolderOpen size={22} aria-hidden />
               </div>
               <h3>{snapshot ? "This folder was empty." : "This folder is empty."}</h3>
-              {!snapshot && writable && (
+              {changes && (
                 <>
-                  <p>Drop files here, or upload them.</p>
+                  <p>Drop files or folders here, or upload them.</p>
                   <div className="actions">
                     <Button icon={Upload} onClick={() => picker.current?.click()}>
                       Upload files
@@ -292,11 +472,22 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
               )}
             </div>
           )}
-          {entries.length > 0 && (
+          {!found && entries.length > 0 && (
             <div className="table-wrap">
-              <table>
+              <table className="files">
                 <thead>
                   <tr>
+                    <th className="select-cell">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all"
+                        checked={ticked.length === entries.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = ticked.length > 0 && ticked.length < entries.length;
+                        }}
+                        onChange={(e) => setSelected(e.target.checked ? new Set(entries.map((x) => x.name)) : new Set())}
+                      />
+                    </th>
                     <SortHead k="name">Name</SortHead>
                     <SortHead k="size" className="hide-sm">
                       Size
@@ -312,8 +503,12 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                   {entries.map((e) => {
                     const Icon = entryIcon(e);
                     const isLink = e.link !== undefined;
+                    const p = joinPath(path, e.name);
                     return (
-                      <tr key={e.name}>
+                      <tr key={e.name} className={selected.has(e.name) ? "ticked" : undefined}>
+                        <td className="select-cell">
+                          <input type="checkbox" aria-label={`Select ${e.name}`} checked={selected.has(e.name)} onChange={(ev) => tick(e.name, ev.target.checked)} />
+                        </td>
                         <td style={{ maxWidth: 0, width: "60%" }}>
                           {e.link_broken ? (
                             <span className="file-name" title={`Link to ${e.link}, which leads nowhere in this volume`}>
@@ -321,12 +516,12 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                               <span className="truncate">{e.name}</span>
                             </span>
                           ) : opensAsFolder(e) ? (
-                            <a className="file-name dir" href={href(joinPath(path, e.name), snapshot)}>
+                            <a className="file-name dir" href={href(p, snapshot)}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
                           ) : (
-                            <a className="file-name" href={api.downloadURL(place, joinPath(path, e.name), snapshot)} download={e.name}>
+                            <a className="file-name" href={api.downloadURL(place, p, snapshot)} download={e.name} onClick={(ev) => open(ev, files, p)}>
                               <Icon size={18} aria-hidden />
                               <span className="truncate">{e.name}</span>
                             </a>
@@ -348,21 +543,22 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                           </td>
                         )}
                         <td className="actions-cell">
-                          {(!mine || writable || (!opensAsFolder(e) && !e.link_broken)) && (
+                          {(!mine || writable || !e.link_broken) && (
                             <Menu
                               label={`Actions for ${e.name}`}
                               items={
                                 snapshot
                                   ? [
-                                      !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
-                                      !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: joinPath(path, e.name), dir: e.dir }) },
+                                      !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
+                                      !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: p, dir: e.dir }) },
                                       { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
                                     ]
                                   : [
-                                      !opensAsFolder(e) && !e.link_broken && { label: "Download", icon: Download, onSelect: () => download(e) },
+                                      !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
                                       writable && { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+                                      writable && { label: "Move to…", icon: FolderInput, onSelect: () => setMoving([e.name]) },
                                       !mine && { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
-                                      writable && { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting(e) },
+                                      writable && { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting([e]) },
                                     ]
                               }
                             />
@@ -398,6 +594,8 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
           ))}
         </div>
       )}
+      {asking && <ReplaceDialog asking={asking} />}
+      {viewing && <FileViewer place={place} files={viewing.files} at={viewing.at} snapshot={snapshot} onMove={(at) => setViewing({ ...viewing, at })} onClose={() => setViewing(null)} />}
       {mkdir && (
         <NameDialog
           title="New folder"
@@ -426,25 +624,32 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
           }}
         />
       )}
-      {deleting && (
-        <Confirm
-          title={`Delete ${deleting.name}?`}
-          confirmLabel="Delete"
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await api.remove(place, joinPath(path, deleting.name));
-            toast("ok", `Deleted ${deleting.name}`);
+      {moving && (
+        <MoveDialog
+          place={place}
+          root={name}
+          from={path}
+          names={moving}
+          onClose={() => setMoving(null)}
+          onMoved={(moved, failed) => {
+            if (failed.length) act.setError(`Couldn't move ${failed.join(" · ")}`);
+            if (moved > 0) toast("ok", moved === 1 ? `Moved ${moving.length === 1 ? moving[0] : "1 item"}` : `Moved ${moved} items`);
+            setSelected(new Set());
             list.reload();
           }}
-        >
-          {deleting.link !== undefined
-            ? "The link will be deleted; what it leads to stays."
-            : deleting.dir
-              ? "The folder and everything in it will be deleted."
-              : deleting.names && deleting.names > 1
-                ? `This name will be deleted. The file has ${deleting.names - 1} other ${deleting.names === 2 ? "name" : "names"}, and stays under ${deleting.names === 2 ? "it" : "them"}.`
-                : "The file will be deleted."}
-        </Confirm>
+        />
+      )}
+      {deleting && (
+        <DeleteDialog
+          place={place}
+          path={path}
+          entries={deleting}
+          onClose={() => setDeleting(null)}
+          onDone={() => {
+            setSelected(new Set());
+            list.reload();
+          }}
+        />
       )}
       {permissions && (
         <PermissionsDialog
@@ -470,6 +675,145 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
         />
       )}
     </>
+  );
+}
+
+/** SearchResults lists what a search found, each with its folder. */
+function SearchResults({
+  found,
+  here,
+  href,
+  link,
+  onOpen,
+  onClear,
+}: {
+  found: { q: string; results: Found[]; more: boolean };
+  here: string;
+  href: (p: string) => string;
+  link: (f: Found) => string;
+  onOpen: (ev: MouseEvent, f: Found) => void;
+  onClear: () => void;
+}) {
+  return (
+    <>
+      <div className="spread card-body" style={{ paddingBottom: 8 }}>
+        <span className="small" role="status">
+          {found.results.length === 0
+            ? `Nothing named like “${found.q}” in ${here}.`
+            : `${found.more ? "The first " : ""}${found.results.length} found for “${found.q}” in ${here}${found.more ? ". Add words to narrow it down." : "."}`}
+        </span>
+        <Button size="sm" variant="ghost" icon={X} onClick={onClear}>
+          Clear search
+        </Button>
+      </div>
+      {found.results.length > 0 && (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th className="hide-sm">Folder</th>
+                <th className="hide-sm">Size</th>
+                <th className="hide-sm">Modified</th>
+              </tr>
+            </thead>
+            <tbody>
+              {found.results.map((f) => {
+                const Icon = entryIcon(f);
+                const p = joinPath(f.folder, f.name);
+                return (
+                  <tr key={p}>
+                    <td style={{ maxWidth: 0, width: "45%" }}>
+                      {opensAsFolder(f) ? (
+                        <a className="file-name dir" href={href(p)}>
+                          <Icon size={18} aria-hidden />
+                          <span className="truncate">{f.name}</span>
+                        </a>
+                      ) : (
+                        <a className="file-name" href={link(f)} download={f.name} onClick={(ev) => onOpen(ev, f)}>
+                          <Icon size={18} aria-hidden />
+                          <span className="truncate">{f.name}</span>
+                        </a>
+                      )}
+                      <div className="muted small show-sm truncate">in {f.folder}</div>
+                    </td>
+                    <td className="muted hide-sm truncate" style={{ maxWidth: 0, width: "30%" }}>
+                      <a href={href(f.folder)}>{f.folder}</a>
+                    </td>
+                    <td className="muted nowrap hide-sm">{f.dir ? "—" : formatBytes(f.size)}</td>
+                    <td className="muted nowrap hide-sm" title={formatTime(f.modified)}>
+                      {formatAgo(f.modified)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** ReplaceDialog asks what to do with an upload whose name is taken. */
+function ReplaceDialog({ asking }: { asking: Asking }) {
+  const [forAll, setForAll] = useState(false);
+  return (
+    <Modal title={`“${asking.name}” is already here`} description="Replace it, keep both, or skip this file?" icon={Copy} onClose={() => asking.answer(null, false)}>
+      <div className="modal-body muted small">A file you replace goes to the trash, where you can restore it for 30 days. Keep both uploads this one with a number after its name.</div>
+      {asking.left > 0 && (
+        <div className="modal-body" style={{ paddingTop: 0 }}>
+          <Checkbox label="Do the same for every other file already here" checked={forAll} onChange={setForAll} />
+        </div>
+      )}
+      <div className="modal-foot">
+        <Button icon={SkipForward} onClick={() => asking.answer(null, forAll)}>
+          Skip
+        </Button>
+        <Button icon={Copy} onClick={() => asking.answer("keep", forAll)}>
+          Keep both
+        </Button>
+        <Button variant="primary" icon={Replace} onClick={() => asking.answer("replace", forAll)}>
+          Replace
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+/** DeleteDialog moves entries to the trash, after asking. */
+function DeleteDialog({ place, path, entries, onClose, onDone }: { place: Place; path: string; entries: Entry[]; onClose: () => void; onDone: () => void }) {
+  const toast = useToast();
+  const one = entries.length === 1 ? entries[0] : null;
+  return (
+    <Confirm
+      title={one ? `Delete ${one.name}?` : `Delete ${entries.length} items?`}
+      confirmLabel="Delete"
+      onClose={onClose}
+      onConfirm={async () => {
+        const failed: string[] = [];
+        for (const e of entries) {
+          try {
+            await api.remove(place, joinPath(path, e.name));
+          } catch (err) {
+            failed.push(`${e.name}: ${message(err)}`);
+          }
+        }
+        onDone();
+        if (failed.length === entries.length) throw new Error(failed.join(" · "));
+        toast("ok", one ? `Moved ${one.name} to the trash` : `Moved ${entries.length - failed.length} items to the trash`, failed.length ? `Not deleted: ${failed.join(" · ")}` : undefined);
+      }}
+    >
+      {one === null
+        ? "They go to the trash. You can restore them for 30 days."
+        : one.link !== undefined
+          ? "The link goes to the trash; what it leads to stays."
+          : one.dir
+            ? "The folder and everything in it go to the trash. You can restore it for 30 days."
+            : one.names && one.names > 1
+              ? `This name goes to the trash. The file has ${one.names - 1} other ${one.names === 2 ? "name" : "names"}, and stays under ${one.names === 2 ? "it" : "them"}.`
+              : "The file goes to the trash. You can restore it for 30 days."}
+    </Confirm>
   );
 }
 

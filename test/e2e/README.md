@@ -277,6 +277,10 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeSecondStepRequired` (`secondstep_test.go`) | An administrator requires a step of everyone: a user without one adds it right after their password -- the QR code, the first code, ten recovery codes -- and can't turn it off. With the requirement off they keep it |
 | `TestSmokeSignInSessions` (`signins_test.go`) | Signed in on a laptop (IPv4, Firefox) and a phone (IPv6, Safari): the list shows both with their address and browser; the laptop signs the phone out, then every other browser; an administrator signs the user out everywhere |
 | `TestSmokeAuditLog` (`audit_test.go`) | An administrator adds a user and a share for them; the user signs in from a browser and changes their password (ADR-0059). The activity log shows each, the newest first, with who, the address, how and the browser, and who may use the share; the CSV download has the same rows and no password. The user sees their own account's activity, not the share, and can't read the log |
+| `TestSmokeTrashAndRestore` (`files_test.go`) | The web app's file browser (ADR-0060): an upload over a file is refused (409 `exists`), then replaces it or keeps both. Deleted, a file leaves WebDAV's listing for the trash, with the replaced one; restored, each is back, the second as "report (3).txt", as WebDAV reads them. The share's user sees what an administrator deleted in the share, not who; restores a folder with its file; deletes a file forever |
+| `TestSmokeUploadResumed` (`files_test.go`) | A 20 MiB file in 8 MiB pieces: a piece sent twice is refused (409 `offset`), finishing early too (409 `incomplete`). The connection drops 3 MiB into a piece; the upload says what it kept and goes on from there. WebDAV reads every byte sent. A cancelled upload is gone |
+| `TestSmokeZipDownload` (`files_test.go`) | A folder uploaded as the web app does one, with an empty folder, downloads as one zip: every file byte for byte, stored, the empty folder there. A zip of two entries has those only |
+| `TestSmokeSearchByName` (`files_test.go`) | Search by name below a folder: every word, any case, files and folders, each with its folder; the share's user sees the share's paths |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Sign-in protection** (`signins_test.go`; ADR-0057). The runner is the
@@ -297,6 +301,11 @@ sets it back to nobody when it ends.
 **The activity log** (`audit_test.go`; ADR-0059) keeps a year, so the
 scenario reads only the entries made since it started: earlier runs'
 are left out.
+
+**The file browser** (`files_test.go`; ADR-0060) works in folders of its
+own in the bench share, as the administrator and as the share's user.
+Each scenario checks what the web app did from another side: over
+WebDAV, or byte for byte against what it sent.
 
 **Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
 client: nvme-cli in the client container and the `nvme-tcp` module in the

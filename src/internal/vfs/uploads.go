@@ -18,10 +18,10 @@ import (
 // new, so no adapter has to filter it; Uploads is the only way in.
 const UploadArea = ".tritondrive-uploads"
 
-// areas are the hidden folders at the top of every volume: S3's uploads,
-// and the disks (ADR-0056, disks.go). Each is reached only through the
-// method that returns its view.
-var areas = []string{UploadArea, DiskArea}
+// areas are the hidden folders at the top of every volume: uploads, the
+// disks (ADR-0056, disks.go) and the trash (ADR-0060, trash.go). Each is
+// reached only through the method that returns its view.
+var areas = []string{UploadArea, DiskArea, TrashArea}
 
 // areaOf returns the hidden area the path p is, or is in; "" if none.
 func areaOf(p string) string {
@@ -62,6 +62,15 @@ func (v *Volume) Uploads(ctx context.Context) (*Volume, error) { return v.areaVi
 // areaView returns the hidden area name as a volume of its own, whose root
 // is the area, made on first use.
 func (v *Volume) areaView(ctx context.Context, name string) (*Volume, error) {
+	return v.openArea(ctx, name, true)
+}
+
+// madeArea is areaView for looking: nil if the area was never made.
+func (v *Volume) madeArea(ctx context.Context, name string) (*Volume, error) {
+	return v.openArea(ctx, name, false)
+}
+
+func (v *Volume) openArea(ctx context.Context, name string, create bool) (*Volume, error) {
 	if err := v.writable(); err != nil {
 		return nil, err
 	}
@@ -73,6 +82,9 @@ func (v *Volume) areaView(ctx context.Context, name string) (*Volume, error) {
 		return nil, fmt.Errorf("vfs: %s is not in %s: %w", name, v.area, fs.ErrInvalid)
 	}
 	n, err := v.fs.meta.Lookup(ctx, v.rec.Root, name)
+	if errors.Is(err, fs.ErrNotExist) && !create {
+		return nil, nil
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		n, err = v.fs.meta.CreateNew(ctx, v.rec.ID, v.rec.Root, name, meta.New{Kind: meta.Dir, Mode: 0o700})
 		if errors.Is(err, fs.ErrExist) { // made concurrently

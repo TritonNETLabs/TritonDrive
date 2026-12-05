@@ -73,7 +73,7 @@ describe("A share's files", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Upload files" }));
     await user.upload(screen.getByTestId("upload"), new File(["abc"], "new.jpg"));
-    await waitFor(() => expect(sent).toEqual(["/api/me/files/photos/content?path=%2Fsummer%2Fnew.jpg"]));
+    await waitFor(() => expect(sent).toEqual(["/api/me/files/photos/content?path=%2Fsummer%2Fnew.jpg&exists=fail"]));
     vi.unstubAllGlobals();
 
     await user.click(screen.getByRole("button", { name: "New folder" }));
@@ -101,9 +101,11 @@ describe("A share's files", () => {
     expect(screen.getByRole("heading", { level: 1, name: "photos" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Upload files" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New folder" })).not.toBeInTheDocument();
-    // A folder has nothing to do; a file only downloads.
-    expect(screen.queryByRole("button", { name: "Actions for trips" })).not.toBeInTheDocument();
+    // A folder and a file only download.
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for trips" }));
+    expect(within(screen.getByRole("menu")).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Download as zip"]);
+    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Actions for beach.jpg" }));
     expect(within(screen.getByRole("menu")).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Download"]);
     const zone = container.querySelector(".dropzone")!;

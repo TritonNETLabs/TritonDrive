@@ -11,6 +11,7 @@ import { Accounts } from "./pages/Accounts";
 import { Pool } from "./pages/Pool";
 import { Volumes } from "./pages/Volumes";
 import { Files } from "./pages/Files";
+import { Trash } from "./pages/Trash";
 import { Shares } from "./pages/Shares";
 import { Disks } from "./pages/Disks";
 import { MyShares } from "./pages/MyShares";
@@ -136,6 +137,8 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
         settings
       ) : route.page === "my" ? (
         <Files key={route.args[0] ?? ""} share={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} />
+      ) : route.page === "my-trash" ? (
+        <Trash key={route.args[0] ?? ""} share={route.args[0] ?? ""} />
       ) : (
         <MyShares user={user} sftpPort={state.sftp_port} smb={smb} s3={s3} nfsLocks={nfsLocks} ssoName={state.sign_in.sso} />
       );
@@ -152,6 +155,9 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
     case "files":
       page = <Files key={route.args[0] ?? ""} volume={route.args[0] ?? ""} path={route.query.get("path") ?? "/"} snapshot={Number(route.query.get("snapshot")) || undefined} />;
       break;
+    case "trash":
+      page = <Trash key={route.args[0] ?? ""} volume={route.args[0] ?? ""} />;
+      break;
     case "shares":
       page = <Shares sftpPort={state.sftp_port} nfsPort={nfsPort} nfsLocks={nfsLocks} smb={smb} s3={s3} signIn={state.sign_in} />;
       break;
@@ -167,7 +173,7 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
     default:
       page = <Dashboard />;
   }
-  const current = route.page === "files" ? "volumes" : route.page === "my" ? "" : route.page;
+  const current = route.page === "files" || route.page === "trash" ? "volumes" : route.page === "my" || route.page === "my-trash" ? "" : route.page;
   const ThemeIcon = themeIcon[theme];
   const nextTheme = themeOrder[(themeOrder.indexOf(theme) + 1) % themeOrder.length];
   const signOut = async () => {

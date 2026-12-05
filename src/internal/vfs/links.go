@@ -248,7 +248,9 @@ func (v *Volume) ListXattrs(ctx context.Context, p string) ([]string, error) {
 	}
 	names := make([]string, 0, len(n.Xattrs))
 	for name := range n.Xattrs {
-		names = append(names, name)
+		if !strings.HasPrefix(name, reservedXattrs) { // the server's notes
+			names = append(names, name)
+		}
 	}
 	slices.Sort(names)
 	return names, nil

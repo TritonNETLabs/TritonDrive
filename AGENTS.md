@@ -157,6 +157,19 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   something or is in `quiet` (`httpapi/audit.go`); tests set
   `API.Unrecorded` to fail. So a new change route needs a record,
   `unchanged`, or a `quiet` entry. File changes aren't recorded.
+- **The file browser's everyday work** (ADR-0060): the trash is a third
+  hidden area (`vfs.TrashArea`, `vfs/trash.go`). `Volume.Trash` renames
+  an entry there under an id (`t…`) with a note in
+  `user.tritondrive.note` -- where it was, who, when; `ListXattrs`
+  leaves out every `user.tritondrive.*` name -- and `Untrash`,
+  `DeleteTrashed` and `EmptyTrash` act on it. Only the web app's delete
+  calls it. Web uploads (`vfs/webuploads.go`) are files `w…` in the
+  upload area, written at the offset they have and put in place by
+  `FinishUpload`: `ExistsFail`, `ExistsReplace` (the old file linked
+  into the trash first, `keepReplaced`) or `ExistsKeepBoth`.
+  `server/trash.go` sweeps old trash and idle uploads hourly. The routes
+  are in `httpapi/files.go`, quiet in the audit log; `PUT …/content`
+  still replaces unless `exists=fail` or `keep`, for scripts.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;

@@ -166,6 +166,11 @@ Before you rely on it:
   files back from. Consider *locking* them
   for a few days, so even a stolen administrator sign-in can't delete them
   ([operations guide](docs/operations/README.md#volume-snapshots)).
+- **The file browser** keeps what you delete in a trash for 30 days, asks
+  before replacing a file, goes on with big uploads after a dropped
+  connection, and downloads folders as zips. It searches by name and
+  shows pictures, PDFs, sound, video and text
+  ([operations guide](docs/operations/README.md#the-file-browser)).
 
 All options, HTTPS, Google and Microsoft sign-in, authentik, Prometheus, and moving to new
 hardware are covered in the [operations guide](docs/operations/README.md).
