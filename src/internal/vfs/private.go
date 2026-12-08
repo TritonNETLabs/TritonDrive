@@ -43,6 +43,9 @@ func (v *Volume) WaitWhileLocked() *Volume {
 	return &c
 }
 
+// Locked reports whether the volume is private and locked (ADR-0045).
+func (v *Volume) Locked() bool { return v.fs.unlocked(v.rec.ID) != nil }
+
 // unlocked fails if the volume is private and locked: with
 // ErrVolumeLockedWait through a waiting handle.
 func (v *Volume) unlocked() error {

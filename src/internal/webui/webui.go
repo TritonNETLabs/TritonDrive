@@ -59,6 +59,13 @@ func handler(root fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		// A public link's address, /l/{code}, is the application's page
+		// (ADR-0061), kept out of search engines.
+		if code, ok := strings.CutPrefix(r.URL.Path, "/l/"); ok && code != "" && !strings.Contains(code, "/") {
+			h.Set("X-Robots-Tag", "noindex, nofollow")
+			r = r.Clone(r.Context())
+			r.URL.Path = "/"
+		}
 		serve.ServeHTTP(w, r)
 	})
 }

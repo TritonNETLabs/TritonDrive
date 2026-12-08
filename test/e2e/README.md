@@ -279,6 +279,10 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeAuditLog` (`audit_test.go`) | An administrator adds a user and a share for them; the user signs in from a browser and changes their password (ADR-0059). The activity log shows each, the newest first, with who, the address, how and the browser, and who may use the share; the CSV download has the same rows and no password. The user sees their own account's activity, not the share, and can't read the log |
 | `TestSmokeTrashAndRestore` (`files_test.go`) | The web app's file browser (ADR-0060): an upload over a file is refused (409 `exists`), then replaces it or keeps both. Deleted, a file leaves WebDAV's listing for the trash, with the replaced one; restored, each is back, the second as "report (3).txt", as WebDAV reads them. The share's user sees what an administrator deleted in the share, not who; restores a folder with its file; deletes a file forever |
 | `TestSmokeUploadResumed` (`files_test.go`) | A 20 MiB file in 8 MiB pieces: a piece sent twice is refused (409 `offset`), finishing early too (409 `incomplete`). The connection drops 3 MiB into a piece; the upload says what it kept and goes on from there. WebDAV reads every byte sent. A cancelled upload is gone |
+| `TestSmokePublicLinks` (`links_test.go`) | Public links (ADR-0061): off, none is made; on, none in a share that doesn't allow them. The share's user links a folder: someone with no account lists it, downloads a file in two ranges and the folder as a zip, byte for byte, and the downloads are counted; nothing changes through it. An administrator links a file with a password: refused without it and with a wrong one, sent with it, to that browser only. The link's page isn't indexed. It expires; links off stop it, on bring it back; a file in the trash and a removed link open nothing |
+| `TestSmokeCopiesShareBlocks` (`copies_test.go`) | Copies (ADR-0062): a 24 MiB file in the clouds is copied by the web app as an administrator and as the share's user, with WebDAV's `COPY` and with S3's `CopyObject`, and a folder once. The clouds take next to nothing for 100 MiB of copies (cloudsim's counters); every copy reads back over WebDAV; a copy changed leaves the file as it was |
+| `TestSmokeCopyToVolume` (`copies_test.go`) | A folder copied to another volume in the background ends done, with every file and byte counted, and reads back byte for byte over WebDAV from that volume's share |
+| `TestSmokeThumbnails` (`copies_test.go`) | Thumbnails of a JPEG and a PNG at most 256 pixels a side, in their shape, for an administrator and the share's user; none for a text file (404 `no_thumbnail`); a picture changed gets a new one |
 | `TestSmokeZipDownload` (`files_test.go`) | A folder uploaded as the web app does one, with an empty folder, downloads as one zip: every file byte for byte, stored, the empty folder there. A zip of two entries has those only |
 | `TestSmokeSearchByName` (`files_test.go`) | Search by name below a folder: every word, any case, files and folders, each with its folder; the share's user sees the share's paths |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
@@ -306,6 +310,10 @@ are left out.
 own in the bench share, as the administrator and as the share's user.
 Each scenario checks what the web app did from another side: over
 WebDAV, or byte for byte against what it sent.
+
+**Public links** (`links_test.go`; ADR-0061) make a share of their own and
+turn links on, and turn them off and remove the share when done. The
+visitor is a client with no session and its own cookies.
 
 **Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
 client: nvme-cli in the client container and the `nvme-tcp` module in the

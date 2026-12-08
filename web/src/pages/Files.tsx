@@ -22,7 +22,10 @@ import {
   FolderSymlink,
   FolderUp,
   KeyRound,
+  LayoutGrid,
+  Link2,
   Link2Off,
+  List,
   Lock,
   type LucideIcon,
   Pencil,
@@ -38,7 +41,9 @@ import { api, ApiError, type Entry, type Exists, type Found, type Place } from "
 import { Alert, Badge, Button, Card, Checkbox, Confirm, ErrorBanner, Menu, message, Modal, PageHeader, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo, formatBytes, formatTime, joinPath } from "../format";
 import { fromDropped, fromPicked, type Upload as Item, uploadFile } from "../uploads";
+import { CopyDialog, CopyJobs } from "./CopyDialog";
 import { FileViewer, type Viewed } from "./FileViewer";
+import { ShareLinkDialog } from "./Links";
 import { MoveDialog } from "./MoveDialog";
 import { PermissionsDialog } from "./Permissions";
 import { filesHref, RestoreDialog, snapshotLabel } from "./Snapshots";
@@ -63,6 +68,28 @@ const kinds: [RegExp, LucideIcon][] = [
 export function fileIcon(name: string): LucideIcon {
   return kinds.find(([re]) => re.test(name))?.[1] ?? FileGeneric;
 }
+
+/** thumbable says whether a file may have a thumbnail: the pictures the
+ * node makes them for (ADR-0062). */
+export const thumbable = (name: string) => /\.(jpe?g|jpe|png|gif|webp|bmp)$/i.test(name);
+
+/** Thumb shows a picture's thumbnail, or its icon while it has none. */
+export function Thumb({ src, icon: Icon, big }: { src: string; icon: LucideIcon; big?: boolean }) {
+  const [failed, setFailed] = useState<string | null>(null);
+  if (failed === src) return <Icon size={big ? 48 : 18} aria-hidden />;
+  return <img className={big ? "thumb big" : "thumb"} src={src} alt="" loading="lazy" decoding="async" onError={() => setFailed(src)} />;
+}
+
+/** The file browser shows a list, or a grid of thumbnails; the choice is kept. */
+type View = "list" | "grid";
+const viewKey = "tritondrive.files.view";
+const storedView = (): View => {
+  try {
+    return localStorage.getItem(viewKey) === "grid" ? "grid" : "list";
+  } catch {
+    return "list";
+  }
+};
 
 /** opensAsFolder: a folder, or a link to one, which lists through it. */
 const opensAsFolder = (e: Entry) => e.dir || !!e.link_dir;
@@ -112,6 +139,18 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
   const mineShare = useLoad(async () => (mine ? ((await api.myShares()).find((s) => s.name === share) ?? null) : null), [share]);
   const writable = !mine || (mineShare.data?.access[0]?.writable ?? false);
   const changes = writable && !snapshot;
+  // Public links (ADR-0061): an administrator's while they're on; a
+  // share's users' where the share allows them.
+  const linksOn = useLoad(async () => (mine ? false : (await api.linksSetting()).on), [mine]);
+  const canLink = !snapshot && (mine ? !!mineShare.data?.links : !!linksOn.data);
+  const choose = (v: View) => {
+    setView(v);
+    try {
+      localStorage.setItem(viewKey, v);
+    } catch {
+      /* private browsing: the choice lasts this page only */
+    }
+  };
   const act = useAction();
   const toast = useToast();
   const [uploads, setUploads] = useState<{ name: string; progress: number }[]>([]);
@@ -121,6 +160,11 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
   const [renaming, setRenaming] = useState<Entry | null>(null);
   const [deleting, setDeleting] = useState<Entry[] | null>(null);
   const [moving, setMoving] = useState<string[] | null>(null);
+  const [copying, setCopying] = useState<string[] | null>(null);
+  const [sharing, setSharing] = useState<Entry | null>(null);
+  // Copies to another volume started here, followed once they end (ADR-0062).
+  const [jobs, setJobs] = useState<string[]>([]);
+  const [view, setView] = useState<View>(storedView);
   const [restoring, setRestoring] = useState<{ path: string; dir: boolean } | null>(null);
   const [permissions, setPermissions] = useState<Entry | null>(null);
   const [viewing, setViewing] = useState<{ files: Viewed[]; at: number } | null>(null);
@@ -265,6 +309,24 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
       else t.delete(n);
       return t;
     });
+  /** itemsFor is what an entry's menu offers. */
+  const itemsFor = (e: Entry, p: string) =>
+    snapshot
+      ? [
+          !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
+          !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: p, dir: e.dir }) },
+          !!snap && { label: "Copy to…", icon: Copy, onSelect: () => setCopying([e.name]) },
+          { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
+        ]
+      : [
+          !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
+          canLink && !e.link_broken && { label: "Share link…", icon: Link2, onSelect: () => setSharing(e) },
+          writable && { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
+          writable && { label: "Move to…", icon: FolderInput, onSelect: () => setMoving([e.name]) },
+          writable && { label: "Copy to…", icon: Copy, onSelect: () => setCopying([e.name]) },
+          !mine && { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
+          writable && { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting([e]) },
+        ];
   const sortBy = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : false }));
   const SortHead = ({ k, children, className }: { k: SortKey; children: string; className?: string }) => (
     <th className={className} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : "none"}>
@@ -408,6 +470,11 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                       Move to…
                     </Button>
                   )}
+                  {writable && (!snapshot || !!snap) && (
+                    <Button size="sm" icon={Copy} onClick={() => setCopying(ticked.map((e) => e.name))}>
+                      Copy to…
+                    </Button>
+                  )}
                   {changes && (
                     <Button size="sm" variant="danger" icon={Trash2} onClick={() => setDeleting(ticked)}>
                       Delete
@@ -423,12 +490,20 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                   <input className="input" type="search" placeholder={`Search in ${here}`} aria-label="Search by name" value={query} onChange={(e) => setQuery(e.target.value)} />
                 </form>
               )}
-              {!snapshot && (
-                <a className="btn sm ghost" href={trashHref(mine ? { share } : { volume })}>
-                  <Trash2 size={14} aria-hidden />
-                  Trash
-                </a>
-              )}
+              <div className="row" style={{ gap: 6 }}>
+                {!found && (
+                  <div className="seg" role="group" aria-label="Show as">
+                    <Button size="sm" variant="ghost" icon={List} aria-label="List" aria-pressed={view === "list"} onClick={() => choose("list")} />
+                    <Button size="sm" variant="ghost" icon={LayoutGrid} aria-label="Grid" aria-pressed={view === "grid"} onClick={() => choose("grid")} />
+                  </div>
+                )}
+                {!snapshot && (
+                  <a className="btn sm ghost" href={trashHref(mine ? { share } : { volume })}>
+                    <Trash2 size={14} aria-hidden />
+                    Trash
+                  </a>
+                )}
+              </div>
             </div>
           )}
           {found && (
@@ -472,7 +547,48 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
               )}
             </div>
           )}
-          {!found && entries.length > 0 && (
+          {!found && entries.length > 0 && view === "grid" && (
+            <ul className="files-grid" aria-label={`In ${here}`}>
+              {entries.map((e) => {
+                const Icon = entryIcon(e);
+                const p = joinPath(path, e.name);
+                const art = thumbable(e.name) && e.link === undefined ? <Thumb src={api.thumbnailURL(place, p, e.modified, snapshot)} icon={Icon} big /> : <Icon size={40} aria-hidden />;
+                const label = (
+                  <>
+                    <span className="tile-art">{art}</span>
+                    <span className="tile-name" title={e.name}>
+                      {e.name}
+                    </span>
+                    <span className="tile-meta">{opensAsFolder(e) ? "Folder" : e.link !== undefined ? `Link to ${e.link}` : formatBytes(e.size)}</span>
+                  </>
+                );
+                return (
+                  <li key={e.name} className={`tile${selected.has(e.name) ? " ticked" : ""}${opensAsFolder(e) ? " dir" : ""}`}>
+                    <input type="checkbox" className="tile-check" aria-label={`Select ${e.name}`} checked={selected.has(e.name)} onChange={(ev) => tick(e.name, ev.target.checked)} />
+                    {e.link_broken ? (
+                      <span className="tile-link" title={`Link to ${e.link}, which leads nowhere in this volume`}>
+                        {label}
+                      </span>
+                    ) : opensAsFolder(e) ? (
+                      <a className="tile-link" href={href(p, snapshot)}>
+                        {label}
+                      </a>
+                    ) : (
+                      <a className="tile-link" href={api.downloadURL(place, p, snapshot)} download={e.name} onClick={(ev) => open(ev, files, p)}>
+                        {label}
+                      </a>
+                    )}
+                    {(!mine || writable || !e.link_broken) && (
+                      <div className="tile-menu">
+                        <Menu label={`Actions for ${e.name}`} items={itemsFor(e, p)} />
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {!found && entries.length > 0 && view === "list" && (
             <div className="table-wrap">
               <table className="files">
                 <thead>
@@ -522,7 +638,7 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                             </a>
                           ) : (
                             <a className="file-name" href={api.downloadURL(place, p, snapshot)} download={e.name} onClick={(ev) => open(ev, files, p)}>
-                              <Icon size={18} aria-hidden />
+                              {thumbable(e.name) && !isLink ? <Thumb src={api.thumbnailURL(place, p, e.modified, snapshot)} icon={Icon} /> : <Icon size={18} aria-hidden />}
                               <span className="truncate">{e.name}</span>
                             </a>
                           )}
@@ -544,24 +660,7 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
                         )}
                         <td className="actions-cell">
                           {(!mine || writable || !e.link_broken) && (
-                            <Menu
-                              label={`Actions for ${e.name}`}
-                              items={
-                                snapshot
-                                  ? [
-                                      !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
-                                      !!snap && { label: "Restore", icon: RotateCcw, onSelect: () => setRestoring({ path: p, dir: e.dir }) },
-                                      { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
-                                    ]
-                                  : [
-                                      !e.link_broken && { label: opensAsFolder(e) ? "Download as zip" : "Download", icon: Download, onSelect: () => download(e) },
-                                      writable && { label: "Rename", icon: Pencil, onSelect: () => setRenaming(e) },
-                                      writable && { label: "Move to…", icon: FolderInput, onSelect: () => setMoving([e.name]) },
-                                      !mine && { label: "Permissions", icon: Lock, onSelect: () => setPermissions(e) },
-                                      writable && { label: "Delete", icon: Trash2, danger: true, onSelect: () => setDeleting([e]) },
-                                    ]
-                              }
-                            />
+                            <Menu label={`Actions for ${e.name}`} items={itemsFor(e, p)} />
                           )}
                         </td>
                       </tr>
@@ -594,6 +693,7 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
           ))}
         </div>
       )}
+      {!mine && shown && <CopyJobs volume={volume} started={jobs} onClose={() => setJobs([])} />}
       {asking && <ReplaceDialog asking={asking} />}
       {viewing && <FileViewer place={place} files={viewing.files} at={viewing.at} snapshot={snapshot} onMove={(at) => setViewing({ ...viewing, at })} onClose={() => setViewing(null)} />}
       {mkdir && (
@@ -639,6 +739,29 @@ export function Files({ volume = "", share, path, snapshot }: { volume?: string;
           }}
         />
       )}
+      {copying && (
+        <CopyDialog
+          place={place}
+          root={name}
+          from={path}
+          names={copying}
+          snapshot={snapshot}
+          otherVolumes={!mine}
+          onClose={() => setCopying(null)}
+          onCopied={(copied, failed) => {
+            if (failed.length) act.setError(`Couldn't copy ${failed.join(" · ")}`);
+            if (copied.length > 0) toast("ok", copied.length === 1 ? `Copied to ${copied[0]}` : `Copied ${copied.length} items`);
+            setSelected(new Set());
+            list.reload();
+          }}
+          onJob={(job) => {
+            setJobs((js) => [...js, job.id]);
+            setSelected(new Set());
+            toast("info", `Copying to volume ${job.to}`, "It goes on in the background; follow it below.");
+          }}
+        />
+      )}
+      {sharing && <ShareLinkDialog place={place} path={joinPath(path, sharing.name)} name={sharing.name} dir={opensAsFolder(sharing)} onClose={() => setSharing(null)} />}
       {deleting && (
         <DeleteDialog
           place={place}

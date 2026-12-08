@@ -298,7 +298,8 @@ func (s *Server) rotate(ctx context.Context, rec rotationRecord) error {
 
 // resealSecrets seals again, under the current master key, every stored
 // secret sealed under another -- accounts' credentials, the Google client,
-// SMB passwords, S3 keys' secrets -- and returns how many there were. With
+// SMB passwords, S3 keys' secrets, public links' codes -- and returns how
+// many there were. With
 // check, it only counts them.
 func (s *Server) resealSecrets(ctx context.Context, check bool) (int, error) {
 	current := s.cfg.Keys.Current()
@@ -377,6 +378,19 @@ func (s *Server) resealSecrets(ctx context.Context, check bool) (int, error) {
 				return fmt.Errorf("S3 key %s: %w", key.AccessKey, err)
 			} else if ok {
 				if err := tx.SetS3KeySecret(key.AccessKey, out); err != nil {
+					return err
+				}
+			}
+		}
+		links, err := tx.Links(0)
+		if err != nil {
+			return err
+		}
+		for _, l := range links {
+			if out, ok, err := again(l.Code); err != nil {
+				return fmt.Errorf("public link %d: %w", l.ID, err)
+			} else if ok {
+				if err := tx.SetLinkCode(l.ID, out); err != nil {
 					return err
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
 	"testing"
 	"time"
@@ -72,6 +73,13 @@ func TestRotateKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := x.s.SetLinksOn(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	link, err := x.s.CreateLink(ctx, "admin", LinkRequest{Volume: "photos", Path: "/beach.jpg"})
+	if err != nil || link.URL == "" {
+		t.Fatalf("CreateLink = %+v, %v", link, err)
+	}
 	before, _ := x.s.Keys(ctx)
 
 	if _, err := x.s.RotateKeys(ctx, tok, "wrong one!"); !errors.Is(err, ErrDenied) {
@@ -83,8 +91,8 @@ func TestRotateKeys(t *testing.T) {
 	}
 	r = waitRotation(t, x.s)
 	// The file (live and kept), the accounts, the Google client, the SMB
-	// password and the S3 key's secret.
-	if r.Stage != RotateDone || r.Error != "" || r.Rewrapped != 2 || r.Resealed != len(accounts)+3 || r.Retired != 1 {
+	// password, the S3 key's secret and the link's code.
+	if r.Stage != RotateDone || r.Error != "" || r.Rewrapped != 2 || r.Resealed != len(accounts)+4 || r.Retired != 1 {
 		t.Fatalf("rotation = %+v", r)
 	}
 	st, _ := x.s.Keys(ctx)
@@ -128,6 +136,13 @@ func TestRotateKeys(t *testing.T) {
 	}
 	if _, secret, err := x.s.S3Key(ctx, s3.AccessKey); err != nil || secret != s3.Secret {
 		t.Fatalf("the S3 key after: %v", err)
+	}
+	// The link's address is shown as it was, and opens the file.
+	if ls, err := x.s.Links(ctx, "admin", false); err != nil || len(ls) != 1 || ls[0].URL != link.URL {
+		t.Fatalf("the link after: %+v, %v; want its address %s", ls, err, link.URL)
+	}
+	if e, err := x.s.OpenLink(ctx, path.Base(link.URL), ""); err != nil || e.Name != "beach.jpg" {
+		t.Fatalf("opening the link after: %+v, %v", e, err)
 	}
 
 	// A new machine, with the recovery key made before the rotation.

@@ -88,6 +88,33 @@ func (b *Backend) write(g adapter.Grant, body io.Reader) (name string, size int6
 	return name, size, h.Sum(nil), nil
 }
 
+// shared copies src into a new file of g's upload area by sharing its
+// blocks, when src is in the same volume: nothing is read or uploaded
+// (ADR-0062). ok is false when it cannot, and the bytes must be copied.
+func (b *Backend) shared(g adapter.Grant, src *vfs.File) (name string, ok bool, err error) {
+	sctx := b.server(g)
+	area, err := g.Volume.Uploads(sctx)
+	if err != nil {
+		return "", false, toS3(err)
+	}
+	name = "put-" + newID()
+	f, err := area.Create(sctx, name)
+	if err != nil {
+		return "", false, toS3(err)
+	}
+	_, ok, err = f.Adopt(sctx, src)
+	if err == nil && ok {
+		err = f.Close()
+	} else {
+		f.Abort()
+	}
+	if err != nil || !ok {
+		area.Remove(sctx, name)
+		return "", false, toS3(err)
+	}
+	return name, true, nil
+}
+
 // place puts a file of the upload area at p in g's share, with its
 // metadata, once cond holds: the end of every write.
 func (b *Backend) place(g adapter.Grant, name, p string, etag string, h headers, cond conditions) (stored, error) {
@@ -508,8 +535,9 @@ func (b *Backend) source(ctx context.Context, copySource string) (object, error)
 	return o, err
 }
 
-// CopyObject implements backend.Backend. The data is copied through: a
-// copy within a volume that shares the source's blocks is for later.
+// CopyObject implements backend.Backend. Within a volume the copy shares
+// the source's blocks, keeping its ETag (ADR-0062); between volumes the
+// data is copied through.
 func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput) (out s3response.CopyObjectOutput, err error) {
 	g, _, err := b.share(ctx, str(in.Bucket))
 	if err != nil {
@@ -549,7 +577,17 @@ func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput)
 		return out, toS3(err)
 	}
 	defer f.Close()
-	s, err := b.store(g, p, &reader{f: f, ctx: sctx, end: src.entry.Size}, h, conditions{in.IfMatch, in.IfNoneMatch})
+	onto := conditions{in.IfMatch, in.IfNoneMatch}
+	name, ok, err := b.shared(g, f)
+	if err != nil {
+		return out, err
+	}
+	var s stored
+	if ok {
+		s, err = b.place(g, name, p, src.meta.ETag, h, onto)
+	} else {
+		s, err = b.store(g, p, &reader{f: f, ctx: sctx, end: src.entry.Size}, h, onto)
+	}
 	if err != nil {
 		return out, err
 	}

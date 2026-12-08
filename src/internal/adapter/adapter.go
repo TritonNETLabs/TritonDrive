@@ -46,6 +46,9 @@ type Grant struct {
 	Root   string
 	// Writable is false for read-only access.
 	Writable bool
+	// Links says whether the share's users may make public links in it
+	// (ADR-0061).
+	Links bool
 	// Actor is who uses the share: the user, with their groups, whom ACLs
 	// are checked for and who owns what they make (ADR-0026). NFS clients
 	// act as the user their network's access names, or nobody.

@@ -10,7 +10,8 @@ import (
 
 // The trash and the web app's uploads (ADR-0060) are swept each hour: what
 // the trash has kept 30 days goes for good, and so do uploads no piece came
-// to for a day.
+// to for a day. So do the thumbnails of pictures that changed or are gone
+// (ADR-0062).
 
 const (
 	// TrashKeep is how long the trash keeps what was deleted into it.
@@ -57,15 +58,16 @@ func (s *Server) sweep(ctx context.Context) {
 		}
 		trashed, terr := v.EmptyTrash(sys, now.Add(-TrashKeep))
 		uploads, uerr := v.SweepUploads(sys, now.Add(-UploadIdle))
-		err = errors.Join(terr, uerr)
+		thumbs, nerr := v.SweepThumbnails(sys)
+		err = errors.Join(terr, uerr, nerr)
 		switch {
 		case errors.Is(err, vfs.ErrVolumeLocked) || ctx.Err() != nil:
 			// A locked private volume waits for its key (ADR-0046).
 		case err != nil:
 			s.log.Warn("trash: sweeping a volume failed; it is tried again in an hour", "volume", info.Name, "err", err)
 		}
-		if trashed > 0 || uploads > 0 {
-			s.log.Info("trash: swept a volume", "volume", info.Name, "deleted_for_good", trashed, "unfinished_uploads", uploads)
+		if trashed > 0 || uploads > 0 || thumbs > 0 {
+			s.log.Info("trash: swept a volume", "volume", info.Name, "deleted_for_good", trashed, "unfinished_uploads", uploads, "old_thumbnails", thumbs)
 		}
 	}
 }

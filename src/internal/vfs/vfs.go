@@ -173,6 +173,7 @@ type FS struct {
 	keyGate sync.RWMutex
 	private privateKeys
 	changes volumeChanges // names and profiles changed while open (ADR-0052)
+	thumbs  chan struct{} // slots for making thumbnails (ADR-0062)
 
 	filelocks lockTable // clients' locks, by inode (ADR-0028)
 	feed      feed      // who hears of changes
@@ -216,7 +217,7 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 	if opts.TimeZone == nil {
 		opts.TimeZone = time.Local
 	}
-	f := &FS{opts: opts, blocks: opts.Blocks}
+	f := &FS{opts: opts, blocks: opts.Blocks, thumbs: make(chan struct{}, thumbSlots)}
 	f.filelocks.now = opts.Now
 	tuning := opts.Crypto
 	tuning.Store, tuning.Keys, tuning.BeforePut = opts.Blocks, opts.Keys, f.pin

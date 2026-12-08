@@ -49,6 +49,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
 	t.Run("Locks", func(t *testing.T) { locks(t, store(t)) })
 	t.Run("S3Keys", func(t *testing.T) { s3Keys(t, store(t)) })
+	t.Run("Links", func(t *testing.T) { links(t, store(t)) })
 	t.Run("VolumeKeys", func(t *testing.T) { volumeKeys(t, store(t)) })
 	t.Run("Transactions", func(t *testing.T) { transactions(t, store(t)) })
 	t.Run("Concurrent", func(t *testing.T) { concurrent(t, store(t)) })
@@ -907,11 +908,11 @@ func shares(t *testing.T, s systemstore.Store) {
 	})
 	update(t, s, func(tx systemstore.Tx) error {
 		return tx.UpdateShare(systemstore.Share{Name: "photos", Volume: "media2", Path: "/p", Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}, SMBNoCaching: true, NFSWait: true})
+			NFS: []systemstore.NFSAccess{{Network: "fd00::/8", Writable: true}}, SMBNoCaching: true, NFSWait: true, Links: true})
 	})
 	view(t, s, func(tx systemstore.Tx) error {
 		all, _ := tx.Shares()
-		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" || !p.SMBNoCaching || !p.NFSWait {
+		if p := all[1]; p.Volume != "media2" || p.Path != "/p" || len(p.Access) != 1 || !p.Access[0].Writable || len(p.NFS) != 1 || p.NFS[0].Network != "fd00::/8" || !p.SMBNoCaching || !p.NFSWait || !p.Links {
 			t.Errorf("after update: %+v", p)
 		}
 		if g, _ := tx.GrantsFor("amy"); len(g) != 0 {
@@ -1136,6 +1137,102 @@ func groups(t *testing.T, s systemstore.Store) {
 	if err := s.View(ctx, func(tx systemstore.Tx) error { return tx.DeleteGroup("staff") }); err == nil {
 		t.Error("a view deleted a group")
 	}
+}
+
+func links(t *testing.T, s systemstore.Store) {
+	alice := mustUser(t, s, systemstore.User{Name: "alice", Hash: []byte("h"), Created: t0})
+	bob := mustUser(t, s, systemstore.User{Name: "bob", Hash: []byte("h"), Created: t0})
+	var share, a1, a2, b1 int64
+	update(t, s, func(tx systemstore.Tx) (err error) {
+		share, err = tx.CreateShare(systemstore.Share{Name: "docs", Volume: "media", Path: "/docs", Created: t0, Links: true,
+			Access: []systemstore.Access{{User: "alice"}, {User: "bob"}}})
+		if err != nil {
+			return err
+		}
+		if a1, err = tx.CreateLink(systemstore.Link{Hash: []byte("hash-1"), Code: []byte("sealed-1"), UserID: alice, ShareID: share, Volume: "media",
+			Pool: "pool", Inode: 7, Name: "report.pdf", Password: []byte("bcrypt"), Expires: t0.Add(24 * time.Hour), Created: t0}); err != nil {
+			return err
+		}
+		if a2, err = tx.CreateLink(systemstore.Link{Hash: []byte("hash-2"), Code: []byte("sealed-2"), UserID: alice, Volume: "media",
+			Pool: "pool", Inode: 8, Name: "photos", Dir: true, Created: t0.Add(time.Minute)}); err != nil {
+			return err
+		}
+		b1, err = tx.CreateLink(systemstore.Link{Hash: []byte("hash-3"), Code: []byte("sealed-3"), UserID: bob, ShareID: share, Volume: "media",
+			Pool: "pool", Inode: 7, Name: "report.pdf", Created: t0.Add(2 * time.Minute)})
+		return err
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateLink(systemstore.Link{Hash: []byte("hash-1"), Code: []byte("x"), UserID: bob, Volume: "media", Pool: "p", Inode: 1, Name: "x", Created: t0}); !errors.Is(err, systemstore.ErrExists) {
+			t.Errorf("a taken code: %v", err)
+		}
+		if _, err := tx.CreateLink(systemstore.Link{Hash: []byte("hash-9"), Code: []byte("x"), UserID: 9999, Volume: "media", Pool: "p", Inode: 1, Name: "x", Created: t0}); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a link for no user: %v", err)
+		}
+		if _, err := tx.CreateLink(systemstore.Link{Hash: []byte("hash-9"), Code: []byte("x"), UserID: bob, ShareID: 9999, Volume: "media", Pool: "p", Inode: 1, Name: "x", Created: t0}); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a link in no share: %v", err)
+		}
+		if err := tx.SetLinkCode(a2, []byte("sealed again")); err != nil {
+			return err
+		}
+		if err := tx.SetLink(a1, nil, time.Time{}); err != nil {
+			return err
+		}
+		if err := tx.UseLink(a2, t0.Add(time.Hour), 2); err != nil {
+			return err
+		}
+		if err := tx.UseLink(a2, t0.Add(time.Minute), 1); err != nil { // an older use keeps the last
+			return err
+		}
+		for _, err := range []error{tx.SetLink(9999, nil, t0), tx.UseLink(9999, t0, 1), tx.SetLinkCode(9999, []byte("x"))} {
+			if !errors.Is(err, systemstore.ErrNotFound) {
+				t.Errorf("a missing link: %v", err)
+			}
+		}
+		return nil
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		l, err := tx.LinkByHash([]byte("hash-1"))
+		if err != nil || l.ID != a1 || l.User != "alice" || l.Share != "docs" || l.ShareID != share || l.Volume != "media" || l.Pool != "pool" ||
+			l.Inode != 7 || l.Name != "report.pdf" || l.Dir || len(l.Password) != 0 || !l.Expires.IsZero() || !l.Created.Equal(t0) || !l.Used.IsZero() {
+			t.Errorf("LinkByHash = %+v, %v", l, err)
+		}
+		l, err = tx.Link(a2)
+		if err != nil || l.Share != "" || l.ShareID != 0 || !l.Dir || string(l.Code) != "sealed again" || l.Downloads != 3 || !l.Used.Equal(t0.Add(time.Hour)) {
+			t.Errorf("Link = %+v, %v", l, err)
+		}
+		if _, err := tx.LinkByHash([]byte("nope")); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a missing link: %v", err)
+		}
+		if mine, _ := tx.Links(alice); len(mine) != 2 || mine[0].ID != a1 || mine[1].ID != a2 {
+			t.Errorf("alice's links = %+v", mine)
+		}
+		if all, _ := tx.Links(0); len(all) != 3 || all[2].ID != b1 {
+			t.Errorf("everyone's links = %+v", all)
+		}
+		if g, _ := tx.GrantsFor("bob"); len(g) != 1 || !g[0].Links {
+			t.Errorf("bob's grants = %+v", g)
+		}
+		return nil
+	})
+	// Links go with their share and their user.
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.DeleteLink(a1); err != nil {
+			return err
+		}
+		if err := tx.DeleteLink(a1); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("deleting a deleted link: %v", err)
+		}
+		if err := tx.DeleteShare("docs"); err != nil {
+			return err
+		}
+		return tx.DeleteUser(alice)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		if all, _ := tx.Links(0); len(all) != 0 {
+			t.Errorf("links left = %+v", all)
+		}
+		return nil
+	})
 }
 
 func s3Keys(t *testing.T, s systemstore.Store) {
@@ -1457,8 +1554,16 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 			Machines: []systemstore.DiskMachine{{Host: "nqn.2014-08.org.nvmexpress:uuid:aaaa", Network: "10.0.0.7/32"}}}); err != nil {
 			return err
 		}
-		_, err = tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true})
+		id, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
+			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true, Links: true})
+		if err != nil {
+			return err
+		}
+		b, err := tx.UserByName("bob")
+		if err != nil {
+			return err
+		}
+		_, err = tx.CreateLink(systemstore.Link{Hash: []byte("h"), Code: []byte("c"), UserID: b.ID, ShareID: id, Volume: "media", Pool: "p", Inode: 9, Name: "a", Created: t0})
 		return err
 	})
 	snap := filepath.Join(t.TempDir(), "system.db")
@@ -1505,6 +1610,13 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		if g, _ := tx.NFSGrants(); len(g) != 1 || g[0].Network != "192.168.1.0/24" || !g[0].Writable || !g[0].Wait {
 			t.Errorf("merged NFS access = %+v", g)
+		}
+		// The share's switch comes along; its links stay behind (ADR-0061).
+		if sh, _ := tx.Shares(); len(sh) != 1 || !sh[0].Links {
+			t.Errorf("merged shares = %+v", sh)
+		}
+		if ls, _ := tx.Links(0); len(ls) != 0 {
+			t.Errorf("merged links: %+v", ls)
 		}
 		if b, _ := tx.UserByName("bob"); len(b.SMB) != 0 || b.UID != 100002 {
 			t.Errorf("merged bob = %+v; want the imported id and no SMB password", b)

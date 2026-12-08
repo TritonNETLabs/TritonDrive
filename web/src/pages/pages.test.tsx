@@ -1035,6 +1035,7 @@ describe("Shares", () => {
     await user.type(within(dialog).getByLabelText(/Folder/), "/films");
     await user.selectOptions(within(dialog).getByLabelText("Access for alice"), "rw");
     await user.selectOptions(within(dialog).getByLabelText("Access for admin"), "ro");
+    await user.click(within(dialog).getByRole("checkbox", { name: /Let users make public links/ }));
     await user.click(within(dialog).getByRole("button", { name: "Create share" }));
     const card = await screen.findByRole("article", { name: "films" });
     expect(within(card).getByText(/alice · read & write/)).toBeInTheDocument();
@@ -1044,6 +1045,7 @@ describe("Shares", () => {
       access: [{ user: "alice", writable: true }, { user: "admin", writable: false }],
       nfs_clients: [], smb_no_caching: true, // a new share: SMB caching off (ADR-0036)
       nfs_wait: false,
+      links: true,
     });
     expect(screen.queryByText("NFS clients")).not.toBeInTheDocument();
     await user.click(within(card).getByRole("button", { name: "How to connect" }));
@@ -1074,7 +1076,7 @@ describe("Shares", () => {
     await user.selectOptions(screen.getByLabelText("Access for alice"), "none");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(screen.queryByText(/Edited over SMB/)).not.toBeInTheDocument(); // no SMB here
-    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [], smb_no_caching: false, nfs_wait: false }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "media", path: "/films", access: [], nfs_clients: [], smb_no_caching: false, nfs_wait: false, links: false }));
     await pick(user, "Actions for films", "Delete share");
     await user.click(screen.getByRole("button", { name: "Delete share" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
@@ -1153,6 +1155,7 @@ describe("Shares", () => {
         nfs_clients: [{ network: "192.168.1.0/24", writable: true }, { network: "10.0.0.7", writable: false }],
         smb_no_caching: true,
         nfs_wait: false,
+        links: false,
       }),
     );
     // A plain volume's share: no waiting while locked.
@@ -1328,6 +1331,7 @@ describe("Settings and Dashboard", () => {
     "GET /api/me/second-step": { on: false, recovery_left: 0, required: false },
     "GET /api/me/app-passwords": [],
     "GET /api/settings/second-step": { required: "off" },
+    "GET /api/settings/links": { on: false },
     "GET /api/sign-in-protection": { blocked: [], protected: [], recent: [], limits: { tries: 10, window_minutes: 15, block_minutes: 60, protect_minutes: 15, place_days: 30 }, proxies: { trusted: [] } },
   };
 

@@ -74,21 +74,23 @@ func (d *directory) deleteKey(access string) {
 }
 
 type env struct {
-	t    *testing.T
-	url  string
-	ca   *x509.CertPool
-	dir  *directory
-	fsys *vfs.FS
-	vol  *vfs.Volume
-	obs  *adaptertest.Recorder
+	t     *testing.T
+	url   string
+	ca    *x509.CertPool
+	dir   *directory
+	fsys  *vfs.FS
+	store *vfstest.MemStore
+	vol   *vfs.Volume
+	obs   *adaptertest.Recorder
 }
 
 // start serves a fresh volume over S3. Shares: docs (folder /docs), which
 // alice may write and bob read; pub (/public), alice's alone.
 func start(t *testing.T, useTLS bool) *env {
 	t.Helper()
+	store := vfstest.NewMemStore()
 	f, err := vfs.Open(ctx, vfs.Options{MetaPath: filepath.Join(t.TempDir(), "metadata.db"),
-		Blocks: vfstest.NewMemStore(), Keys: vfstest.Keys(t), Crypto: crypto.Options{}, Profiles: []string{"standard"}})
+		Blocks: store, Keys: vfstest.Keys(t), Crypto: crypto.Options{}, Profiles: []string{"standard"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +105,7 @@ func start(t *testing.T, useTLS bool) *env {
 	d.Grant("alice", adapter.Grant{ID: 1, Share: "docs", Volume: vol, Root: "/docs", Writable: true, Actor: alice})
 	d.Grant("alice", adapter.Grant{ID: 2, Share: "pub", Volume: vol, Root: "/public", Writable: true, Actor: alice})
 	d.Grant("bob", adapter.Grant{ID: 1, Share: "docs", Volume: vol, Root: "/docs", Actor: bob})
-	e := &env{t: t, dir: d, fsys: f, vol: vol, obs: &adaptertest.Recorder{}}
+	e := &env{t: t, dir: d, fsys: f, store: store, vol: vol, obs: &adaptertest.Recorder{}}
 	cfg := Config{Dir: d, Listen: "127.0.0.1:0", Observe: e.obs,
 		Volumes: func(context.Context) ([]*vfs.Volume, error) { return []*vfs.Volume{vol}, nil }}
 	scheme := "http"
@@ -212,6 +214,38 @@ func get(t *testing.T, c *s3.Client, bucket, key string) (string, *s3.GetObjectO
 	defer out.Body.Close()
 	b, err := io.ReadAll(out.Body)
 	return string(b), out, err
+}
+
+// TestCopySharesBlocks: CopyObject in a volume, between buckets too,
+// stores no block (ADR-0062), and the copy keeps the source's ETag.
+func TestCopySharesBlocks(t *testing.T) {
+	e := start(t, false)
+	a := e.alice()
+	big := strings.Repeat("0123456789", 100)
+	if _, err := put(t, a, "docs", "big.bin", big, func(in *s3.PutObjectInput) { in.Metadata = map[string]string{"colour": "blue"} }); err != nil {
+		t.Fatal(err)
+	}
+	blocks := e.store.Len()
+	_, err := a.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String("pub"), Key: aws.String("big.bin"), CopySource: aws.String("docs/big.bin")})
+	want(t, "copy between buckets", err, "ok")
+	_, err = a.CopyObject(ctx, &s3.CopyObjectInput{Bucket: aws.String("docs"), Key: aws.String("big.bin"), CopySource: aws.String("docs/big.bin"),
+		MetadataDirective: types.MetadataDirectiveReplace, ContentType: aws.String("text/plain")})
+	want(t, "copy onto itself", err, "ok")
+	if n := e.store.Len() - blocks; n != 0 {
+		t.Fatalf("copies stored %d blocks", n)
+	}
+	for _, o := range [][2]string{{"pub", "big.bin"}, {"docs", "big.bin"}} {
+		body, g, err := get(t, a, o[0], o[1])
+		if err != nil || body != big || *g.ETag != md5ETag(big) {
+			t.Errorf("%s/%s = %d bytes, %+v, %v", o[0], o[1], len(body), g, err)
+		}
+	}
+	if _, g, _ := get(t, a, "pub", "big.bin"); g == nil || g.Metadata["colour"] != "blue" {
+		t.Errorf("the copy's metadata = %+v", g)
+	}
+	if _, g, _ := get(t, a, "docs", "big.bin"); g == nil || *g.ContentType != "text/plain" {
+		t.Errorf("replaced metadata = %+v", g)
+	}
 }
 
 func md5ETag(s string) string {

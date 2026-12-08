@@ -3,6 +3,7 @@ import { FolderOpen, KeyRound, Plug, Share2, Trash2 } from "lucide-react";
 import { api, type Share, type User } from "../api";
 import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, LinkButton, Loading, PageHeader, useAction, useLoad } from "../components";
 import { myFilesHref } from "./Files";
+import { MyLinks } from "./Links";
 import { S3Keys } from "./S3Keys";
 import { Connect, absolute, uncPath } from "./Shares";
 
@@ -68,6 +69,11 @@ export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ss
           </div>
         )}
       </div>
+      {shares.data?.some((s) => s.links) && (
+        <div style={{ marginTop: 16 }}>
+          <MyLinks />
+        </div>
+      )}
       {connecting && <Connect share={connecting} sftpPort={sftpPort} nfsLocks={nfsLocks} onClose={() => setConnecting(null)} />}
     </>
   );

@@ -816,6 +816,8 @@ export interface Share {
   smb_no_caching?: boolean;
   /** NFS clients wait while the volume is locked, rather than be refused. */
   nfs_wait?: boolean;
+  /** Its users may make public links (ADR-0061). In a user's own list, also false while links are off. */
+  links?: boolean;
   created: string;
   webdav: string;
   sftp?: string;
@@ -834,6 +836,69 @@ export interface ShareRequest {
   nfs_clients?: NFSAccess[];
   smb_no_caching?: boolean;
   nfs_wait?: boolean;
+  links?: boolean;
+}
+
+/** PublicLink is a link anyone with its address may open (ADR-0061):
+ * read-only, as its maker sees the file or folder now. */
+export interface PublicLink {
+  id: number;
+  /** Its address: for its maker only. Relative when the node's public URL is unknown. */
+  url?: string;
+  by: string;
+  /** The share it was made in; or the volume of one an administrator made on a volume. */
+  share?: string;
+  volume?: string;
+  /** Where the file or folder is now, in its share or volume; absent once it is gone. */
+  path?: string;
+  name: string;
+  dir: boolean;
+  password: boolean;
+  /** When it stops working; absent for never. */
+  expires?: string;
+  created: string;
+  downloads: number;
+  last_used?: string;
+  state: "open" | "expired" | "gone" | "off" | "unavailable";
+}
+
+/** LinkRequest makes or changes a link. Left out, a new link has no
+ * password and lasts 30 days, and a changed one keeps what it had. */
+export interface LinkRequest {
+  share?: string;
+  volume?: string;
+  path?: string;
+  /** A password; "" removes it. */
+  password?: string;
+  expires?: string;
+  never?: boolean;
+}
+
+/** LinkInfo is what a link opens, as whoever opens it sees it. */
+export interface LinkInfo {
+  name: string;
+  dir: boolean;
+  entry: Entry;
+}
+
+/** CopyJob is a copy to another volume, running in the background (ADR-0062). */
+export interface CopyJob {
+  id: string;
+  by: string;
+  from: string;
+  snapshot?: number;
+  sources: string[];
+  to: string;
+  into: string;
+  started: string;
+  finished?: string;
+  state: "running" | "done" | "cancelled" | "failed" | "stopped";
+  error?: string;
+  copied?: string[];
+  files: number;
+  bytes: number;
+  total_files: number;
+  total_bytes: number;
 }
 
 /** DiskMachine lets machines use a disk (ADR-0056): those with the host
@@ -1090,7 +1155,7 @@ export const api = {
    * { volume }, or one of the signed-in user's shares (ADR-0051). list and
    * downloadURL read a volume snapshot's view when given its id. */
   list: (place: Place, path: string, snapshot?: number) =>
-    request<Entry[]>("GET", `${filesBase(place)}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
+    request<Entry[]>("GET", `${filesBase(place)}${isLink(place) ? "/files" : ""}?path=${enc(path)}${snapshot ? `&snapshot=${snapshot}` : ""}`),
   mkdir: (place: Place, path: string) => request<void>("POST", `${filesBase(place)}/mkdir`, { path }),
   move: (place: Place, from: string, to: string) => request<void>("POST", `${filesBase(place)}/move`, { from, to }),
   /** remove moves an entry to the trash (ADR-0060). */
@@ -1101,6 +1166,17 @@ export const api = {
   /** zipURL downloads a folder, or the named entries of it, as one zip. */
   zipURL: (place: Place, path: string, names: string[] = [], snapshot?: number) =>
     `${filesBase(place)}/zip?path=${enc(path)}${names.map((n) => `&name=${enc(n)}`).join("")}${snapshot ? `&snapshot=${snapshot}` : ""}`,
+  /** thumbnailURL is a picture's thumbnail (ADR-0062); the file's time makes a changed file's new. */
+  thumbnailURL: (place: Place, path: string, modified: string, snapshot?: number) =>
+    `${filesBase(place)}/thumbnail?path=${enc(path)}&t=${enc(modified)}${snapshot ? `&snapshot=${snapshot}` : ""}`,
+  /** copy copies a file or folder into a folder of the same place, at once (ADR-0062); a taken name gets a number. */
+  copy: (place: Place, from: string, into: string, snapshot?: number) =>
+    request<{ path: string }>("POST", `${filesBase(place)}/copy${snapshot ? `?snapshot=${snapshot}` : ""}`, { from, into }),
+  /** copyToVolume starts copying entries of a volume into a folder of another, in the background. */
+  copyToVolume: (volume: string, sources: string[], to: string, into: string, snapshot?: number) =>
+    request<CopyJob>("POST", `/api/files/${enc(volume)}/copy${snapshot ? `?snapshot=${snapshot}` : ""}`, { sources, volume: to, into }),
+  copies: () => request<CopyJob[]>("GET", "/api/copies"),
+  cancelCopy: (id: string) => request<void>("POST", `/api/copies/${enc(id)}/cancel`),
   /** upload sends a whole file in one request; it is put in place once it is all there. */
   upload: (place: Place, path: string, file: Blob, onProgress?: (fraction: number) => void, exists: Exists = "fail") =>
     sendXHR<Entry & { path: string }>("PUT", `${filesBase(place)}/content?path=${enc(path)}&exists=${exists}`, file, onProgress),
@@ -1144,6 +1220,18 @@ export const api = {
   testAlert: (c: AlertInput) => request<void>("POST", "/api/alerts/test", c),
 
   myShares: () => request<Share[]>("GET", "/api/me/shares"),
+  /** Public links (ADR-0061): the signed-in user's own, and for administrators everyone's. */
+  myLinks: () => request<PublicLink[]>("GET", "/api/me/links"),
+  createLink: (r: LinkRequest) => request<PublicLink>("POST", "/api/me/links", r),
+  changeLink: (id: number, r: LinkRequest) => request<PublicLink>("PATCH", `/api/me/links/${id}`, r),
+  deleteMyLink: (id: number) => request<void>("DELETE", `/api/me/links/${id}`),
+  allLinks: () => request<PublicLink[]>("GET", "/api/links"),
+  deleteLink: (id: number) => request<void>("DELETE", `/api/links/${id}`),
+  linksSetting: () => request<{ on: boolean }>("GET", "/api/settings/links"),
+  setLinksSetting: (on: boolean) => request<{ on: boolean }>("PUT", "/api/settings/links", { on }),
+  /** Opening a link, for anyone with its address: list, downloadURL, zipURL and thumbnailURL take { link: code }. */
+  linkInfo: (code: string) => request<LinkInfo>("GET", `/api/l/${enc(code)}`),
+  linkPassword: (code: string, password: string) => request<void>("POST", `/api/l/${enc(code)}/password`, { password }),
   /** openShare opens the locked private volume one of the user's shares is on, by the share's name. */
   openShare: (share: string, password: string) => request<void>("POST", `/api/me/files/${enc(share)}/open`, { password }),
   /** changePassword changes the signed-in user's own password; this browser stays signed in. */
@@ -1178,8 +1266,11 @@ export const api = {
 
 /** Place is where the file browser works (ADR-0051): a volume, for
  * administrators, or one of the signed-in user's shares. A string names a
- * volume. */
-export type Place = string | { volume: string } | { share: string };
+ * volume. A public link's folder or file (ADR-0061) is one too, read-only,
+ * for listing, previews, downloads and thumbnails. */
+export type Place = string | { volume: string } | { share: string } | { link: string };
+
+const isLink = (p: Place): p is { link: string } => typeof p !== "string" && "link" in p;
 
 /** sendXHR sends a body with XMLHttpRequest, which reports upload
  * progress, and reads a JSON reply as request does. */
@@ -1208,6 +1299,7 @@ function sendXHR<T>(method: string, url: string, body: Blob, onProgress?: (fract
 
 function filesBase(p: Place): string {
   if (typeof p === "string") return `/api/files/${enc(p)}`;
+  if ("link" in p) return `/api/l/${enc(p.link)}`;
   return "share" in p ? `/api/me/files/${enc(p.share)}` : `/api/files/${enc(p.volume)}`;
 }
 

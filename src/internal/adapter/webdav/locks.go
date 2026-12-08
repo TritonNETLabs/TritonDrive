@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -485,4 +486,16 @@ func (f file) Read(p []byte) (int, error) {
 func (f file) Write(p []byte) (int, error) {
 	n, err := f.File.Write(p)
 	return n, noteConflict(f.ctx, err)
+}
+
+// ReadFrom is how x/net/webdav's COPY fills a file: from another file of
+// the same volume, the copy shares its blocks and uploads nothing
+// (ADR-0062). Anything else is copied byte by byte.
+func (f file) ReadFrom(r io.Reader) (int64, error) {
+	if src, ok := r.(file); ok {
+		if n, done, err := f.File.Adopt(f.ctx, src.File); done || err != nil {
+			return n, noteConflict(f.ctx, err)
+		}
+	}
+	return io.Copy(struct{ io.Writer }{f}, r)
 }

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { ToastProvider } from "../components";
 import { apiError, fakeServer } from "../test/fakeServer";
 import { pause, sizes, uploadFile } from "../uploads";
 import { Files } from "./Files";
@@ -58,6 +59,7 @@ afterEach(() => {
   Object.assign(sizes, usual);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  localStorage.clear();
 });
 
 describe("Uploads", () => {
@@ -217,6 +219,107 @@ describe("Several at once", () => {
     await user.click(screen.getByRole("button", { name: "Actions for films" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Download as zip" }));
     expect((click.mock.contexts[0] as HTMLAnchorElement).getAttribute("href")).toBe("/api/files/media/zip?path=%2Fdocs%2Ffilms");
+  });
+});
+
+describe("Copies", () => {
+  it("copies in the volume at once, into a folder picked", async () => {
+    const calls = fakeServer({
+      "GET /api/files/media": listing,
+      "GET /api/volumes": [{ name: "media" }],
+      "POST /api/files/media/copy": (b: unknown) => ({ path: `/docs/films/${(b as { from: string }).from.split("/").pop()}` }),
+    });
+    render(
+      <ToastProvider>
+        <Files volume="media" path="/docs" />
+      </ToastProvider>,
+    );
+    await screen.findByRole("link", { name: "a.txt" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("checkbox", { name: "Select a.txt" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select films" }));
+    await user.click(within(screen.getByRole("toolbar", { name: "Ticked" })).getByRole("button", { name: "Copy to…" }));
+    const copy = screen.getByRole("dialog", { name: "Copy 2 items" });
+    expect(within(copy).getByText(/take no time and no extra space/)).toBeInTheDocument();
+    // One volume: nowhere else to pick.
+    expect(within(copy).queryByLabelText("Volume")).not.toBeInTheDocument();
+    await user.click(await within(copy).findByRole("button", { name: "films" }));
+    expect(within(copy).getByText("A folder can't be copied into itself.")).toBeInTheDocument();
+    expect(within(copy).getByRole("button", { name: "Copy here" })).toBeDisabled();
+    await user.click(within(copy).getByRole("button", { name: "docs" }));
+    await user.click(within(copy).getByRole("button", { name: "Copy here" }));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path.endsWith("/copy")).map((c) => c.body)).toEqual([
+        { from: "/docs/films", into: "/docs" },
+        { from: "/docs/a.txt", into: "/docs" },
+      ]),
+    );
+    expect(await screen.findByText("Copied 2 items")).toBeInTheDocument();
+  });
+
+  it("copies to another volume in the background, and cancels it", async () => {
+    const job = { id: "j1", by: "admin", from: "media", sources: ["/docs/a.txt"], to: "backup", into: "/", started: "2026-12-09T10:00:00Z", state: "running", files: 0, bytes: 512, total_files: 1, total_bytes: 2048 };
+    let jobs: unknown[] = [];
+    const calls = fakeServer({
+      "GET /api/files/media": listing,
+      "GET /api/files/backup": [],
+      "GET /api/volumes": [{ name: "media" }, { name: "backup" }],
+      "POST /api/files/media/copy": () => {
+        jobs = [job];
+        return job;
+      },
+      "GET /api/copies": () => jobs,
+      "POST /api/copies/j1/cancel": () => {
+        jobs = [{ ...job, state: "cancelled" }];
+        return undefined;
+      },
+    });
+    render(
+      <ToastProvider>
+        <Files volume="media" path="/docs" />
+      </ToastProvider>,
+    );
+    await screen.findByRole("link", { name: "a.txt" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for a.txt" }));
+    await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Copy to…" }));
+    const copy = screen.getByRole("dialog", { name: "Copy a.txt" });
+    await user.selectOptions(await within(copy).findByLabelText("Volume"), "backup");
+    expect(within(copy).getByText("Copies to another volume run in the background.")).toBeInTheDocument();
+    expect(await within(copy).findByText("No folders here.")).toBeInTheDocument();
+    await user.click(within(copy).getByRole("button", { name: "Copy here" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/files/media/copy")?.body).toEqual({ sources: ["/docs/a.txt"], volume: "backup", into: "/" }));
+    const panel = await screen.findByRole("status", { name: "Copies to other volumes" });
+    expect(await within(panel).findByText("Copying a.txt to backup")).toBeInTheDocument();
+    expect(within(panel).getByText("512 B of 2.00 KB")).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Cancel" }));
+    expect(await within(panel).findByText("Cancelled a.txt to backup")).toBeInTheDocument();
+    expect(calls.some((c) => c.method === "POST" && c.path === "/api/copies/j1/cancel")).toBe(true);
+    await user.click(within(panel).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("status", { name: "Copies to other volumes" })).not.toBeInTheDocument());
+  });
+});
+
+describe("Thumbnails", () => {
+  it("shows pictures' thumbnails in the list and in a grid, which is kept", async () => {
+    fakeServer({ "GET /api/files/media": [...listing, { name: "photo.png", size: 4, dir: false, mode: "", modified: "2026-11-26T10:00:00Z" }] });
+    const first = render(<Files volume="media" path="/docs" />);
+    expect(await screen.findByRole("link", { name: "photo.png" })).toBeInTheDocument();
+    const thumbs = () => [...first.container.querySelectorAll("img.thumb")].map((i) => i.getAttribute("src"));
+    expect(thumbs()).toEqual(["/api/files/media/thumbnail?path=%2Fdocs%2Fphoto.png&t=2026-11-26T10%3A00%3A00Z"]);
+    const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: "Grid" }));
+    const grid = screen.getByRole("list", { name: "In docs" });
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(4);
+    expect(within(grid).getByRole("link", { name: /^films Folder$/ })).toHaveAttribute("href", "#/files/media?path=%2Fdocs%2Ffilms");
+    expect(within(grid).getByRole("link", { name: /^a\.txt 2\.00 KB$/ })).toHaveAttribute("href", "/api/files/media/content?path=%2Fdocs%2Fa.txt");
+    expect(thumbs()).toHaveLength(1);
+    expect(within(grid).getByRole("button", { name: "Actions for a.txt" })).toBeInTheDocument();
+    first.unmount();
+    render(<Files volume="media" path="/docs" />);
+    expect(await screen.findByRole("list", { name: "In docs" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
   });
 });
 

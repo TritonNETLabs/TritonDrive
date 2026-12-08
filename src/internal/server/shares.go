@@ -49,7 +49,11 @@ type Share struct {
 	SMBNoCaching bool `json:"smb_no_caching"`
 	// NFSWait has NFS clients wait while the share's volume is locked:
 	// they are told to try again later rather than refused (ADR-0046).
-	NFSWait bool      `json:"nfs_wait"`
+	NFSWait bool `json:"nfs_wait"`
+	// Links lets the share's users make public links in it (ADR-0061).
+	// In a user's own list of shares, it is also false while links are
+	// off for the node.
+	Links   bool      `json:"links"`
 	Created time.Time `json:"created"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
@@ -80,6 +84,10 @@ type ShareRequest struct {
 	// volume is locked. Left out, a new share's are refused and a changed
 	// one keeps what it had (ADR-0046).
 	NFSWait *bool `json:"nfs_wait,omitempty"`
+	// Links, if set, says whether the share's users may make public links
+	// in it. Left out, a new share's may not and a changed one keeps what
+	// it had (ADR-0061).
+	Links *bool `json:"links,omitempty"`
 }
 
 // host is the public URL's host name, or localhost.
@@ -113,7 +121,8 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 	err := s.view(ctx, func(tx systemstore.Tx) error {
 		all, err := tx.Shares()
 		for _, r := range all {
-			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait}
+			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
+				Links: r.Links}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}
@@ -188,9 +197,10 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 		noCaching = *req.SMBNoCaching
 	}
 	wait := req.NFSWait != nil && *req.NFSWait
+	links := req.Links != nil && *req.Links
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		_, err := tx.CreateShare(systemstore.Share{Name: req.Name, Volume: req.Volume, Path: req.Path,
-			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait})
+			Created: s.now(), Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait, Links: links})
 		return err
 	})
 	if errors.Is(err, systemstore.ErrExists) {
@@ -202,7 +212,7 @@ func (s *Server) CreateShare(ctx context.Context, req ShareRequest) (Share, erro
 	s.changes.notify()
 	s.privateChanged(ctx)
 	c := shareChanges(systemstore.Share{}, systemstore.Share{Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access),
-		NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait})
+		NFS: toStoreNFS(req.NFSClients), SMBNoCaching: noCaching, NFSWait: wait, Links: links})
 	for i := range c {
 		c[i].From = ""
 	}
@@ -246,6 +256,7 @@ func shareChanges(was, now systemstore.Share) changes {
 	c.add("NFS clients", nfs(was.NFS), nfs(now.NFS))
 	c.add("SMB clients keep no copies", yesNo(was.SMBNoCaching), yesNo(now.SMBNoCaching))
 	c.add("NFS clients wait while locked", yesNo(was.NFSWait), yesNo(now.NFSWait))
+	c.add("Users may make public links", yesNo(was.Links), yesNo(now.Links))
 	return c
 }
 
@@ -262,11 +273,14 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 		if err != nil {
 			return err
 		}
-		var noCaching, wait bool
+		var noCaching, wait, links bool
 		for _, sh := range all {
 			if sh.Name == name {
-				was, noCaching, wait = sh, sh.SMBNoCaching, sh.NFSWait
+				was, noCaching, wait, links = sh, sh.SMBNoCaching, sh.NFSWait, sh.Links
 			}
+		}
+		if req.Links != nil {
+			links = *req.Links
 		}
 		if req.SMBNoCaching != nil {
 			noCaching = *req.SMBNoCaching
@@ -275,7 +289,7 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 			wait = *req.NFSWait
 		}
 		now = systemstore.Share{Name: name, Volume: req.Volume, Path: req.Path, Access: toStoreAccess(req.Access), NFS: toStoreNFS(req.NFSClients),
-			SMBNoCaching: noCaching, NFSWait: wait}
+			SMBNoCaching: noCaching, NFSWait: wait, Links: links}
 		return tx.UpdateShare(now)
 	})
 	if err != nil {
@@ -375,7 +389,7 @@ func (s *Server) readGrants(ctx context.Context, user string) ([]adapter.Grant, 
 		if err != nil {
 			continue
 		}
-		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Actor: actor})
+		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Links: g.Links, Actor: actor})
 	}
 	return out, nil
 }
@@ -388,9 +402,13 @@ func (s *Server) SharesFor(ctx context.Context, user string) ([]Share, error) {
 	if err != nil {
 		return nil, err
 	}
+	on, err := s.LinksOn(ctx)
+	if err != nil {
+		return nil, err
+	}
 	out := []Share{}
 	for _, g := range list {
-		sh := Share{Name: g.Share, Created: g.Created, Access: []Access{{User: user, Writable: g.Writable}}, NFSClients: []NFSAccess{}}
+		sh := Share{Name: g.Share, Created: g.Created, Access: []Access{{User: user, Writable: g.Writable}}, NFSClients: []NFSAccess{}, Links: on && g.Links}
 		s.addresses(&sh)
 		out = append(out, sh)
 	}

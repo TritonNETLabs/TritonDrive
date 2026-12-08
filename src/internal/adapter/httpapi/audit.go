@@ -61,6 +61,12 @@ var quiet = map[string]bool{
 	"PUT /api/files/{volume}/uploads/{id}":           true,
 	"POST /api/files/{volume}/uploads/{id}/finish":   true,
 	"DELETE /api/files/{volume}/uploads/{id}":        true,
+	// Copies (ADR-0062); one out of a snapshot records itself as a restore.
+	"POST /api/me/files/{share}/copy": true,
+	"POST /api/files/{volume}/copy":   true,
+	"POST /api/copies/{id}/cancel":    true,
+	// A link's password opens it; nothing changes (ADR-0061).
+	"POST /api/l/{code}/password": true,
 }
 
 // statusWriter notes the status a handler answers with.

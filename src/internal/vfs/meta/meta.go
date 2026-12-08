@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"time"
 
 	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
@@ -124,6 +125,10 @@ type View struct{ Volume, Gen int64 }
 // View returns the snapshot's view of its volume.
 func (s Snapshot) View() View { return View{Volume: s.Volume, Gen: s.Gen} }
 
+// Live is the volume as it is now: a view that sees every live entry and
+// none that is gone, for copies in a volume (ADR-0062).
+func Live(volume int64) View { return View{Volume: volume, Gen: math.MaxInt64} }
+
 // Version names one stored version of a file's content: an inode's live
 // one, or one kept for snapshots (ADR-0021), for re-wrapping file keys under
 // another master key (ADR-0044), or a private volume's new key (ADR-0045).
@@ -240,6 +245,22 @@ type RestoreUpdate struct {
 	// Name, if set, names the copy of a single source; otherwise each copy
 	// keeps its source's name.
 	Name string
+	// As, if set, makes the copies belong to someone, as entries they made
+	// there would: otherwise each keeps its source's owner, group and ACL.
+	// From may then be Live: a copy in the volume (ADR-0062), which fails
+	// with ErrCycle if Into is a source or below one.
+	As *Ownership
+}
+
+// Ownership is what copies get in place of their sources' owners and
+// permissions: Owner as their owner, their new directory's group, and the
+// ACL Inherit gives them from their new directory's.
+type Ownership struct {
+	Owner int64
+	// Inherit returns the encoded ACL a new entry gets, a directory or
+	// not, owned by owner and group, in a directory whose encoded ACL is
+	// parent (nil for none).
+	Inherit func(parent []byte, dir bool, owner, group int64) ([]byte, error)
 }
 
 // ContentUpdate is a new file version. Old is the content the caller based

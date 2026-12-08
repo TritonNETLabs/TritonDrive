@@ -209,6 +209,8 @@ type Server struct {
 
 	busyMu sync.Mutex
 	jobs   map[string]*Job // background pool jobs by name
+	copies copyRuns        // copies to another volume (ADR-0062)
+	links  links           // public links (ADR-0061)
 
 	metrics    *observability.Metrics
 	speedTests sync.Map // account name -> *sync.Mutex, one test at a time

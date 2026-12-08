@@ -865,6 +865,77 @@ uploading and downloading, it does this (ADR-0060):
   `PUT …/content` still replaces a file that is there, as before, unless
   you add `exists=fail` or `exists=keep`.
 
+It also copies, shows thumbnails, and shares by link (ADR-0061,
+ADR-0062):
+
+- **Copy to…** on an entry's menu, or with entries ticked, copies them
+  into a folder you pick.
+  - In the same volume or share, a copy takes no time and no space,
+    whatever its size: it uses the blocks already stored, and nothing is
+    sent to the clouds. It takes space only as it is changed.
+  - A name already there gets a number: "report (2).pdf". A copy never
+    replaces anything.
+  - WebDAV `COPY` and S3 `CopyObject` copy the same way.
+  - Administrators can copy into another volume too. That copy reads and
+    writes every byte, so it runs in the background: the file browser
+    shows how far it got, with *Cancel*. What was copied before *Cancel*
+    stays. A copy running when the node stops is stopped, not resumed.
+  - Looking at a snapshot, administrators can copy entries out of it
+    into the live volume.
+- **Thumbnails.** Pictures (JPEG, PNG, GIF, WebP, BMP) show a small
+  version in the list. *Grid* above the list shows large ones; the
+  browser remembers the choice.
+  - They are made when first shown, two at a time, at most 256 pixels a
+    side, and kept in the volume. They take a little of its space. Within
+    an hour of a picture changing or going, its old thumbnail is removed.
+  - Files over 50 MiB, and pictures over 100 megapixels, get none.
+
+### Public links
+
+A public link lets anyone with its address see and download a file or a
+folder, with no account. Nothing can be changed through a link.
+
+- **Off until you turn them on**, in *Settings → Public links*. Then:
+  - administrators can make links to anything in any volume;
+  - users can make links only in shares that allow it: tick *Let users
+    make public links* on the share.
+  Turning links off, for the node or for a share, stops every link at
+  once. They are kept, and work again when turned back on.
+- **Making one.** *Share link…* on a file's or folder's menu. Choose how
+  long it works (30 days unless you choose, or never) and, if you like,
+  a password. Send the password some other way than the link.
+- **What it shows.** A file's link shows the file, with a preview and
+  *Download*. A folder's link shows the folder and what is in it, with
+  thumbnails, previews, downloads, and *Download all* as one zip.
+- **It reads as you.** A link shows what its maker may read now. If they
+  lose access, or the file is deleted, moved out of the share, or in the
+  trash, the link stops working. Renamed or moved inside the share, it
+  keeps working.
+- **Passwords.** Wrong passwords count in sign-in protection, by
+  address. The right one lets that browser in for 12 hours.
+- **Managing them.** Each person sees their own links with *Share link…*
+  and, for users, on *My shares*: the address, how many downloads, when
+  it was last used. Administrators see every link on *Sharing → Public
+  links* and can remove any. The address is shown only to whoever made
+  the link.
+- **The activity log** records links made, changed and removed, and
+  turning links on or off. Opening a link isn't recorded; downloads are
+  counted.
+- **The address** is your `TD_PUBLIC_URL` followed by `/l/` and a code.
+  Without `TD_PUBLIC_URL` the web app uses the address you opened it at.
+  The node must be reachable from where people open the link: put it
+  behind a reverse proxy with HTTPS for links outside your network.
+  Search engines are told not to index link pages.
+- **Private volumes.** A link into a locked private volume says it isn't
+  available now, until the volume is opened.
+- **Moving the pool to a new node** (an import) leaves links behind.
+- **For scripts.** `GET/POST /api/me/links`, `PATCH/DELETE
+  /api/me/links/{id}`; for administrators `GET /api/links`, `DELETE
+  /api/links/{id}`, `GET/PUT /api/settings/links`. Copies:
+  `POST …/copy` (`from`, `into`) under the file API; to another volume,
+  `sources`, `volume` and `into`, then `GET /api/copies` and
+  `POST /api/copies/{id}/cancel`. Thumbnails: `GET …/thumbnail?path=`.
+
 ## Volume snapshots
 
 A snapshot is a read-only copy of a whole volume as it was at one moment

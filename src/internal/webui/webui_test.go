@@ -40,6 +40,17 @@ func TestBuiltApplication(t *testing.T) {
 	if resp := get(t, h, "/assets/missing.js"); resp.StatusCode != 404 {
 		t.Fatalf("missing asset: %d", resp.StatusCode)
 	}
+	// A public link's address is the application (ADR-0061).
+	resp = get(t, h, "/l/AbCdEfGhIjKlMnOpQrStUv")
+	body, _ = io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "<title>TritonDrive") || resp.Header.Get("X-Robots-Tag") == "" {
+		t.Fatalf("a link's page = %d %v %s", resp.StatusCode, resp.Header, body)
+	}
+	for _, p := range []string{"/l/", "/l/a/b"} {
+		if resp := get(t, h, p); resp.StatusCode != 404 {
+			t.Errorf("GET %s = %d", p, resp.StatusCode)
+		}
+	}
 }
 
 func TestPlaceholderWithoutBuild(t *testing.T) {

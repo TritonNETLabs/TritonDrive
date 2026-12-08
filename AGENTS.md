@@ -170,6 +170,32 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `server/trash.go` sweeps old trash and idle uploads hourly. The routes
   are in `httpapi/files.go`, quiet in the audit log; `PUT …/content`
   still replaces unless `exists=fail` or `keep`, for scripts.
+- **Copies and thumbnails** (ADR-0062): `Volume.Copy` makes new inodes
+  over the same blocks in one transaction, like a restore; WebDAV `COPY`
+  and S3 `CopyObject` call it. `server/copies.go` runs copies to another
+  volume as jobs (`StartCopy`, `Copies`, `CancelCopy`; states in
+  `Copy*`, JSON snake_case). Thumbnails are `vfs/thumbs.go`: a fourth
+  hidden area, `vfs.ThumbArea`, files named by inode and a tag hashed
+  from the size and block ids, `.none` markers for files that can't
+  have one; `SweepThumbnails` runs in `server/trash.go`'s hourly sweep.
+  `httpapi/thumbs.go` serves them.
+- **Public links** (ADR-0061): `server/publiclinks.go`. The node switch
+  is the `public_links` setting; a share's is `Share.Links` (migration
+  17 added it and the `links` table). A link stores its inode, not its
+  path: `linkTarget` finds it again as its maker, through their grants
+  now. Not finding it, for whatever reason, is `ErrLinkGone`
+  (`errLinkOff` too), so a visitor learns nothing; only a locked node or
+  volume is `ErrLinkUnavailable`. The code is sealed (`s.seal`, resealed
+  on key rotation) and looked up by its SHA-256. The password cookie is an HMAC
+  over the id, its expiry and the password hash, with a key kept in
+  memory: a restart or a new password ends it. Uses write through
+  `s.sys.Update` (they change nobody's access), `used` at most once a
+  minute. `httpapi/publiclinks.go` has the `open` routes under
+  `/api/l/{code}`; `inLink` makes a `place` rooted at the entry (a
+  file's parent, with `?path` forced) and counts downloads from byte 0.
+  The web app shows `/l/{code}` (`webui` serves it, `noindex`) through
+  `PublicLinkPage` in `main.tsx`, before `App`, with `{link: code}` as
+  its `Place`.
 - **Symbolic links and extended attributes** (ADR-0024): a third kind of
   entry, and a column of every record, so snapshots, restores and pool
   imports keep both. `vfs` path operations never follow a link;
@@ -462,9 +488,10 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     transactions; write transactions still parse theirs. SQLite re-prepares a statement when a parameter outside the
     terms its plan looks up by changes between 0 or 1 and another value:
     hot queries keep every parameter in a looked-up term (ADR-0039).
-  - S3: copies that share the source's blocks, keeping uploads' checksums
-    to return later (ADR-0032); multipart uploads whose parts differ in
-    size, or are not completed 1 to n, are still copied (ADR-0035).
+  - S3: part copies (UploadPartCopy) that share the source's blocks,
+    keeping uploads' checksums to return later (ADR-0032); multipart
+    uploads whose parts differ in size, or are not completed 1 to n, are
+    still copied (ADR-0035).
   - `tritonctl`, tracing, provider logout (RP-initiated). `config` is
     unused: the daemon reads `TD_*` environment variables.
   - Measuring against real providers as people will use them: the memory

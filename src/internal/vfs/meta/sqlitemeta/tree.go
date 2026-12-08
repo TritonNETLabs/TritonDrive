@@ -874,11 +874,27 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		src int64 // the inode in the snapshot
 		to  meta.Name
 	}
+	// With As, each copy's group and ACL come from its new directory.
+	dirs := map[int64]dirOwn{}
+	if r.As != nil {
+		d, err := ownDir(ctx, tx, r.Into)
+		if err != nil {
+			return 0, err
+		}
+		dirs[r.Into] = d
+	}
 	var queue []item
 	for _, src := range r.Sources {
 		id, err := sourceAt(ctx, tx, r.From, src)
 		if err != nil {
 			return 0, err
+		}
+		if r.From == meta.Live(volume) {
+			if inside, err := under(ctx, tx, volume, r.Into, id); err != nil {
+				return 0, err
+			} else if inside {
+				return 0, fmt.Errorf("%w: a copy of inode %d into itself", meta.ErrCycle, id)
+			}
 		}
 		name := src.Name
 		if r.Name != "" {
@@ -890,6 +906,7 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		queue = append(queue, item{id, meta.Name{Parent: r.Into, Name: name}})
 	}
 	copies := map[int64]int64{} // snapshot inode -> its copy
+	made := map[int64]bool{}    // the copies
 	var grew int64
 	for len(queue) > 0 {
 		it := queue[0]
@@ -908,14 +925,30 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		if err != nil {
 			return 0, err
 		}
+		owner, group, aclid := n.Owner, n.Group, n.ACLID
+		var body []byte
+		if r.As != nil {
+			d := dirs[it.to.Parent]
+			owner, group = r.As.Owner, d.group
+			if body, err = r.As.Inherit(d.acl, n.Kind == meta.Dir, owner, group); err != nil {
+				return 0, err
+			}
+			if aclid, err = aclID(ctx, tx, body); err != nil {
+				return 0, err
+			}
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO inodes (volume, kind, mode, size, mtime, ctime, content, target, xattrs, links, born, owner, grp, acl)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
-			volume, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, n.Target, xattrs, gen, n.Owner, n.Group, n.ACLID)
+			volume, n.Kind, n.Mode, n.Size, ts(n.MTime), ts(now), n.Content, n.Target, xattrs, gen, owner, group, aclid)
 		if err != nil {
 			return 0, err
 		}
 		c, _ := res.LastInsertId()
 		copies[it.src] = c
+		made[c] = true
+		if r.As != nil && n.Kind == meta.Dir {
+			dirs[c] = dirOwn{group, body}
+		}
 		if err := insertName(ctx, tx, volume, it.to, c, gen); err != nil {
 			return 0, err
 		}
@@ -939,6 +972,9 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 			return 0, err
 		}
 		for _, k := range kids {
+			if made[k.inode] { // a live copy never copies its own copies
+				continue
+			}
 			queue = append(queue, item{k.inode, meta.Name{Parent: c, Name: k.Name.Name}})
 		}
 	}
@@ -948,6 +984,35 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		}
 	}
 	return grew, s.touch(ctx, tx, r.Into, now)
+}
+
+// dirOwn is a directory's group and encoded ACL, for the copies made in it.
+type dirOwn struct {
+	group int64
+	acl   []byte
+}
+
+// ownDir reads a live directory's dirOwn.
+func ownDir(ctx context.Context, tx *sql.Tx, id int64) (d dirOwn, err error) {
+	var aclid int64
+	if err = tx.QueryRowContext(ctx, `SELECT grp, acl FROM inodes WHERE id = ?`, id).Scan(&d.group, &aclid); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			err = fmt.Errorf("%w: directory %d", meta.ErrNotExist, id)
+		}
+		return d, err
+	}
+	if aclid != 0 {
+		err = tx.QueryRowContext(ctx, `SELECT body FROM acls WHERE id = ?`, aclid).Scan(&d.acl)
+	}
+	return d, err
+}
+
+// under reports whether the live directory dir is the inode id or below it.
+func under(ctx context.Context, tx *sql.Tx, volume, dir, id int64) (bool, error) {
+	var n int
+	err := tx.QueryRowContext(ctx, `WITH RECURSIVE up(id) AS (SELECT ? UNION SELECT n.parent FROM names n JOIN up ON n.inode = up.id WHERE n.volume = ?)
+		SELECT COUNT(*) FROM up WHERE id = ?`, dir, volume, id).Scan(&n)
+	return n > 0, err
 }
 
 // sourceAt finds a restore's source in a snapshot: a name, or the zero Name

@@ -180,7 +180,8 @@ Bottom up, and resist adding adapters early:
    (ADR-0056); sign-in protection and sessions ✅ (ADR-0057); a second
    sign-in step and app passwords ✅ (ADR-0058); an activity log ✅
    (ADR-0059); a trash, uploads that ask and resume, zips, search and
-   previews in the file browser ✅ (ADR-0060).
+   previews in the file browser ✅ (ADR-0060); public links ✅
+   (ADR-0061); copies that share blocks, and thumbnails ✅ (ADR-0062).
    Next: a server database driver.
 
 The milestone that proves the foundation: write a file, destroy a backend, read

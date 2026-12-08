@@ -178,6 +178,8 @@ type Share struct {
 	// NFSWait has NFS clients wait while the share's volume is locked,
 	// rather than be refused (ADR-0046).
 	NFSWait bool
+	// Links lets the share's users make public links in it (ADR-0061).
+	Links bool
 }
 
 // Access is one user's access to a share.
@@ -225,6 +227,7 @@ type Grant struct {
 	Share, Volume, Path string
 	Writable            bool
 	Created             time.Time
+	Links               bool // the share's Links
 }
 
 // NFSGrant is one network's access to a share.
@@ -271,6 +274,32 @@ type S3Key struct {
 	Secret    []byte // sealed by the caller
 	Created   time.Time
 	LastUsed  time.Time // zero if never used
+}
+
+// Link is a public link (ADR-0061): an entry of a volume that anyone with
+// its address may see, read-only, as the user who made it.
+type Link struct {
+	ID int64
+	// Hash is the SHA-256 of the code in the link's address, to find it
+	// by; Code is the code itself, sealed by the caller.
+	Hash, Code []byte
+	UserID     int64
+	User       string // the maker's name, filled in on reads
+	// ShareID is the share the link was made in; 0 for one an
+	// administrator made on a volume.
+	ShareID int64
+	Share   string // the share's name, filled in on reads
+	Volume  string
+	Pool    string // the pool's id: a link opens only in its own pool
+	Inode   int64
+	Name    string // the entry's name when the link was made
+	Dir     bool
+	// Password is a bcrypt hash; empty for a link without one.
+	Password  []byte
+	Expires   time.Time // zero for never
+	Created   time.Time
+	Downloads int64
+	Used      time.Time // zero if never opened
 }
 
 // LoginLink is a one-time sign-in link.
@@ -376,6 +405,24 @@ type Tx interface {
 	// sealed again under another master key (ADR-0044).
 	SetS3KeySecret(accessKey string, sealed []byte) error
 	DeleteS3Key(accessKey string) error
+
+	// Public links (ADR-0061).
+	// Links lists a user's links, oldest first; userID 0 lists everyone's.
+	Links(userID int64) ([]Link, error)
+	Link(id int64) (Link, error)
+	// LinkByHash finds a link by the hash of its code.
+	LinkByHash(hash []byte) (Link, error)
+	// CreateLink adds a link and returns its id; ErrNotFound if its user
+	// or share is gone.
+	CreateLink(l Link) (int64, error)
+	// SetLink changes a link's password and expiry.
+	SetLink(id int64, password []byte, expires time.Time) error
+	// UseLink records that a link was opened, and adds downloads.
+	UseLink(id int64, used time.Time, downloads int64) error
+	// SetLinkCode replaces a link's sealed code: the same code, sealed
+	// again under another master key (ADR-0044).
+	SetLinkCode(id int64, sealed []byte) error
+	DeleteLink(id int64) error
 
 	// Groups.
 	Groups() ([]Group, error) // by name, with members

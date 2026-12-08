@@ -25,13 +25,14 @@ import (
 var ctx = context.Background()
 
 type env struct {
-	t   *testing.T
-	srv *httptest.Server
-	dir *adaptertest.Directory
-	fs  *vfs.FS
-	vol *vfs.Volume
-	log []string
-	obs *adaptertest.Recorder
+	t     *testing.T
+	srv   *httptest.Server
+	dir   *adaptertest.Directory
+	fs    *vfs.FS
+	store *vfstest.MemStore
+	vol   *vfs.Volume
+	log   []string
+	obs   *adaptertest.Recorder
 
 	mu sync.Mutex
 	h  *Handler // the handler serving; handler starts another
@@ -41,7 +42,7 @@ type env struct {
 // read-only for bob) over /docs, and "pub" over /public.
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	f, _ := vfstest.New(t)
+	f, store := vfstest.New(t)
 	vol := vfstest.Volume(t, f, "main")
 	vol.MkdirAll(ctx, "docs", 0o755)
 	vol.MkdirAll(ctx, "public", 0o755)
@@ -52,7 +53,7 @@ func newEnv(t *testing.T) *env {
 	d.Grant("alice", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs", Writable: true})
 	d.Grant("alice", adapter.Grant{Share: "pub", Volume: vol, Root: "/public", Writable: true})
 	d.Grant("bob", adapter.Grant{Share: "docs", Volume: vol, Root: "/docs"})
-	e := &env{t: t, dir: d, fs: f, vol: vol, obs: &adaptertest.Recorder{}}
+	e := &env{t: t, dir: d, fs: f, store: store, vol: vol, obs: &adaptertest.Recorder{}}
 	e.handler()
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		e.mu.Lock()
@@ -146,6 +147,37 @@ func TestAuthenticationAndShares(t *testing.T) {
 	e.expect(e.do("alice", "GET", "/elsewhere", nil), http.StatusNotFound)
 	e.dir.GrantsErr = adaptertest.ErrInjected
 	e.expect(e.do("alice", "PROPFIND", "/dav/docs/", nil), http.StatusInternalServerError)
+}
+
+// TestCopySharesBlocks: a COPY in a share stores no block: the copies
+// share the originals' (ADR-0062).
+func TestCopySharesBlocks(t *testing.T) {
+	e := newEnv(t)
+	content := bytes.Repeat([]byte("0123456789"), 100) // many blocks
+	e.expect(e.do("alice", "MKCOL", "/dav/docs/a", nil), http.StatusCreated)
+	e.expect(e.do("alice", "PUT", "/dav/docs/a/big.bin", content), http.StatusCreated)
+	e.expect(e.do("alice", "PUT", "/dav/docs/a/small.txt", []byte("small")), http.StatusCreated)
+	e.expect(e.do("alice", "PUT", "/dav/docs/a/empty", nil), http.StatusCreated)
+	blocks := e.store.Len()
+	e.expect(e.do("alice", "COPY", "/dav/docs/a/big.bin", nil, "Destination", e.srv.URL+"/dav/docs/big2.bin"), http.StatusCreated)
+	e.expect(e.do("alice", "COPY", "/dav/docs/a/", nil, "Destination", e.srv.URL+"/dav/docs/b/"), http.StatusCreated)
+	if n := e.store.Len() - blocks; n != 0 {
+		t.Fatalf("copies stored %d blocks", n)
+	}
+	for p, want := range map[string][]byte{"/docs/big2.bin": content, "/docs/b/big.bin": content, "/docs/b/small.txt": []byte("small"), "/docs/b/empty": {}} {
+		if got, err := e.vol.ReadFile(ctx, p); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s = %d bytes, %v", p, len(got), err)
+		}
+	}
+	// Over a file, and then changed: the original stays as it was.
+	e.expect(e.do("alice", "COPY", "/dav/docs/a/small.txt", nil, "Destination", e.srv.URL+"/dav/docs/big2.bin"), http.StatusNoContent)
+	e.expect(e.do("alice", "PUT", "/dav/docs/b/big.bin", []byte("changed")), http.StatusCreated)
+	for p, want := range map[string][]byte{"/docs/big2.bin": []byte("small"), "/docs/a/big.bin": content} {
+		if got, _ := e.vol.ReadFile(ctx, p); !bytes.Equal(got, want) {
+			t.Errorf("%s = %q", p, got)
+		}
+	}
+	e.expect(e.do("bob", "COPY", "/dav/docs/a/big.bin", nil, "Destination", e.srv.URL+"/dav/docs/c.bin"), http.StatusForbidden)
 }
 
 func TestReadWriteShare(t *testing.T) {

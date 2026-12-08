@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
-import { Cloud, Database, FolderOpen, HardDrive, History, Layers, LayoutDashboard, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
+import { Cloud, Database, FolderOpen, HardDrive, History, Layers, LayoutDashboard, Link2, LogOut, type LucideIcon, Menu as MenuIcon, Monitor, Moon, Settings as SettingsIcon, Share2, Sun } from "lucide-react";
 import { api, type PoolStatus, type Security, type State } from "./api";
 import { Alert, Avatar, Button, Logo, healthToneOf, message } from "./components";
 import { formatAgo } from "./format";
@@ -15,6 +15,7 @@ import { Trash } from "./pages/Trash";
 import { Shares } from "./pages/Shares";
 import { Disks } from "./pages/Disks";
 import { MyShares } from "./pages/MyShares";
+import { PublicLinks } from "./pages/Links";
 import { Settings } from "./pages/Settings";
 import { Activity } from "./pages/Activity";
 import { ImportedLevel } from "./pages/Security";
@@ -33,6 +34,7 @@ const nav: { group: string; items: { page: string; label: string; icon: LucideIc
     group: "Sharing",
     items: [
       { page: "shares", label: "Shares & users", icon: Share2 },
+      { page: "links", label: "Public links", icon: Link2 },
       { page: "disks", label: "Disks", icon: HardDrive },
     ],
   },
@@ -160,6 +162,9 @@ function Shell({ state, route, onChange, theme, setTheme }: { state: State; rout
       break;
     case "shares":
       page = <Shares sftpPort={state.sftp_port} nfsPort={nfsPort} nfsLocks={nfsLocks} smb={smb} s3={s3} signIn={state.sign_in} />;
+      break;
+    case "links":
+      page = <PublicLinks />;
       break;
     case "disks":
       page = <Disks nvmePort={state.nvme_port ?? 0} />;

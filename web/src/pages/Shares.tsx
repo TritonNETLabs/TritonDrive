@@ -298,6 +298,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   // New shares let SMB clients cache nothing unless asked (ADR-0036).
   const [noCaching, setNoCaching] = useState(s ? !!s.smb_no_caching : true);
   const [wait, setWait] = useState(!!s?.nfs_wait);
+  const [links, setLinks] = useState(!!s?.links);
   const [network, setNetwork] = useState("");
   const act = useAction();
   const level = (u: string) => access.find((a) => a.user === u);
@@ -310,7 +311,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const body = { volume, path, access, nfs_clients: clients, smb_no_caching: noCaching, nfs_wait: wait };
+    const body = { volume, path, access, nfs_clients: clients, smb_no_caching: noCaching, nfs_wait: wait, links };
     const n = s ? s.name : name.trim();
     if (await act.run(() => (s ? api.updateShare(s.name, body) : api.createShare({ name: n, ...body })))) props.onSaved(n, !s);
   };
@@ -407,6 +408,12 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
               )}
             </fieldset>
           )}
+          <Checkbox
+            label="Let users make public links"
+            checked={links}
+            onChange={setLinks}
+            help="They can share a file or folder of this share with anyone, read-only, by link. Public links must be on in Settings too."
+          />
           {props.smb && (
             <Checkbox
               label="Edited over SMB and other protocols at once"

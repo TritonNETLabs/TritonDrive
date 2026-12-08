@@ -169,8 +169,13 @@ Before you rely on it:
 - **The file browser** keeps what you delete in a trash for 30 days, asks
   before replacing a file, goes on with big uploads after a dropped
   connection, and downloads folders as zips. It searches by name and
-  shows pictures, PDFs, sound, video and text
+  shows pictures, PDFs, sound, video and text, with thumbnails. Copies
+  in a volume take no time and no space
   ([operations guide](docs/operations/README.md#the-file-browser)).
+- **Public links** share a file or a folder with people who have no
+  account, read-only, with a password and an expiry if you like. They
+  are off until you turn them on
+  ([operations guide](docs/operations/README.md#public-links)).
 
 All options, HTTPS, Google and Microsoft sign-in, authentik, Prometheus, and moving to new
 hardware are covered in the [operations guide](docs/operations/README.md).

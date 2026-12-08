@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 
@@ -19,9 +20,10 @@ import (
 const UploadArea = ".tritondrive-uploads"
 
 // areas are the hidden folders at the top of every volume: uploads, the
-// disks (ADR-0056, disks.go) and the trash (ADR-0060, trash.go). Each is
-// reached only through the method that returns its view.
-var areas = []string{UploadArea, DiskArea, TrashArea}
+// disks (ADR-0056, disks.go), the trash (ADR-0060, trash.go) and the
+// thumbnails (ADR-0062, thumbs.go). Each is reached only through the
+// method that returns its view.
+var areas = []string{UploadArea, DiskArea, TrashArea, ThumbArea}
 
 // areaOf returns the hidden area the path p is, or is in; "" if none.
 func areaOf(p string) string {
@@ -32,6 +34,10 @@ func areaOf(p string) string {
 	}
 	return ""
 }
+
+// InArea reports whether p, a path in a volume, is one of its hidden
+// areas or in one: the trash, uploads, disks or thumbnails.
+func InArea(p string) bool { return areaOf(path.Clean("/"+p)) != "" }
 
 // hides reports whether name in the directory parent is a hidden area,
 // which this view does not show.

@@ -278,6 +278,28 @@ var migrations = []string{
 	CREATE INDEX audit_time ON audit (time);
 	CREATE INDEX audit_by ON audit (by_name, id);
 	CREATE INDEX audit_about ON audit (about, id);`,
+
+	// 17: public links (ADR-0061), their codes sealed and found by hash,
+	// and the shares whose users may make them.
+	`ALTER TABLE shares ADD COLUMN links INTEGER NOT NULL DEFAULT 0;
+	CREATE TABLE links (
+		id        INTEGER PRIMARY KEY,
+		hash      BLOB    NOT NULL UNIQUE,
+		code      BLOB    NOT NULL,
+		user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		share_id  INTEGER REFERENCES shares(id) ON DELETE CASCADE,
+		volume    TEXT    NOT NULL,
+		pool      TEXT    NOT NULL,
+		inode     INTEGER NOT NULL,
+		name      TEXT    NOT NULL,
+		dir       INTEGER NOT NULL,
+		password  BLOB,
+		expires   INTEGER NOT NULL DEFAULT 0,
+		created   INTEGER NOT NULL,
+		downloads INTEGER NOT NULL DEFAULT 0,
+		used      INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX links_user ON links (user_id);`,
 }
 
 // Store is the SQLite system store.
@@ -381,6 +403,10 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait)
 				SELECT name, volume, path, created, smb_no_caching, nfs_wait FROM imported.shares`
 		}
+		if version >= 17 {
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links)
+				SELECT name, volume, path, created, smb_no_caching, nfs_wait, links FROM imported.shares`
+		}
 		res, err = tx.ExecContext(ctx, copyShares)
 		if err != nil {
 			return err
@@ -393,8 +419,8 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			JOIN shares s ON s.name = os.name JOIN users u ON u.name = ou.name`); err != nil {
 			return err
 		}
-		// SMB passwords and S3 keys stay behind: making new ones takes a
-		// click. So do second sign-in steps and app passwords (ADR-0058):
+		// SMB passwords, S3 keys and public links (ADR-0061) stay behind:
+		// making new ones takes a click. So do second sign-in steps and app passwords (ADR-0058):
 		// the secrets are sealed with the other node's key.
 		if version >= 4 {
 			// Groups as users: a group here holding an imported id gives it
@@ -533,7 +559,7 @@ func (t *txn) rows(query string, args ...any) (*sql.Rows, error) {
 const (
 	sessionQuery    = `SELECT ` + userCols + `, s.user_id, s.expires, s.kind, s.authed, s.created, s.used, s.address, s.agent FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
 	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
-	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created FROM shares s
+	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created, s.links FROM shares s
 		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
 	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable, COALESCE(u.name, ''), s.nfs_wait FROM shares s
 		JOIN share_nfs n ON n.share_id = s.id LEFT JOIN users u ON u.id = n.user_id ORDER BY s.name, n.network`
@@ -923,6 +949,102 @@ func (t *txn) SetS3KeySecret(accessKey string, sealed []byte) error {
 func (t *txn) DeleteS3Key(accessKey string) error {
 	res, err := t.exec(`DELETE FROM s3_keys WHERE access_key = ?`, accessKey)
 	return mustAffect(res, err, "S3 key %s", accessKey)
+}
+
+// ---- Public links (ADR-0061) ------------------------------------------------------
+
+const linkCols = `l.id, l.hash, l.code, l.user_id, u.name, COALESCE(l.share_id, 0), COALESCE(s.name, ''), l.volume, l.pool,
+	l.inode, l.name, l.dir, COALESCE(l.password, x''), l.expires, l.created, l.downloads, l.used
+	FROM links l JOIN users u ON u.id = l.user_id LEFT JOIN shares s ON s.id = l.share_id`
+
+func scanLink(sc scanner) (systemstore.Link, error) {
+	var l systemstore.Link
+	var expires, created, used int64
+	err := sc.Scan(&l.ID, &l.Hash, &l.Code, &l.UserID, &l.User, &l.ShareID, &l.Share, &l.Volume, &l.Pool,
+		&l.Inode, &l.Name, &l.Dir, &l.Password, &expires, &created, &l.Downloads, &used)
+	l.Expires, l.Created, l.Used = fromNS(expires), fromNS(created), fromNS(used)
+	return l, err
+}
+
+func (t *txn) Links(userID int64) ([]systemstore.Link, error) {
+	q := `SELECT ` + linkCols
+	args := []any{}
+	if userID != 0 {
+		q += ` WHERE l.user_id = ?`
+		args = append(args, userID)
+	}
+	rows, err := t.tx.QueryContext(t.ctx, q+` ORDER BY l.created, l.id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []systemstore.Link
+	for rows.Next() {
+		l, err := scanLink(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) Link(id int64) (systemstore.Link, error) {
+	l, err := scanLink(t.row(`SELECT `+linkCols+` WHERE l.id = ?`, id))
+	return l, notFound(err, "link %d", id)
+}
+
+func (t *txn) LinkByHash(hash []byte) (systemstore.Link, error) {
+	l, err := scanLink(t.row(`SELECT `+linkCols+` WHERE l.hash = ?`, hash))
+	return l, notFound(err, "link")
+}
+
+func (t *txn) CreateLink(l systemstore.Link) (int64, error) {
+	var share any
+	if l.ShareID != 0 {
+		share = l.ShareID
+	}
+	var password any
+	if len(l.Password) > 0 {
+		password = l.Password
+	}
+	res, err := t.exec(`INSERT INTO links (hash, code, user_id, share_id, volume, pool, inode, name, dir, password, expires, created)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Hash, l.Code, l.UserID, share, l.Volume, l.Pool, l.Inode, l.Name, l.Dir, password, ns(l.Expires), ns(l.Created))
+	if isUnique(err) {
+		return 0, fmt.Errorf("%w: link", systemstore.ErrExists)
+	}
+	if err != nil && strings.Contains(err.Error(), "FOREIGN KEY") {
+		return 0, fmt.Errorf("%w: user %d or share %d", systemstore.ErrNotFound, l.UserID, l.ShareID)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (t *txn) SetLink(id int64, password []byte, expires time.Time) error {
+	var pw any
+	if len(password) > 0 {
+		pw = password
+	}
+	res, err := t.exec(`UPDATE links SET password = ?, expires = ? WHERE id = ?`, pw, ns(expires), id)
+	return mustAffect(res, err, "link %d", id)
+}
+
+func (t *txn) UseLink(id int64, used time.Time, downloads int64) error {
+	res, err := t.exec(`UPDATE links SET used = MAX(used, ?), downloads = downloads + ? WHERE id = ?`, ns(used), downloads, id)
+	return mustAffect(res, err, "link %d", id)
+}
+
+func (t *txn) SetLinkCode(id int64, sealed []byte) error {
+	res, err := t.exec(`UPDATE links SET code = ? WHERE id = ?`, sealed, id)
+	return mustAffect(res, err, "link %d", id)
+}
+
+func (t *txn) DeleteLink(id int64) error {
+	res, err := t.exec(`DELETE FROM links WHERE id = ?`, id)
+	return mustAffect(res, err, "link %d", id)
 }
 
 // ---- Private volumes' keys (ADR-0045) --------------------------------------------
@@ -1371,7 +1493,7 @@ func (t *txn) DeletePool() error {
 // ---- Shares -----------------------------------------------------------------------
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching, nfs_wait FROM shares ORDER BY name`)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching, nfs_wait, links FROM shares ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1379,7 +1501,7 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 	for rows.Next() {
 		var sh systemstore.Share
 		var created int64
-		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait, &sh.Links); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1467,8 +1589,8 @@ func (t *txn) setAccess(shareID int64, access []systemstore.Access) error {
 }
 
 func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait) VALUES (?, ?, ?, ?, ?, ?)`,
-		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait)
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -1487,7 +1609,8 @@ func (t *txn) UpdateShare(sh systemstore.Share) error {
 	if err := t.row(`SELECT id FROM shares WHERE name = ?`, sh.Name).Scan(&id); err != nil {
 		return notFound(err, "share %s", sh.Name)
 	}
-	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ?, smb_no_caching = ?, nfs_wait = ? WHERE id = ?`, sh.Volume, sh.Path, sh.SMBNoCaching, sh.NFSWait, id); err != nil {
+	if _, err := t.exec(`UPDATE shares SET volume = ?, path = ?, smb_no_caching = ?, nfs_wait = ?, links = ? WHERE id = ?`,
+		sh.Volume, sh.Path, sh.SMBNoCaching, sh.NFSWait, sh.Links, id); err != nil {
 		return err
 	}
 	if err := t.setAccess(id, sh.Access); err != nil {
@@ -1611,7 +1734,7 @@ func (t *txn) GrantsFor(user string) ([]systemstore.Grant, error) {
 	for rows.Next() {
 		var g systemstore.Grant
 		var created int64
-		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Writable, &created); err != nil {
+		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Writable, &created, &g.Links); err != nil {
 			return nil, err
 		}
 		g.Created = fromNS(created)

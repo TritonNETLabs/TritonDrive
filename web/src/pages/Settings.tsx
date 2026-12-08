@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { AppWindow, Bell, Cloud, Cloudy, History, KeyRound, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
+import { AppWindow, Bell, Cloud, Cloudy, History, KeyRound, Link2, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
@@ -7,6 +7,7 @@ import { MyActivity } from "./Activity";
 import { AlertSettings } from "./Alerts";
 import { SMBPassword, SharePassword } from "./MyShares";
 import { KeySlots } from "./KeySlots";
+import { LinksSetting } from "./Links";
 import { AppPasswords, RequireSecondStep, SecondStepSettings } from "./SecondStep";
 import { SecurityLevel } from "./Security";
 import { Sessions, SignInProtection } from "./SignIns";
@@ -170,6 +171,11 @@ export function Settings({
         {user.admin && (
           <Section icon={Bell} title="Alerts" subtitle="TritonDrive tells you when something needs you: by email, on your phone with ntfy, or through a webhook.">
             <AlertSettings />
+          </Section>
+        )}
+        {user.admin && (
+          <Section icon={Link2} title="Public links" subtitle="Share a file or a folder with people who have no account: anyone with its link can see and download it.">
+            <LinksSetting />
           </Section>
         )}
         {user.admin && (
