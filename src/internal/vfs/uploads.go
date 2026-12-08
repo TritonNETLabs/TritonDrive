@@ -186,6 +186,9 @@ func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) er
 	if err := v.fs.meta.Apply(ctx, ch); err != nil {
 		return pathErr("place", nc, err)
 	}
+	if _, ok := src.Xattrs[noteXattr]; ok { // what the upload was for
+		v.fs.meta.RemoveXattr(ctx, src.ID, noteXattr)
+	}
 	v.fs.tell(ctx, Change{Dir: dir.ID, Name: name, Inode: src.ID, OldDir: src.Parent, OldName: src.Name})
 	return nil
 }

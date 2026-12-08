@@ -49,6 +49,11 @@ list and in a grid. ADR-0061 and ADR-0062 record the design.
   and still opens.
 - **The copy job's JSON** was camelCase (`totalFiles`), unlike the rest
   of the API. It is snake_case now.
+- **Web uploads kept their upload's note.** A file put in place by
+  `FinishUpload` kept the hidden `user.tritondrive.note` that said what
+  the upload was for. No one saw it, but it stayed on every file the web
+  app uploaded. `Place` now drops it, as `Untrash` drops the trash's
+  note. Files uploaded before keep theirs; nothing reads it there.
 - **On a phone** a link's buttons ran past its card, the administrators'
   list hid who made each link, and finished copies had no way to close
   their panel. All three are fixed.

@@ -166,7 +166,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   calls it. Web uploads (`vfs/webuploads.go`) are files `w…` in the
   upload area, written at the offset they have and put in place by
   `FinishUpload`: `ExistsFail`, `ExistsReplace` (the old file linked
-  into the trash first, `keepReplaced`) or `ExistsKeepBoth`.
+  into the trash first, `keepReplaced`) or `ExistsKeepBoth`. Leaving a
+  hidden area (`Place`, `Untrash`) drops the note.
   `server/trash.go` sweeps old trash and idle uploads hourly. The routes
   are in `httpapi/files.go`, quiet in the audit log; `PUT …/content`
   still replaces unless `exists=fail` or `keep`, for scripts.

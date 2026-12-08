@@ -49,6 +49,9 @@ func TestUploadInPieces(t *testing.T) {
 	if e, _ := v.Stat(ctx, to); e.Owner != aliceID || e.Group != staffID {
 		t.Errorf("uploaded file = %+v; want alice's, in staff", e)
 	}
+	if noted(t, v, to) {
+		t.Errorf("the uploaded file keeps the upload's note")
+	}
 	if _, err := v.Upload(ctx, u.ID); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the upload is still there: %v", err)
 	}
@@ -61,6 +64,18 @@ func TestUploadInPieces(t *testing.T) {
 	if _, err := v.Upload(ctx, "../d/a.txt"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("an upload by a path: %v", err)
 	}
+}
+
+// noted says whether the entry at p still has a server's note on it, as
+// entries of the hidden areas have.
+func noted(t *testing.T, v *Volume, p string) bool {
+	t.Helper()
+	n, err := v.lookup(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ok := n.Xattrs[noteXattr]
+	return ok
 }
 
 // cutShort reads n bytes of s, then fails as a dropped connection does.
@@ -133,6 +148,9 @@ func TestFinishUploadOverAFile(t *testing.T) {
 	if b, _ := v.ReadFile(asAdmin, "a.txt"); string(b) != "old" {
 		t.Errorf("kept file = %q", b)
 	}
+	if noted(t, v, "/a (2).txt") {
+		t.Errorf("the file kept beside keeps the upload's note")
+	}
 
 	u = whole(t, v, "a.txt", "newer")
 	if to, err := v.FinishUpload(asAdmin, u.ID, ExistsReplace, "carol"); err != nil || to != "/a.txt" {
@@ -140,6 +158,9 @@ func TestFinishUploadOverAFile(t *testing.T) {
 	}
 	if b, _ := v.ReadFile(asAdmin, "a.txt"); string(b) != "newer" {
 		t.Errorf("replaced content = %q", b)
+	}
+	if noted(t, v, "/a.txt") {
+		t.Errorf("the replacing file keeps the upload's note")
 	}
 	items, _ := v.TrashItems(ctx)
 	if len(items) != 1 || items[0].Path != "/a.txt" || items[0].By != "carol" || items[0].Size != 3 {
