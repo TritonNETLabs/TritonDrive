@@ -637,14 +637,28 @@ export function CopyField({ value, label, wrap }: { value: string; label?: strin
   );
 }
 
-/** Logo is the TritonDrive mark. */
+/** The TritonDrive mark's outline: a cloud with two drive bays. The same
+ * drawing as docs/assets/logo.svg and the favicon in index.html. */
+const LOGO_PATH =
+  "M40 91A16 16 0 1 1 41.99 59.12A22 22 0 1 1 86.01 59.12A16 16 0 1 1 88 91ZM49 69h22M49 80h22M81 69h0M81 80h0";
+
+/** Logo is the TritonDrive mark, drawn like the TritonNET logo: a line
+ * cloud in a teal-to-indigo gradient. */
 export function Logo({ size = 30 }: { size?: number }) {
+  // Each mark has its own gradient: if they shared one, hiding the mark
+  // that holds it (the sidebar's, on a phone) would blank the others.
+  const id = "logo-" + useId().replace(/[^\w-]/g, "");
   return (
     <span className="brand-mark" style={{ width: size, height: size }} aria-hidden>
-      <svg width={size * 0.6} height={size * 0.6} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-        <path d="M4 15.5c2.5-5 13.5-5 16 0" />
-        <path d="M7 10.5c1.8-2.8 8.2-2.8 10 0" />
-        <circle cx="12" cy="18" r="1.4" fill="currentColor" stroke="none" />
+      <svg width={size} height={size} viewBox="17 17 94 94" fill="none">
+        <defs>
+          <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="0" y1="34" x2="0" y2="94">
+            <stop offset="0" stopColor="#16e9d8" />
+            <stop offset="0.5" stopColor="#3ab3e2" />
+            <stop offset="1" stopColor="#5e76ec" />
+          </linearGradient>
+        </defs>
+        <path d={LOGO_PATH} stroke={`url(#${id})`} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </span>
   );
