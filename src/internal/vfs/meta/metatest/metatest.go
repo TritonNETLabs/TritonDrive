@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta/sqlitemeta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/sqlitemeta"
 )
 
 // Opener opens a fresh, empty store for one test with the given options.

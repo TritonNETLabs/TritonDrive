@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
 )
 
 // TestNFSv4DelegationsServed: with TD_NFS_DELEGATIONS on, an NFSv4 client

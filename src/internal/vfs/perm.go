@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Owners and ACLs (ADR-0026). Every file and directory may have an owner, a

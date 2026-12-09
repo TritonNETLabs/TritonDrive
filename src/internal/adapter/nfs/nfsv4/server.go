@@ -74,7 +74,7 @@ type Server struct {
 	// ServerScope identifies the server for the purposes of client
 	// state (eir_server_scope). Servers sharing a scope (and a
 	// ServerOwner) are considered the same server by clients. If empty,
-	// "github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4" is used.
+	// "github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4" is used.
 	ServerScope string
 
 	// ServerOwner is the server owner major ID (so_major_id), used by
@@ -139,7 +139,7 @@ func (s *Server) init() {
 			s.MaxIO = 1 << 20
 		}
 		if s.ServerScope == "" {
-			s.ServerScope = "github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+			s.ServerScope = "github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 		}
 		var rnd [8]byte
 		rand.Read(rnd[:])

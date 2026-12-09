@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Pool format 1 object namespace -- see docs/architecture/layer1.md:

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/blockstoretest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/blockstoretest"
 )
 
 // traffic counts what each backend moved, as the daemon's daily counter

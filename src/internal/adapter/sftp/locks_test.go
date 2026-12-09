@@ -7,7 +7,7 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // TestOtherProtocolsLocks: another protocol's lock refuses SFTP reads and

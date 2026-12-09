@@ -9,7 +9,7 @@ import (
 	"hash/fnv"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 // Filehandle formats. The first byte of every filehandle is its format.

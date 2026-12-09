@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // waitCopy waits for a copy to another volume to end, and returns its

@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
 )
 
 var ctx = context.Background()

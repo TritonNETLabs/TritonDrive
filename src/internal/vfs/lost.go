@@ -5,7 +5,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // BlockUser is a file that uses a block: its volume and path.

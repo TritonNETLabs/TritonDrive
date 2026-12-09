@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // shareList lists the shares a user is offered, as Explorer does, through

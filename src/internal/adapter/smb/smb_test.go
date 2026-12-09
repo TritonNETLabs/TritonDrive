@@ -19,9 +19,9 @@ import (
 
 	"golang.org/x/crypto/md4" //nolint:staticcheck // the NT hash is MD4
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
 
 var ctx = context.Background()

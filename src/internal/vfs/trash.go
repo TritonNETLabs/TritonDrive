@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // The trash (ADR-0060): what the web app deletes waits in a hidden area of

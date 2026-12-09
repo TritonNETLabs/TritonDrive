@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // File is an open file version: its metadata and unwrapped data key. It is

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 const idle = 300 * time.Millisecond

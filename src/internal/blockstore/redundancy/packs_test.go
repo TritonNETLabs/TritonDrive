@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/blockstoretest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/blockstoretest"
 )
 
 // Packs of small blocks (ADR-0022) through the redundancy layer.

@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/pool"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 // Key slots (ADR-0044). The master keys that seal everything are kept in a

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/auth/guard"
-	"github.com/TritonNET/TritonDrive/src/internal/auth/totp"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/guard"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/totp"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // code is the code an app with secret shows now.

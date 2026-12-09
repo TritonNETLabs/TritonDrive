@@ -28,7 +28,7 @@ import (
 	"path"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // ErrDenied is returned by Directory.Authenticate for bad credentials.

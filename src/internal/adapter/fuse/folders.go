@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // folders keeps the folders the mount lists, as one read of the volume found

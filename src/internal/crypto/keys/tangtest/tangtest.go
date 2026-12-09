@@ -19,7 +19,7 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 // Server is a Tang server. URL is its address.

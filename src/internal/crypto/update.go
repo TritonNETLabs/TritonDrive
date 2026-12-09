@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // Update is the result of a copy-on-write change: the new file version's

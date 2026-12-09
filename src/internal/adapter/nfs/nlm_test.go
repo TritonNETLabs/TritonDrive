@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/adaptertest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // NFS locks (ADR-0030), through raw RPC calls as a client's lock manager

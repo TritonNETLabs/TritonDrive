@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta/metatest"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta/sqlitemeta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/metatest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/sqlitemeta"
 )
 
 var ctx = context.Background()

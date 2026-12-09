@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/cache"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/cache"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 var deep = redundancy.ScrubOptions{Mode: redundancy.ScrubDeep}

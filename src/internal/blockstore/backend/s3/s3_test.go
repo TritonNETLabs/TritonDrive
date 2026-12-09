@@ -16,8 +16,8 @@ import (
 	"github.com/johannesboyne/gofakes3/backend/s3mem"
 	"github.com/minio/minio-go/v7"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/backendtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/backendtest"
 )
 
 var ctx = context.Background()

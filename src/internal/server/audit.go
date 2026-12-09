@@ -10,9 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/alert"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/alert"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // The audit log (ADR-0059): who changed what, and when.

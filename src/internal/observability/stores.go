@@ -6,11 +6,11 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Namespace times the namespace store's hot operations. Other methods pass

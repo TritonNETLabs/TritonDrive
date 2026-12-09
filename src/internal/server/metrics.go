@@ -12,10 +12,10 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
 )
 
 // Metrics returns the node's instruments.

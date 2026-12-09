@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 const staffGID = 200001

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/auth/guard"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/guard"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 // from is a request from an address over a protocol; browser, if set, is

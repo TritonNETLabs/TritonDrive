@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/alert"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/stack"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/alert"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/stack"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Changing a volume's protection after it is made (ADR-0052). The volume's

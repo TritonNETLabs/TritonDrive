@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 // TestDelegationRacesAChange (TritonDrive, ADR-0043): a change made while

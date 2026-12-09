@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // publicOf returns the public key of a user's key pair.

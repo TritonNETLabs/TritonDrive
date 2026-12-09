@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/adaptertest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // NFSv4 at the wire (ADR-0031), with the fork's test client: what the

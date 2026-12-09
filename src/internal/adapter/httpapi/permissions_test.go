@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // TestPermissionsInTheFileBrowser: administrators see and change owners,

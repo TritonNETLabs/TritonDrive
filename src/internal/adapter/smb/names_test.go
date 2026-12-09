@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/adaptertest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/adaptertest"
 )
 
 // Names in another case (ADR-0033): a name a client types in another case

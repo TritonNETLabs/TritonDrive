@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The k8s suite (run.sh k8s; ADR-0047): TritonDrive's CSI driver in a kind

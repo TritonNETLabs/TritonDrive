@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // TestSmokeAccountsHaveASize: every account in the pool has a size the

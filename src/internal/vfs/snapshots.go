@@ -12,9 +12,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Volume snapshots (ADR-0021). A snapshot is a read-only state of a whole

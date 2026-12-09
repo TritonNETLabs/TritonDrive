@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 func mustOpen(t *testing.T, v *Volume, p string, flag int) *File {

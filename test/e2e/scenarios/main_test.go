@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // bench is the running bench every scenario uses.

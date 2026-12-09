@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 // rotate adds a new master key to x's ring and makes it current, as a

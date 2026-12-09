@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 func TestSpeedTestAndPerformance(t *testing.T) {

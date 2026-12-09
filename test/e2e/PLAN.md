@@ -422,7 +422,9 @@ Each phase ends with something that runs.
    - Docs: `test/e2e/README.md`, and entries in `test/README.md` and AGENTS.md.
 6. **Later, if wanted:**
    - the soak test
-   - a smoke run in CI
+   - a smoke run in CI -- done 2026-12-09: smoke gates every release in
+     `.github/workflows/ci.yml`; pool, losses, recovery, k8s and conformance
+     run weekly in `bench.yml`
    - a calibration run on real accounts
    - a real browser for the web app
    - a Kubernetes variant of the bench

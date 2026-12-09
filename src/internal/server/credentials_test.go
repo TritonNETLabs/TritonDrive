@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/folder"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/folder"
 )
 
 // keyedProvider is a folder account that answers only to its folder's

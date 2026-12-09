@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 )
 
 func init() {

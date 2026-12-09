@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // Public links (ADR-0061): a file or folder anyone with its address may

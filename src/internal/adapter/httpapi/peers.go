@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // BrowserCookie marks a browser that signed in before: an account under

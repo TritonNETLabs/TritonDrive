@@ -15,7 +15,7 @@ import (
 
 	"golang.org/x/image/bmp"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 // Thumbnails (ADR-0062).

@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/gdrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
 )
 
 // TestAccountLimitsApplyAtOnce: daily limits and automatic rebalancing are

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // as returns a client of the same server for someone else, signed in with

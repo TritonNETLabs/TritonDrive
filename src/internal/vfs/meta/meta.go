@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/dbdriver"
 )
 
 // Errors, wrapped with detail. ErrNotExist and ErrExist also match the io/fs

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // Users' and groups' numeric ids (ADR-0026): the owners and groups of files,

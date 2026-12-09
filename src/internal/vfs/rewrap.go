@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Master key rotation (ADR-0044). A file's data key is stored wrapped by a

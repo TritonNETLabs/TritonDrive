@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 // Owners, groups and ACLs in the file browser (ADR-0026). Administrators

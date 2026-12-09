@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // The trash and the web app's uploads (ADR-0060) are swept each hour: what

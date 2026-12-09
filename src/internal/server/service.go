@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Service accounts (ADR-0046) are users for unattended clients -- a

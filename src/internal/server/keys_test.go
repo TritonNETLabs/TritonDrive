@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/pool"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 func init() {

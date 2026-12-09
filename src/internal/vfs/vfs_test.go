@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 func TestOpenValidation(t *testing.T) {

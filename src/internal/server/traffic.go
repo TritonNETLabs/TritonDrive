@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // Accounts' daily traffic (ADR-0037): the metrics' daily counter, saved to

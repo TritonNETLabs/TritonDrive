@@ -3,8 +3,8 @@ package cache
 import (
 	"context"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 )
 
 // indexMigrations is the schema history of the cache index. Append only.

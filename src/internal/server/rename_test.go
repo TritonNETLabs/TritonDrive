@@ -5,8 +5,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 func (x *fixture) setting(key string) (string, bool) {

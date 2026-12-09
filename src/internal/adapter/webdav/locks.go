@@ -19,8 +19,8 @@ import (
 
 	xwebdav "golang.org/x/net/webdav"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // WebDAV locks (ADR-0028, ADR-0030). They follow x/net/webdav's rules --

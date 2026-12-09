@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Symbolic links and extended attributes (ADR-0024).

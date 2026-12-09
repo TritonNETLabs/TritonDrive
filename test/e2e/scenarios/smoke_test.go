@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The smoke scenarios: every protocol TritonDrive serves, with the clients

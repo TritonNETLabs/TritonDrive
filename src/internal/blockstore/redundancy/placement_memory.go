@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // MemoryPlacements is a PlacementStore held in memory. It is for tests: a

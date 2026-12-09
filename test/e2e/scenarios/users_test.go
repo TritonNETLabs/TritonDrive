@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // TestSmokeWebAppUserRules: someone who is not an administrator, in the web

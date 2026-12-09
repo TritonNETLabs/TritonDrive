@@ -3,7 +3,7 @@ package redundancy
 import (
 	"context"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // Lost blocks (ADR-0040). A block is lost when too few of its shards are

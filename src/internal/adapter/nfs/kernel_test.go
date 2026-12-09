@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // TestKernelClientLocks: Linux's own NFS client mounts a share without

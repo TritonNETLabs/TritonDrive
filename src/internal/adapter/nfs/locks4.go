@@ -10,9 +10,9 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // NFSv4 clients' byte-range locks (ADR-0031) live in the volumes' lock

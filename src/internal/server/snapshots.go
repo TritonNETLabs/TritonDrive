@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Volume snapshots (ADR-0021): read-only states of a volume, taken by each

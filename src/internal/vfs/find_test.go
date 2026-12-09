@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 func foundPaths(found []Found) []string {

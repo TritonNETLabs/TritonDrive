@@ -31,9 +31,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 func init() {

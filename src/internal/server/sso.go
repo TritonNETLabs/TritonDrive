@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/auth"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // OIDCConfig signs people in to the web application through an OpenID

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/oncrpc"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/oncrpc"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
 )
 
 func (cp *compound) opPutRootFH(d *xdr.Decoder, e *xdr.Encoder) Status {

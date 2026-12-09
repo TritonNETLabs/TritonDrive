@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // blockPath is where a cached block lives: blocks/<first byte>/<id>.

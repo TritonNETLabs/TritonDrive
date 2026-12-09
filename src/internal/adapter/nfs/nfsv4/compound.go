@@ -9,8 +9,8 @@ import (
 	"runtime/debug"
 	"unicode/utf8"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/oncrpc"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/oncrpc"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
 )
 
 // maxCompoundOps bounds the number of operations in a COMPOUND, before a

@@ -12,8 +12,8 @@ import (
 
 	"github.com/pkg/sftp"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // handler serves one signed-in user's SFTP session. Grants are looked up on

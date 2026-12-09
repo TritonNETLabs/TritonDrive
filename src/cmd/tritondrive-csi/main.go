@@ -13,7 +13,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/TritonNET/TritonDrive/src/cmd/tritondrive-csi/driver"
+	"github.com/TritonNETLabs/TritonDrive/src/cmd/tritondrive-csi/driver"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".

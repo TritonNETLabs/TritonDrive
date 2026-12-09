@@ -3,8 +3,8 @@ package redundancy
 import (
 	"context"
 
-	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
-	"github.com/TritonNET/TritonDrive/src/internal/sqlitedb"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/dbdriver"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 )
 
 // DurablePlacementStore is a PlacementStore that keeps its records and

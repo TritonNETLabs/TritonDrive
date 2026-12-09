@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/nfs4client"
 )
 
 // newTestServer starts srv on a loopback listener and returns a connected

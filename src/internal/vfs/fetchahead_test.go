@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // Fetching ahead (ADR-0023): a handle's reader asks Layer 1 to fetch the

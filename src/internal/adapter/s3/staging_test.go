@@ -12,7 +12,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
 )
 
 // Parts of one size are written in place, in one staging file the upload's

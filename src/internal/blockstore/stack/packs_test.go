@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/cache"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/cache"
 )
 
 // Packs of small blocks through the whole of Layer 1 (ADR-0022).

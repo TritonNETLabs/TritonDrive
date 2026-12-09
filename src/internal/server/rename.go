@@ -9,8 +9,8 @@ import (
 	"io/fs"
 	"slices"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Renaming a volume (ADR-0052). Shares go by their own names, so every

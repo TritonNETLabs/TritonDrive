@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
 
 // TestRoute: paths in a share's snapshots folder lead to the snapshot's

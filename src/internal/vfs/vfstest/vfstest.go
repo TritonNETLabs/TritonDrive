@@ -12,10 +12,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // BlockSize is the plaintext bytes per block of filesystems made by New.

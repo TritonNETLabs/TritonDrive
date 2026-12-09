@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore/sqlitesystem"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore/systemtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/sqlitesystem"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/systemtest"
 )
 
 func TestConformance(t *testing.T) {

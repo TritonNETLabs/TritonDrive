@@ -23,14 +23,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/auth"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
-	_ "github.com/TritonNET/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	_ "github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Errors. Each is wrapped with detail; the HTTP layer maps them to statuses.

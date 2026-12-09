@@ -13,9 +13,9 @@ import (
 	"github.com/versity/versitygw/backend"
 	"github.com/versity/versitygw/s3err"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/keylock"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/keylock"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Parts written in place (ADR-0035). Clients send all of an upload's parts

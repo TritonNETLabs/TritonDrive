@@ -3,7 +3,7 @@ package scenarios
 import (
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The speed scenarios (PLAN.md, phase 3). Every client writes a large file

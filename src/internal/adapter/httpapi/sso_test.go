@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/auth/oidctest"
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/oidctest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 type testClock struct {

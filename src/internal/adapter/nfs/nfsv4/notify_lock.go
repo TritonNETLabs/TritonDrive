@@ -7,7 +7,7 @@ package nfsv4
 import (
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
 )
 
 // openResultMayNotifyLock is OPEN4_RESULT_MAY_NOTIFY_LOCK: the server may

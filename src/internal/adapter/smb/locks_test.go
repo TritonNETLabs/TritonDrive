@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Locks and client caching across protocols (ADR-0028), through Samba.

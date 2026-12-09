@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/auth/oidctest"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/oidctest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
 
 const adminGroup = "tritondrive-admins"

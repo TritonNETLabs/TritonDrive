@@ -11,9 +11,9 @@ import (
 	"net/netip"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // NFS locks (ADR-0030): the lock manager (NLM version 4) NFSv3 clients

@@ -10,7 +10,7 @@ Pool Google Drive, OneDrive, S3 buckets and your own disks. Encrypt
 everything on your machine, protect it like RAID, and use it as network
 drives over SMB, NFS, WebDAV, SFTP, S3 and NVMe/TCP.
 
-[![ci](https://github.com/TritonNET/TritonDrive/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/TritonNET/TritonDrive/actions/workflows/ci.yml)
+[![ci](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms: amd64 and arm64](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)
 
@@ -123,20 +123,20 @@ the pool can always be rebuilt on new hardware.
 You need [Docker](https://docs.docker.com/get-docker/).
 
 **Run the published image** (x86-64 and ARM64; `latest` is the newest
-release, `edge` follows `master`):
+release, also at `ghcr.io/tritonnetlabs/tritondrive`):
 
 ```bash
 docker run -d --name tritondrive --restart unless-stopped \
   -p 8080:8080 -p 2222:2222 -p 9000:9000 \
   -e TD_PUBLIC_URL=http://localhost:8080 \
   -v tritondrive:/var/lib/tritondrive \
-  tritonnet/tritondrive:latest
+  tritonnetlabs/tritondrive:latest
 ```
 
 **Or build and start it from this repository:**
 
 ```bash
-git clone https://github.com/TritonNET/TritonDrive.git
+git clone https://github.com/TritonNETLabs/TritonDrive.git
 cd TritonDrive
 docker compose -f deployments/compose.yaml up -d --build
 ```

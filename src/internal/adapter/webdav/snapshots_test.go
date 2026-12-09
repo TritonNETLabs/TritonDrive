@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // TestSnapshotsOverWebDAV: a share's snapshots in its hidden folder,

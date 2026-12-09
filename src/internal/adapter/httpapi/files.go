@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // The file browser's everyday work (ADR-0060): the trash, uploads that ask

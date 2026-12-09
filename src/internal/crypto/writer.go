@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // Writer encrypts a new file as it is written, storing each block in Layer 1

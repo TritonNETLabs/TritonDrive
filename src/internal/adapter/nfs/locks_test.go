@@ -6,7 +6,7 @@ import (
 
 	"github.com/willscott/go-nfs-client/nfs/rpc"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // TestOtherProtocolsLocks: another protocol's lock refuses NFS reads and

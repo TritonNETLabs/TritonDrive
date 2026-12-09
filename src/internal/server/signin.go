@@ -12,9 +12,9 @@ import (
 
 	"golang.org/x/oauth2"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/onedrive"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/gdrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/onedrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // ---- Signing in to cloud accounts ---------------------------------------------

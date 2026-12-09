@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // texts lists entries' sentences, the newest first.

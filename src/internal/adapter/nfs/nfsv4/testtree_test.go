@@ -6,7 +6,7 @@ package nfsv4_test
 import (
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
 )
 
 func newTestTree() *testfs.FS {

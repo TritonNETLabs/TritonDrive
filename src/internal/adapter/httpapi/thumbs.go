@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // thumbnail serves a picture's thumbnail (ADR-0062): a JPEG the node

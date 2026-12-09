@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 func TestFSConformanceHandleErrors(t *testing.T) {

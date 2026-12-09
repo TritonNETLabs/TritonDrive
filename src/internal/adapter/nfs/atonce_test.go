@@ -10,8 +10,8 @@ import (
 
 	nfsc "github.com/willscott/go-nfs-client/nfs"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
 
 // TestNFSv3WritesOfOneConnectionAtOnce: stable WRITEs to one file, sent

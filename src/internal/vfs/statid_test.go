@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 // TestStatByID: StatID, StatAt and AccessID answer as Stat and Access do at

@@ -12,7 +12,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	miniocreds "github.com/minio/minio-go/v7/pkg/credentials"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // TestS3EndToEnd: the daemon serves its shares over S3 (ADR-0032). An

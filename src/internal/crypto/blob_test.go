@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 )
 
 func contextTimeout(d time.Duration) (context.Context, context.CancelFunc) {

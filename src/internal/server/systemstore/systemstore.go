@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/dbdriver"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/dbdriver"
 )
 
 // Errors, wrapped with detail.

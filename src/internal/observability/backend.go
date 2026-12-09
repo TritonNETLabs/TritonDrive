@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Backend wraps a cloud account's driver so every request is measured:

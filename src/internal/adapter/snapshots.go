@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Volume snapshots in shares (ADR-0021, ADR-0029). The top of every share

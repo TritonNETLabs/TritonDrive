@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // UploadArea names the hidden folder at the top of every volume where files

@@ -537,12 +537,15 @@ build run without a bench:
 `docker compose -f build/docker/compose.test.yaml run --rm -w /src/test/e2e
 test sh -c 'go vet ./... && go test -race ./cloudsim/'`.
 
-CI (`.github/workflows/ci.yml`) runs the three test services, then builds the
-runtime images (`runtime`, and `runtime-smb` with tags ending in `-smb`) for
-linux/amd64 and linux/arm64, smoke-tests them, and publishes them to Docker
-Hub from `master` (`edge`) and `v*.*.*` tags (semver + `latest`)
-when the `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist
-(`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
+CI (`.github/workflows/ci.yml`) runs the three test services and the
+bench's smoke suite, then builds the runtime images (`runtime`, and
+`runtime-smb` with tags ending in `-smb`) for linux/amd64 and linux/arm64
+and smoke-tests them. Every push to `master` that passes is a release: the
+next `VERSION_MAJOR.VERSION_MINOR.<patch>` (set at the top of `ci.yml`),
+published to `ghcr.io/tritonnetlabs/tritondrive`, to Docker Hub when the
+`DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist, and as a GitHub
+release with its tag. `.github/workflows/bench.yml` runs the bench's other
+suites (not speed) weekly (`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
 workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
 `test/README.md` maps every test package to what it proves.
 

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv3"
 )
 
 // The port mapper (RFC 1833), on port 111, which NFS clients ask where the

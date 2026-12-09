@@ -38,7 +38,7 @@ import (
 	"path"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 // Node is a filesystem object. Every Node must also implement Dir, File,

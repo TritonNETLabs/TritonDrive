@@ -6,7 +6,7 @@ import (
 	"errors"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // Directory is an in-memory adapter.Directory.

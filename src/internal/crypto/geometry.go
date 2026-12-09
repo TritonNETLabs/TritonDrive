@@ -3,7 +3,7 @@ package crypto
 import (
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // geometry is the frame and block layout of a file.

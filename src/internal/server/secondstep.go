@@ -13,8 +13,8 @@ import (
 
 	"rsc.io/qr"
 
-	"github.com/TritonNET/TritonDrive/src/internal/auth/totp"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/totp"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // A second sign-in step (ADR-0058). Someone who signs in with a password

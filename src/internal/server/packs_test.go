@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory" // the "memory" provider
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/vfstest"
+	_ "github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory" // the "memory" provider
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
 
 // slowMemory is the in-memory provider, offered to tests, whose accounts

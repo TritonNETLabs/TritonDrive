@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // TestSmokeTrafficMatchesTheClouds: what TritonDrive counts of each

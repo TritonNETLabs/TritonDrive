@@ -41,9 +41,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/fuse"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/fuse"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Config configures the SMB server.

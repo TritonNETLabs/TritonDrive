@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // TestNVMeServed: the daemon serves disks over NVMe/TCP (ADR-0056), with

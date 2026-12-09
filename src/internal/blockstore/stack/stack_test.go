@@ -12,12 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/blockstoretest"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/cache"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/blockstoretest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/cache"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
 )
 
 var ctx = context.Background()

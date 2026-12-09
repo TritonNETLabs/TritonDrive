@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The file browser's everyday work (ADR-0060): the trash, uploads that ask

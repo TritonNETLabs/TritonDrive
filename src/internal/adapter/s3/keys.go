@@ -6,7 +6,7 @@ import (
 
 	"github.com/versity/versitygw/auth"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // keys is the gateway's account lookup: TritonDrive's S3 access keys, each

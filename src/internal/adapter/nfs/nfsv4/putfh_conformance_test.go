@@ -13,9 +13,9 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/memfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/testfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/memfs"
 )
 
 func TestFSConformancePutFH(t *testing.T) {

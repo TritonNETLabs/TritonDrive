@@ -24,7 +24,10 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   volumes, signs TritonDrive in to every cloud account -- Drive accounts
   through Google's sign-in, OneDrive through Microsoft's, as an
   administrator would -- and runs the
-  scenarios from the client container. A few minutes.
+  scenarios from the client container. A few minutes. GitHub Actions runs
+  it on every push and pull request, and a push to `master` is released
+  only if it passes (`docs/operations/releasing.md`); the other suites
+  but speed run there weekly.
 - **speed** does the same with the speed topology and runs the speed and
   browsing scenarios: large and small files through every client, cold and
   warm, under cloud profiles; fio on the mounts; listing, walking and

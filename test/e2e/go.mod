@@ -1,7 +1,7 @@
 // The end-to-end bench (PLAN.md): cloudsim, the runner and the scenarios. A
 // module of its own, so it tests TritonDrive from outside and never imports
 // its code.
-module github.com/TritonNET/TritonDrive/test/e2e
+module github.com/TritonNETLabs/TritonDrive/test/e2e
 
 go 1.26.0
 

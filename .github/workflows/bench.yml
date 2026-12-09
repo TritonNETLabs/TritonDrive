@@ -1,0 +1,62 @@
+name: bench
+
+# The end-to-end bench's longer suites, weekly and when run by hand: the
+# pool's space, losses and recovery, a lost machine, the CSI driver in a
+# kind cluster, and the drivers against cloudsim. The smoke suite runs in ci
+# on every push. The speed suite needs a quiet machine of its own and is not
+# run here. Nothing is published. See test/e2e/README.md.
+
+on:
+  schedule:
+    - cron: "0 14 * * 6" # Saturdays 14:00 UTC: early Sunday in New Zealand
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: The suite to run
+        type: choice
+        options: [all, pool, losses, recovery, k8s, conformance]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON((inputs.suite && inputs.suite != 'all') && format('["{0}"]', inputs.suite) || '["pool","losses","recovery","k8s","conformance"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The client container mounts shares with the runner's kernel.
+      - name: Kernel modules for the bench's clients
+        run: |
+          sudo modprobe fuse
+          for m in cifs nfs nfsv3 nfsv4; do
+            sudo modprobe "$m" || echo "::warning::No $m module: its scenarios will fail."
+          done
+          sudo modprobe nvme-tcp || echo "::notice::No nvme-tcp module: the disk scenarios skip themselves."
+      - name: The ${{ matrix.suite }} suite
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: sh test/e2e/run.sh "$SUITE"
+      - name: Summary
+        if: always()
+        run: cat test/e2e/reports/*/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-${{ matrix.suite }}
+          path: test/e2e/reports/
+          if-no-files-found: ignore
+          retention-days: 30

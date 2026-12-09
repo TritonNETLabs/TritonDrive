@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/alert"
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/alert"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // CookieName is the session cookie.

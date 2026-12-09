@@ -21,7 +21,7 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Provider is the name the driver registers under.

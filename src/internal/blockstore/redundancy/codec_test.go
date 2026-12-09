@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/blockstoretest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/blockstoretest"
 )
 
 // subsets calls fn with every subset of {0..n-1} of size at most k.

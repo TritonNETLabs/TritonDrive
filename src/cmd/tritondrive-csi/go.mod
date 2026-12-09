@@ -1,6 +1,6 @@
 // TritonDrive's CSI driver for Kubernetes (ADR-0047), a module of its own
 // so that gRPC and the CSI libraries stay out of the daemon's.
-module github.com/TritonNET/TritonDrive/src/cmd/tritondrive-csi
+module github.com/TritonNETLabs/TritonDrive/src/cmd/tritondrive-csi
 
 go 1.26.0
 

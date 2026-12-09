@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Extended attributes are one column of the inode's record (ADR-0024), so

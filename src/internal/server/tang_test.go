@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys/tangtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys/tangtest"
 )
 
 // waitOpen waits for a private volume to be open.

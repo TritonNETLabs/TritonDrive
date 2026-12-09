@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys/tangtest"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys/tangtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 func init() { lockedEvery = 20 * time.Millisecond }

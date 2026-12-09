@@ -3,7 +3,7 @@ package scenarios
 import (
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The browsing scenarios (PLAN.md, phase 3): folders of 100, 1,000 and

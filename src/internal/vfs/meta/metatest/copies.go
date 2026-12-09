@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Copies in a volume (ADR-0062): a restore from the live view, the copies

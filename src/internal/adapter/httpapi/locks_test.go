@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // TestFilesInUse: another protocol's lock refuses the file browser's

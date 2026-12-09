@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"hash/fnv"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
 )
 
 // LockOwnerOf is the Locker's name for a lock owner: the client's name for

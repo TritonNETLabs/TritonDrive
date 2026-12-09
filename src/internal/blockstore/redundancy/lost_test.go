@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // TestLostBlocks (ADR-0040): a block too few of whose shards are left is

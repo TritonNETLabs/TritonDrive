@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The bench's alert webhook (ADR-0050), for the scenarios that check what

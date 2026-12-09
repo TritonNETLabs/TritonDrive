@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // visitor is someone with a link's address and no account.

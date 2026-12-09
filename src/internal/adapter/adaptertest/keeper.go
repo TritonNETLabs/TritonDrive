@@ -7,7 +7,7 @@ import (
 	"maps"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Keeper is an adapter.LockKeeper in memory: what a protocol saves is there

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // A second sign-in step (ADR-0058). /api/login answers {next, pending}

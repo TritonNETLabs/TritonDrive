@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // The losses suite (run.sh losses, topologies/losses.yaml; PLAN.md, phase

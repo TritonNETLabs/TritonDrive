@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // Disks over NVMe/TCP (ADR-0056), through Linux's own client: a disk is a

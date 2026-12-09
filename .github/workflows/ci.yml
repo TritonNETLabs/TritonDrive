@@ -1,21 +1,30 @@
 name: ci
 
-# Every push and pull request: Go tests, web tests, and a smoke-tested image
-# for linux/amd64 and linux/arm64. Pushes to master and version tags (v1.2.3)
-# then publish that image to Docker Hub -- see docs/operations/releasing.md
-# for the secrets this needs and how to cut a release.
+# Every push to master: the Go, FUSE and SMB, and web tests and the
+# end-to-end smoke bench; then both images for linux/amd64 and linux/arm64,
+# smoke-tested and released as a new version -- to GitHub's registry, and to
+# Docker Hub once its secrets are set -- with a GitHub release. Pull requests
+# run the same tests and builds and publish nothing. See
+# docs/operations/releasing.md.
 
 on:
   push:
     branches: [master]
-    tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
+
+env:
+  # Releases are numbered VERSION_MAJOR.VERSION_MINOR.<patch>: the patch is
+  # one more than the newest such tag, or 0 for the first. Change these two
+  # to start a new minor or major version.
+  VERSION_MAJOR: "0"
+  VERSION_MINOR: "1"
 
 permissions:
   contents: read
 
 concurrency:
+  # One run of master at a time, so two releases never take one number.
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -55,69 +64,137 @@ jobs:
       - name: npm ci, test and build in the Node container
         run: docker compose -f build/docker/compose.test.yaml run --rm web
 
-  image:
-    name: Build, smoke-test and publish the images
-    needs: [test, shares, web]
+  e2e:
+    name: End-to-end smoke bench (in Docker)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The client container mounts shares with the runner's kernel.
+      - name: Kernel modules for the bench's clients
+        run: |
+          sudo modprobe fuse
+          for m in cifs nfs nfsv3 nfsv4; do
+            sudo modprobe "$m" || echo "::warning::No $m module: its scenarios will fail."
+          done
+          sudo modprobe nvme-tcp || echo "::notice::No nvme-tcp module: the disk scenarios skip themselves."
+      - name: The smoke suite
+        run: sh test/e2e/run.sh smoke
+      - name: Summary
+        if: always()
+        run: cat test/e2e/reports/*/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-smoke
+          path: test/e2e/reports/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  image:
+    name: Build, smoke-test and release the images
+    needs: [test, shares, web, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # the release and its tag
+      packages: write # GitHub's registry
     env:
       PLATFORMS: linux/amd64,linux/arm64
-      # Publish only from master and version tags, and only when Docker Hub
-      # credentials are configured. Pull requests -- including those from
-      # forks, which never see secrets -- build and test without pushing.
-      PUBLISH: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && secrets.DOCKERHUB_TOKEN != '' }}
+      # Release from master only: its pushes, and runs started by hand.
+      # Pull requests -- including those from forks, which never see
+      # secrets -- build and test without publishing.
+      RELEASE: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
+      # Docker Hub too, once its secrets are set.
+      HUB: ${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Image name
+      - name: Version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          if ! echo "$VERSION_MAJOR.$VERSION_MINOR" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+            echo "::error::VERSION_MAJOR and VERSION_MINOR must be whole numbers, such as 0 and 1."
+            exit 1
+          fi
+          # The newest patch of this major.minor among the repository's tags.
+          last=$(gh api --paginate "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION_MAJOR.$VERSION_MINOR." --jq '.[].ref' \
+            | sed -n "s|^refs/tags/v$VERSION_MAJOR\.$VERSION_MINOR\.\([0-9][0-9]*\)\$|\1|p" | sort -n | tail -n 1)
+          version="$VERSION_MAJOR.$VERSION_MINOR.$(( ${last:--1} + 1 ))"
+          if [ "$RELEASE" = true ]; then built=$version; else built="$version-dev.${SHA:0:7}"; fi
+          {
+            echo "version=$version"
+            echo "minor=$VERSION_MAJOR.$VERSION_MINOR"
+            echo "built=$built"
+          } >> "$GITHUB_OUTPUT"
+          echo "The next release is $version; this build is $built."
+
+      - name: Image names
         id: image
         env:
-          IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
-          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          # DOCKERHUB_IMAGE (a repository variable) wins; otherwise
-          # <docker hub user>/tritondrive. Docker Hub names are lower case.
-          name="${IMAGE:-${DOCKERHUB_USER:+$DOCKERHUB_USER/}tritondrive}"
-          echo "name=$(echo "$name" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          # GitHub's registry: ghcr.io/<owner>/tritondrive. Docker Hub:
+          # DOCKERHUB_IMAGE (a repository variable) if set, else
+          # <owner>/tritondrive. Image names are lower case.
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "ghcr=ghcr.io/$owner/tritondrive" >> "$GITHUB_OUTPUT"
+          echo "hub=$(echo "${HUB_IMAGE:-$owner/tritondrive}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Tags and labels
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ steps.image.outputs.name }}
-          # v1.2.3 -> 1.2.3, 1.2, 1 and latest; master -> edge; every build
-          # also gets sha-<commit>. Pre-1.0 releases skip the major tag.
+          images: |
+            name=${{ steps.image.outputs.ghcr }}
+            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
+          # A release 1.4.2 -> 1.4.2, 1.4, 1 and latest (0.x skips the 0);
+          # every build also gets sha-<commit>.
+          flavor: |
+            latest=false
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=edge,branch=master
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ env.RELEASE == 'true' }}
+            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ env.RELEASE == 'true' }}
+            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.RELEASE == 'true' && env.VERSION_MAJOR != '0' }}
+            type=raw,value=latest,enable=${{ env.RELEASE == 'true' }}
             type=sha,prefix=sha-
             type=ref,event=pr
           labels: |
             org.opencontainers.image.title=TritonDrive
             org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts
+            org.opencontainers.image.version=${{ steps.version.outputs.built }}
 
       # The same tags with -smb: the image with Samba (ADR-0020).
       - name: Tags and labels of the SMB image
         id: meta-smb
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ steps.image.outputs.name }}
+          images: |
+            name=${{ steps.image.outputs.ghcr }}
+            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
           flavor: |
+            latest=false
             suffix=-smb,onlatest=true
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=edge,branch=master
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ env.RELEASE == 'true' }}
+            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ env.RELEASE == 'true' }}
+            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.RELEASE == 'true' && env.VERSION_MAJOR != '0' }}
+            type=raw,value=latest,enable=${{ env.RELEASE == 'true' }}
             type=sha,prefix=sha-
             type=ref,event=pr
           labels: |
             org.opencontainers.image.title=TritonDrive with SMB
             org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts, with SMB shares through Samba
+            org.opencontainers.image.version=${{ steps.version.outputs.built }}
 
       # The SMB image installs Samba on each platform, which needs emulation
       # for arm64; the default image does not.
@@ -134,7 +211,7 @@ jobs:
           target: runtime
           load: true
           tags: tritondrive:smoke
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: VERSION=${{ steps.version.outputs.built }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -162,7 +239,7 @@ jobs:
           target: runtime-smb
           load: true
           tags: tritondrive:smoke-smb
-          build-args: VERSION=${{ steps.meta.outputs.version }}
+          build-args: VERSION=${{ steps.version.outputs.built }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -192,16 +269,24 @@ jobs:
           docker logs smoke || true
           docker logs smoke-smb || true
 
+      - name: Log in to GitHub's registry
+        if: env.RELEASE == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
       - name: Log in to Docker Hub
-        if: env.PUBLISH == 'true'
+        if: env.RELEASE == 'true' && env.HUB == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Every platform, from the cache the first build filled; pushed with
-      # provenance and an SBOM when publishing.
-      - name: Build all platforms${{ env.PUBLISH == 'true' && ' and publish' || '' }}
+      # provenance and an SBOM when releasing.
+      - name: Build all platforms${{ env.RELEASE == 'true' && ' and publish' || '' }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -209,17 +294,17 @@ jobs:
           file: build/docker/Dockerfile
           target: runtime
           platforms: ${{ env.PLATFORMS }}
-          push: ${{ env.PUBLISH == 'true' }}
+          push: ${{ env.RELEASE == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
-          provenance: ${{ env.PUBLISH == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ env.PUBLISH == 'true' }}
+          build-args: VERSION=${{ steps.version.outputs.built }}
+          provenance: ${{ env.RELEASE == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.RELEASE == 'true' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Build the SMB image for all platforms${{ env.PUBLISH == 'true' && ' and publish' || '' }}
+      - name: Build the SMB image for all platforms${{ env.RELEASE == 'true' && ' and publish' || '' }}
         id: build-smb
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -227,29 +312,52 @@ jobs:
           file: build/docker/Dockerfile
           target: runtime-smb
           platforms: ${{ env.PLATFORMS }}
-          push: ${{ env.PUBLISH == 'true' }}
+          push: ${{ env.RELEASE == 'true' }}
           tags: ${{ steps.meta-smb.outputs.tags }}
           labels: ${{ steps.meta-smb.outputs.labels }}
           annotations: ${{ steps.meta-smb.outputs.annotations }}
-          build-args: VERSION=${{ steps.meta.outputs.version }}
-          provenance: ${{ env.PUBLISH == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ env.PUBLISH == 'true' }}
+          build-args: VERSION=${{ steps.version.outputs.built }}
+          provenance: ${{ env.RELEASE == 'true' && 'mode=max' || 'false' }}
+          sbom: ${{ env.RELEASE == 'true' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Summary
+      # Once the images are out: the tag v<version> on this commit, and a
+      # release whose notes list the images and the changes since the last.
+      - name: Tag and GitHub release
+        if: env.RELEASE == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          GHCR: ${{ steps.image.outputs.ghcr }}
+          HUB_IMAGE: ${{ steps.image.outputs.hub }}
+        run: |
+          notes="Images for linux/amd64 and linux/arm64:"$'\n\n'"- \`$GHCR:$VERSION\`, with Samba \`$GHCR:$VERSION-smb\`"
+          if [ "$HUB" = true ]; then
+            notes+=$'\n'"- \`$HUB_IMAGE:$VERSION\`, with Samba \`$HUB_IMAGE:$VERSION-smb\`"
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "TritonDrive $VERSION" --notes "$notes" --generate-notes
+
+      - name: Summary
+        if: always()
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILT: ${{ steps.version.outputs.built }}
           TAGS: ${{ steps.meta.outputs.tags }}
           SMB_TAGS: ${{ steps.meta-smb.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
           SMB_DIGEST: ${{ steps.build-smb.outputs.digest }}
         run: |
           {
-            if [ "$PUBLISH" = "true" ]; then
-              echo "### Published to Docker Hub"
+            if [ "$RELEASE" = "true" ]; then
+              echo "### Released TritonDrive $VERSION"
+              if [ "$HUB" != "true" ]; then
+                echo "To GitHub's registry only: set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to publish to Docker Hub too."
+              fi
             else
-              echo "### Built, not published"
-              echo "Publishing happens on pushes to master and v*.*.* tags once DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are set."
+              echo "### Built $BUILT, not published"
+              echo "Releases come from master."
             fi
             echo
             echo "Platforms: \`$PLATFORMS\`  "

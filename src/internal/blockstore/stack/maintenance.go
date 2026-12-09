@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
 )
 
 // MaintenanceOptions schedules the pool's background work (R13). A zero

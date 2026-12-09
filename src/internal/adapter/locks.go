@@ -3,7 +3,7 @@ package adapter
 import (
 	"context"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // LockKeeper keeps protocols' locks across restarts and lets administrators

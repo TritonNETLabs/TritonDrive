@@ -48,7 +48,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/cloudsim"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/cloudsim"
 )
 
 func main() {

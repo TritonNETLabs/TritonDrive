@@ -12,17 +12,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/gdrive"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/onedrive"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/pool"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/gdrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/onedrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/pool"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 
 	// Providers offered by default register themselves.
-	_ "github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/folder"
-	_ "github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/s3"
+	_ "github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/folder"
+	_ "github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/s3"
 )
 
 // Provider describes a kind of cloud account the web application can

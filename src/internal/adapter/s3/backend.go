@@ -21,9 +21,9 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
-	"github.com/TritonNET/TritonDrive/src/internal/keylock"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/keylock"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Protocol names S3 to other protocols' locks (ADR-0028) and in metrics.

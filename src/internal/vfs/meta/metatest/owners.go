@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
 
 // Owners and ACLs (ADR-0026). The store keeps ACLs encoded and opaque; any

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/test/e2e/runner"
+	"github.com/TritonNETLabs/TritonDrive/test/e2e/runner"
 )
 
 // TestSmokeDailyUploadCap: a Google Drive account past its daily upload cap

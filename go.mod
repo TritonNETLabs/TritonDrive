@@ -1,6 +1,6 @@
 // The module path matches the GitHub repository so `go get` resolves. Packages
 // live under src/, which is why import paths carry that segment.
-module github.com/TritonNET/TritonDrive
+module github.com/TritonNETLabs/TritonDrive
 
 go 1.26.0
 

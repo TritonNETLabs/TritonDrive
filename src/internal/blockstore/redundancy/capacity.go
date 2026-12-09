@@ -7,7 +7,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Capacity accounting (R8).

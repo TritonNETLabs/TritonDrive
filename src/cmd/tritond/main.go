@@ -120,19 +120,19 @@ import (
 	// start their days and weeks in the server's zone (ADR-0021).
 	_ "time/tzdata"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/httpapi"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nvme"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/s3"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/sftp"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/smb"
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/webdav"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/observability"
-	"github.com/TritonNET/TritonDrive/src/internal/server"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs"
-	"github.com/TritonNET/TritonDrive/src/internal/webui"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/httpapi"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nvme"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/s3"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/sftp"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/smb"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/webdav"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/webui"
 )
 
 // version is set at build time via -ldflags.

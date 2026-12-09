@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/acl"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/acl"
 )
 
 // asUploader acts in the upload area: the server, making files alice owns.

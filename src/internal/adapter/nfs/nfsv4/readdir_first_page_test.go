@@ -3,7 +3,7 @@ package nfsv4_test
 import (
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 // TestReadDirFirstPageWithHandles (TritonDrive): a listing's first page,

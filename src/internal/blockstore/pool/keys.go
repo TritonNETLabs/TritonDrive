@@ -8,8 +8,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
 )
 
 // ErrNoKeys means no backend holds the pool's key slots: a pool from before

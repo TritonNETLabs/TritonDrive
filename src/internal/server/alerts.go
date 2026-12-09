@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/alert"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/onedrive"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/alert"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/onedrive"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 )
 
 // Alerts (ADR-0050) tell administrators when something needs them: by

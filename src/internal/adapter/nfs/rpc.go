@@ -11,7 +11,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv3"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv3"
 )
 
 // A small ONC RPC layer (RFC 5531) for the services NFS locking needs

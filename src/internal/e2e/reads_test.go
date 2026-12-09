@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore/cache"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/cache"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
 )
 
 // getCalls sums every provider's Get requests.

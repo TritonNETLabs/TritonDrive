@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 )
 
 // Names in another case (ADR-0033), as Samba's glusterfs_fuse module asks

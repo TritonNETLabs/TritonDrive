@@ -7,7 +7,7 @@ import (
 	"bytes"
 	"slices"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4/internal/xdr"
 )
 
 // ACE values for the permissions field of read delegations.

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/adapter/nfs/nfsv4"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter/nfs/nfsv4"
 )
 
 // NFSv4 read delegations (ADR-0043). A client opening a file only to read

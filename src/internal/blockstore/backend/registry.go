@@ -56,7 +56,7 @@ var (
 // an init function, and the daemon links the drivers it ships with a blank
 // import, the same way database/sql drivers work:
 //
-//	import _ "github.com/TritonNET/TritonDrive/src/internal/blockstore/backend/memory"
+//	import _ "github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend/memory"
 //
 // Register panics if name is empty, factory is nil, or name is already taken:
 // all three are programming errors that should fail at startup.

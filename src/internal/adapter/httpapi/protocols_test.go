@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/TritonNET/TritonDrive/src/internal/server"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server"
 )
 
 // TestSMBAndNFS covers the API of SMB and NFS shares (ADR-0020): what the

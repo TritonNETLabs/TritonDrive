@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
 // ReadAhead reads a file for one reader, such as an open file handle,

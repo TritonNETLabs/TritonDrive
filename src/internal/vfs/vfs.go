@@ -52,13 +52,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/TritonNET/TritonDrive/src/internal/blockstore"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto"
-	"github.com/TritonNET/TritonDrive/src/internal/crypto/keys"
-	"github.com/TritonNET/TritonDrive/src/internal/keylock"
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/meta"
-	_ "github.com/TritonNET/TritonDrive/src/internal/vfs/meta/sqlitemeta" // the default namespace driver
-	"github.com/TritonNET/TritonDrive/src/internal/vfs/writelog"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/keylock"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
+	_ "github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/sqlitemeta" // the default namespace driver
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/writelog"
 )
 
 // Errors. Path operations return *fs.PathError wrapping these or the io/fs
