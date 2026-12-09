@@ -243,9 +243,13 @@ func TestAccessIsCheckedOnEveryRequest(t *testing.T) {
 	e.refused(alice, "echo x >> media/hello.txt", "Permission denied")
 
 	// A file already open stops working too. The second read is far from
-	// the first, so the kernel has to ask.
+	// the first, so the kernel has to ask. Since Linux 7.0 the kernel reads
+	// FUSE files through iomap, which reports any failed read as an I/O
+	// error: the refusal reads "Permission denied" before 7.0 and
+	// "Input/output error" from it on. The same read with access kept, of
+	// another file so the kernel's cache doesn't answer, shows it is the
+	// refusal that fails it.
 	e.users.set("alice", e.grant(true))
-	e.vol.WriteFile(ctx, "media/big", make([]byte, 512<<10), 0o644)
 	fifoDir, err := os.MkdirTemp("", "fuse-test")
 	if err != nil {
 		t.Fatal(err)
@@ -263,17 +267,28 @@ func TestAccessIsCheckedOnEveryRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer go_.Close()
-	cmd := e.command(alice, `exec 3<media/big && dd bs=1 count=1 <&3 2>/dev/null >/dev/null && read x < `+fifo+` && dd bs=4096 skip=120 count=1 <&3 >/dev/null`)
-	var out strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
+	readFar := func(name string, revoke bool) (string, error) {
+		e.vol.WriteFile(ctx, "media/"+name, make([]byte, 512<<10), 0o644)
+		cmd := e.command(alice, `exec 3<media/`+name+` && dd bs=1 count=1 <&3 2>/dev/null >/dev/null && read x < `+fifo+` && dd bs=4096 skip=120 count=1 <&3 >/dev/null`)
+		var out strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond) // the file is open and read once
+		if revoke {
+			e.users.set("alice")
+		}
+		go_.Write([]byte("\n"))
+		err := cmd.Wait()
+		return out.String(), err
 	}
-	time.Sleep(300 * time.Millisecond) // the file is open and read once
-	e.users.set("alice")
-	go_.Write([]byte("\n"))
-	if err := cmd.Wait(); err == nil || !strings.Contains(out.String(), "Permission denied") {
-		t.Fatalf("reading an open file after revoking: %v\n%s", err, out.String())
+	if out, err := readFar("kept", false); err != nil {
+		t.Fatalf("reading an open file, access kept: %v\n%s", err, out)
+	}
+	out, err := readFar("big", true)
+	if err == nil || (!strings.Contains(out, "Permission denied") && !strings.Contains(out, "Input/output error")) {
+		t.Fatalf("reading an open file after revoking: %v\n%s", err, out)
 	}
 }
 
