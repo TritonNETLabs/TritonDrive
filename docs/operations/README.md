@@ -34,16 +34,17 @@ everything else is set up in the web application and kept in the
 | `TD_NFS_DELEGATIONS` | `on` | NFSv4 read delegations: clients read files again from their own cache without asking, and are told before any protocol changes them ([NFS](#smb-and-nfs-shares)) |
 | `TD_NVME_LISTEN` | `off` | Disks over NVMe/TCP, such as `:4420` ([Disks](#disks-nvmetcp)) |
 | `TD_NVME_DISCOVERY_LISTEN` | port 8009 on the same host | NVMe/TCP discovery, which lists each machine its disks, or `off` |
-| `TD_NVME_ADDRESS` | the public URL's host; discovery: the address it was reached at | The address machines connect to disks at; set it to the NAS's own address when Docker maps the ports |
+| `TD_NVME_ADDRESS` | `TD_NAS_ADDRESS`, else the public URL's host; discovery: the address it was reached at | The address machines connect to disks at; set it to the NAS's own address when Docker maps the ports |
 | `TD_NVME_PUBLIC_PORT` | listening port | NVMe/TCP port shown in the connect command and told by discovery |
 | `TD_S3_LISTEN` | `:9000` | S3, where shares are buckets ([S3](#s3)), or `off`; HTTPS with `TD_TLS_CERT` |
-| `TD_S3_PUBLIC_URL` | the public URL's host, the S3 port | The S3 endpoint shown to people, such as `https://s3.nas.example.com` behind a proxy |
+| `TD_S3_PUBLIC_URL` | `TD_NAS_ADDRESS` or the public URL's host, and the S3 port | The S3 endpoint shown to people, such as `https://s3.nas.example.com` behind a proxy |
 | `TD_S3_REGION` | `us-east-1` | The region S3 clients sign for; requests signed for another are refused |
 | `TD_S3_DOMAIN` | none | Also serve `<bucket>.<domain>` (virtual-hosted style); each bucket's name needs a DNS entry |
 | `TD_SMB` | `off`; `on` in the `-smb` image | SMB shares through Samba; needs the `runtime-smb` image, root, `/dev/fuse` and `CAP_SYS_ADMIN` |
 | `TD_SMB_PORT` | `445` | Samba's port; Windows only uses 445 |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | The shares' mount and Samba's state and password file; keep it on a tmpfs |
 | `TD_PUBLIC_URL` | none | How people reach the node; needed for Google and Microsoft sign-in and an identity provider |
+| `TD_NAS_ADDRESS` | the public URL's host | The NAS's own address on your network, an IP address or a host name: SFTP, NFS, SMB, S3 and disk addresses are shown with it ([below](#web-app-behind-a-proxy-shares-on-the-nas)). WebDAV stays on the public URL |
 | `TD_TRUSTED_PROXIES` | none | Your reverse proxies, as addresses or networks, comma-separated, such as `172.18.0.5`: TritonDrive believes the address they pass in `X-Forwarded-For` ([Wrong passwords](#wrong-passwords)) |
 | `TD_KEK` | `kek.key` in the data directory, made on first start | This node's key, which opens its key slots ([below](#recovery-keys-passphrases-and-the-master-key)): `local:///path` or `env://VAR`. Only at the Automatic security level |
 | `TD_SECURITY_LEVEL` | none: chosen in the web app | How TritonDrive unlocks after a restart: `automatic`, `network`, `admin` or `recovery` ([Security level](#security-level-unlocking-after-a-restart)). Set here, the web app can't change it |
@@ -65,6 +66,22 @@ everything else is set up in the web application and kept in the
 | `TD_OIDC_GROUPS_CLAIM` | `groups` | The claim that lists a person's groups |
 | `TD_METRICS_TOKEN`, `TD_METRICS_TOKEN_FILE` | none (metrics off) | Bearer token Prometheus scrapes `/metrics` with, at least 16 characters, or a file holding it ([Speed and monitoring](#speed-and-monitoring)) |
 | `TD_DEBUG_LISTEN` | none (off) | Serve Go's profiler and the metrics, without sign-in, on this address, such as `127.0.0.1:6060` |
+
+### Web app behind a proxy, shares on the NAS
+
+A reverse proxy or a Kubernetes ingress usually carries only the web app
+and WebDAV. SFTP, NFS, SMB, S3 and disks then go straight to the NAS, on
+an address of its own, such as a load balancer's. Tell TritonDrive that
+address, so *How to connect* shows it:
+
+```bash
+TD_PUBLIC_URL=https://nas.example.com   # the web app and WebDAV, through the proxy
+TD_NAS_ADDRESS=192.168.1.10             # everything else
+```
+
+Without it, every address uses the public URL's host, which is the proxy.
+`TD_S3_PUBLIC_URL` and `TD_NVME_ADDRESS` still win for S3 and disks, if
+you set them: to serve disks on a storage network of their own, say.
 
 ## Sign in with authentik (or another OpenID Connect provider)
 
@@ -564,8 +581,8 @@ services:
 
 In Docker with published ports, TritonDrive only sees its container's
 own address, so set `TD_NVME_ADDRESS` to the NAS's: discovery tells it
-to machines, and *How to connect* shows it. Without it, *How to connect*
-uses the public URL's host name.
+to machines, and *How to connect* shows it. Without it, disks use
+`TD_NAS_ADDRESS`, else the public URL's host name.
 
 **Security.** There are no passwords, and nothing is encrypted on the
 way. A disk is reached by machine: its NVMe name (host NQN) and its

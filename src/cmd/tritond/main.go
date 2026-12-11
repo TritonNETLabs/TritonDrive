@@ -17,12 +17,14 @@
 //	                 address, or "off"               same host
 //	TD_NVME_PUBLIC_PORT  NVMe/TCP port shown to      the listening port
 //	                 people and told by discovery
-//	TD_NVME_ADDRESS  address machines connect to     the public URL's host;
-//	                 disks at; an IP address is      discovery: the one
-//	                 told by discovery too           it was reached at
+//	TD_NVME_ADDRESS  address machines connect to     TD_NAS_ADDRESS, else
+//	                 disks at; an IP address is      the public URL's host;
+//	                 told by discovery too           discovery: the one it
+//	                                                 was reached at
 //	TD_S3_LISTEN     S3 address, or "off"            :9000
 //	                 (shares are buckets, ADR-0032)
-//	TD_S3_PUBLIC_URL S3 endpoint shown to people     the public URL's host,
+//	TD_S3_PUBLIC_URL S3 endpoint shown to people     TD_NAS_ADDRESS, else the
+//	                                                 public URL's host, and
 //	                                                 the S3 port
 //	TD_S3_REGION     region S3 clients sign for      us-east-1
 //	TD_S3_DOMAIN     also serve <bucket>.<domain>    (path-style only)
@@ -39,6 +41,11 @@
 //	TD_SMB_PORT      Samba's port                    445
 //	TD_SMB_RUN_DIR   mount and Samba state (tmpfs)   /run/tritondrive
 //	TD_PUBLIC_URL    how people reach the web app    (none)
+//	TD_NAS_ADDRESS   the NAS's own address, shown    the public URL's host
+//	                 in SFTP, NFS, SMB, S3 and disk
+//	                 addresses: an IP address or a
+//	                 host name, for a web app behind
+//	                 a proxy on another address
 //	TD_TRUSTED_PROXIES  proxies trusted to say who   none
 //	                 a web or WebDAV request is from
 //	                 (X-Forwarded-For), for counting
@@ -171,6 +178,7 @@ type options struct {
 	dataDir, listen, sftpListen, publicURL, kek   string
 	nfsListen, smbRunDir                          string
 	nvmeListen, nvmeDiscovery, nvmeAddress        string // nvmeListen "off": no NVMe/TCP
+	nasAddress                                    string
 	nvmePublicPort                                int
 	s3Listen, s3PublicURL, s3Region, s3Domain     string // s3Listen "" or "off": no S3
 	smb, pack, writeLog, nfsLocks, nfsDelegations bool
@@ -202,6 +210,7 @@ func loadOptions(env func(string) string) (options, error) {
 		nfsListen:   get("TD_NFS_LISTEN", "off"),
 		nvmeListen:  get("TD_NVME_LISTEN", "off"),
 		nvmeAddress: get("TD_NVME_ADDRESS", ""),
+		nasAddress:  get("TD_NAS_ADDRESS", ""),
 		s3Listen:    get("TD_S3_LISTEN", ":9000"),
 		s3PublicURL: strings.TrimRight(get("TD_S3_PUBLIC_URL", ""), "/"),
 		s3Region:    get("TD_S3_REGION", "us-east-1"),
@@ -256,9 +265,9 @@ func loadOptions(env func(string) string) (options, error) {
 		}
 		o.nvmeDiscovery = get("TD_NVME_DISCOVERY_LISTEN", net.JoinHostPort(host, "8009"))
 	}
-	if a := o.nvmeAddress; a != "" {
-		if _, err := netip.ParseAddr(a); err != nil && (strings.ContainsAny(a, " /:@") || strings.HasPrefix(a, "-")) {
-			return o, fmt.Errorf("TD_NVME_ADDRESS %q: want an IP address or a host name", a)
+	for _, a := range []struct{ name, value string }{{"TD_NAS_ADDRESS", o.nasAddress}, {"TD_NVME_ADDRESS", o.nvmeAddress}} {
+		if _, err := netip.ParseAddr(a.value); err != nil && (strings.ContainsAny(a.value, " /:@") || strings.HasPrefix(a.value, "-")) {
+			return o, fmt.Errorf("%s %q: want an IP address or a host name", a.name, a.value)
 		}
 	}
 	if o.trustedProxies, err = httpapi.ParseProxies(get("TD_TRUSTED_PROXIES", "")); err != nil {
@@ -453,8 +462,18 @@ type listening struct {
 // s3On reports whether the daemon serves S3.
 func (o options) s3On() bool { return o.s3Listen != "" && o.s3Listen != "off" }
 
+// diskAddress is the address machines connect to disks at, if set:
+// TD_NVME_ADDRESS, else TD_NAS_ADDRESS.
+func (o options) diskAddress() string {
+	if o.nvmeAddress != "" {
+		return o.nvmeAddress
+	}
+	return o.nasAddress
+}
+
 // s3URL is the S3 endpoint shown with shares: TD_S3_PUBLIC_URL, or the
-// public URL's host with the S3 port; "" with S3 off.
+// NAS address (else the public URL's host) with the S3 port; "" with S3
+// off.
 func (o options) s3URL() string {
 	switch {
 	case !o.s3On():
@@ -462,9 +481,12 @@ func (o options) s3URL() string {
 	case o.s3PublicURL != "":
 		return o.s3PublicURL
 	}
-	host := "localhost"
-	if u, err := url.Parse(o.publicURL); err == nil && u.Hostname() != "" {
+	host := o.nasAddress
+	if u, err := url.Parse(o.publicURL); host == "" && err == nil && u.Hostname() != "" {
 		host = u.Hostname()
+	}
+	if host == "" {
+		host = "localhost"
 	}
 	_, port, err := net.SplitHostPort(o.s3Listen)
 	if err != nil || port == "0" {
@@ -597,7 +619,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	metrics := observability.New(nil)
 	srv, err := server.Open(ctx, server.Config{
 		DataDir: o.dataDir, Keeper: keeper, PublicURL: o.publicURL, SFTPPort: sftpPort, NFSPort: nfsPort, SMB: o.smb, S3URL: o.s3URL(),
-		NVMePort: nvmePort, NVMeAddress: o.nvmeAddress,
+		NVMePort: nvmePort, NVMeAddress: o.nvmeAddress, NASAddress: o.nasAddress,
 		CacheBytes: o.cacheBytes, Pack: o.pack, WriteLog: o.writeLog, Logger: log, Crypto: o.crypto, PasswordCost: o.passwordCost, OIDC: o.oidc,
 		Database: o.database, DatabaseURL: o.databaseURL, Metrics: metrics, Security: o.security,
 	})
@@ -655,7 +677,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 	var nv *nvme.Server
 	if nvmeLn != nil {
 		cfg := nvme.Config{Directory: srv, Observe: metrics.Shares(), Logger: log, Port: nvmePort, Version: version}
-		if a, err := netip.ParseAddr(o.nvmeAddress); err == nil {
+		if a, err := netip.ParseAddr(o.diskAddress()); err == nil {
 			cfg.Address = a
 		}
 		nv = nvme.New(cfg)

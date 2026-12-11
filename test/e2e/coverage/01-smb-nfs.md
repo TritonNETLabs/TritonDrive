@@ -201,7 +201,7 @@ SMB shares are Samba over TritonDrive's FUSE mount; NFS shares are the daemon's 
 - "Mounting `nas:/` shows every share the computer's network may use" (operations guide): one test with a Go client (`TestNFSv4Shares`); no kernel client mounts the root at any tier.
 - "`mount -t cifs ... -o snapshot=<time>` mounts one" (operations guide): no test at any tier.
 - "Clients that held locks have up to 90 seconds to take them back … A client silent for 90 seconds loses its locks": tested in process with leases of 2 s and 10 s. The bench waits 2 minutes and checks only that a lock taken back is still held.
-- Port 111 taken by the host: the guide and `cmd/tritond/main.go:518` say tritond carries on without NFS 3 locks. No test found; `TestNFSLocksServed` covers the switch off, not the port taken.
+- Port 111 taken by the host: the guide and `cmd/tritond/main.go:540` say tritond carries on without NFS 3 locks. No test found; `TestNFSLocksServed` covers the switch off, not the port taken.
 - NFS clients act "as nobody by default": the bench always names a user and never checks who owns a file.
 - Two warnings in the guide have no test: "creating a stream on a file resets its flags", and an SMB open that may fail for about a second after a file is restored over itself.
 - Limits the ADRs state with no test of what the client then sees: SMB locks are not kept through a restart; a client whose lock an administrator released is not told; NFS 3 SHARE reservations are granted and bind nobody.

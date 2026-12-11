@@ -87,6 +87,13 @@ type Config struct {
 	// redirects and the addresses shown for shares.
 	PublicURL string
 
+	// NASAddress, if set, is the NAS's own address on the network, an IP
+	// address or a host name: SFTP, NFS and SMB addresses, and disks'
+	// unless NVMeAddress is set, are shown with it in place of the public
+	// URL's host. For a web app behind a proxy whose shares are reached
+	// on another address.
+	NASAddress string
+
 	// OIDC, if set, signs people in to the web application through an
 	// OpenID Connect provider such as authentik, and password sign-in to
 	// the web application is off. Shares keep using passwords.
@@ -107,8 +114,8 @@ type Config struct {
 
 	// NVMePort is the port disks are served on over NVMe/TCP (ADR-0056),
 	// shown in the command that connects a machine; 0 hides it.
-	// NVMeAddress is the address shown there; if empty, the public URL's
-	// host.
+	// NVMeAddress is the address shown there; if empty, NASAddress, else
+	// the public URL's host.
 	NVMePort    int
 	NVMeAddress string
 

@@ -95,6 +95,9 @@ func TestS3EndToEnd(t *testing.T) {
 		{options{s3Listen: ":9000", publicURL: "https://nas.example.com"}, "http://nas.example.com:9000"},
 		{options{s3Listen: ":9443", publicURL: "https://nas.example.com", tlsCert: "c", tlsKey: "k"}, "https://nas.example.com:9443"},
 		{options{s3Listen: ":9000", s3PublicURL: "https://s3.example.com"}, "https://s3.example.com"},
+		{options{s3Listen: ":9000", publicURL: "https://nas.example.com", nasAddress: "192.168.200.215"}, "http://192.168.200.215:9000"},
+		{options{s3Listen: ":9000", nasAddress: "fd00::215"}, "http://[fd00::215]:9000"},
+		{options{s3Listen: ":9000", s3PublicURL: "https://s3.example.com", nasAddress: "192.168.200.215"}, "https://s3.example.com"},
 	} {
 		if got := tc.o.s3URL(); got != tc.want {
 			t.Errorf("s3URL(%+v) = %q, want %q", tc.o, got, tc.want)

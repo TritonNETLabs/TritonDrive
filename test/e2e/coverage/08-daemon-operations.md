@@ -30,6 +30,7 @@ This is TritonDrive as something a person installs, configures, starts, stops, u
 | `TD_SMB_PORT` | unset (445) | Samba's port | Parsed | No | Below only (U: the smb tests start Samba on another port) |
 | `TD_SMB_RUN_DIR` | `/run/tritondrive` | Samba's state and the mount | Parsed | Default, on a tmpfs | Partial: default only |
 | `TD_PUBLIC_URL` | empty | Address in share addresses, links and sign-in redirects | Parsed; `TestNASEndToEnd` (`http://nas.test`); `TestLoginLinkCommand` | Yes: `http://tritond:8080` | Covered (never an https address) |
+| `TD_NAS_ADDRESS` | empty | Host in SFTP, NFS, SMB, S3 and disk addresses, in place of the public URL's | Parsed (bad ones refused) and which disk address wins: `TestNASAddressOptions` (cmd/tritond/main_test.go:752); addresses: `TestNASAddress` (server/protocols_test.go:242); address table in `s3_test.go` | No | Below only |
 | `TD_TRUSTED_PROXIES` | empty | Proxies whose `X-Forwarded-For` is believed | Parsed (a bad one refused) | Yes: the bench's network | Covered |
 | `TD_KEK` | empty (`kek.key` in the data directory) | Where the node's key comes from | `TestKeys` (`env://`, a wrong key, an unknown scheme); parsed with levels | No | Below only |
 | `TD_SECURITY_LEVEL` | unset (chosen in the web app) | Pins how the node unlocks after a restart | Parsed | No: the recovery suite sets levels through the API | Below only (S: `TestSecurityEnv`) |

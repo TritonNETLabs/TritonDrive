@@ -748,3 +748,33 @@ func TestHealthcheck(t *testing.T) {
 		t.Fatal("healthy with bad options")
 	}
 }
+
+func TestNASAddressOptions(t *testing.T) {
+	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+	if o, err := loadOptions(env(nil)); err != nil || o.nasAddress != "" || o.diskAddress() != "" {
+		t.Fatalf("a NAS address by default: %q, %v", o.nasAddress, err)
+	}
+	for _, a := range []string{"192.168.200.215", "fd00::215", "files.lan"} {
+		if o, err := loadOptions(env(map[string]string{"TD_NAS_ADDRESS": a})); err != nil || o.nasAddress != a {
+			t.Fatalf("TD_NAS_ADDRESS %q: %q, %v", a, o.nasAddress, err)
+		}
+	}
+	for _, a := range []string{"http://nas", "nas.lan:22", "-nas", "two words"} {
+		if _, err := loadOptions(env(map[string]string{"TD_NAS_ADDRESS": a})); err == nil {
+			t.Errorf("TD_NAS_ADDRESS %q accepted", a)
+		}
+	}
+
+	// Disks are at TD_NVME_ADDRESS if set, else TD_NAS_ADDRESS; discovery
+	// tells machines the one that wins, when it is an IP address.
+	for _, tc := range []struct{ nvme, nas, want string }{
+		{"", "", ""},
+		{"", "192.168.200.215", "192.168.200.215"},
+		{"10.50.0.5", "192.168.200.215", "10.50.0.5"},
+		{"10.50.0.5", "", "10.50.0.5"},
+	} {
+		if got := (options{nvmeAddress: tc.nvme, nasAddress: tc.nas}).diskAddress(); got != tc.want {
+			t.Errorf("TD_NVME_ADDRESS %q, TD_NAS_ADDRESS %q: disks at %q, want %q", tc.nvme, tc.nas, got, tc.want)
+		}
+	}
+}

@@ -90,12 +90,24 @@ type ShareRequest struct {
 	Links *bool `json:"links,omitempty"`
 }
 
-// host is the public URL's host name, or localhost.
+// host is the address network drives connect to: the NAS address, else
+// the public URL's host name, else localhost.
 func (s *Server) host() string {
+	if s.cfg.NASAddress != "" {
+		return s.cfg.NASAddress
+	}
 	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Hostname() != "" {
 		return u.Hostname()
 	}
 	return "localhost"
+}
+
+// urlHost is host as an address writes it: an IPv6 address in brackets.
+func urlHost(host string) string {
+	if strings.Contains(host, ":") {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 func (s *Server) addresses(sh *Share) {
@@ -103,14 +115,15 @@ func (s *Server) addresses(sh *Share) {
 	if s.cfg.PublicURL != "" {
 		sh.WebDAV = strings.TrimRight(s.cfg.PublicURL, "/") + sh.WebDAV
 	}
+	host := urlHost(s.host())
 	if s.cfg.SFTPPort > 0 {
-		sh.SFTP = fmt.Sprintf("sftp://%s:%d/%s", s.host(), s.cfg.SFTPPort, sh.Name)
+		sh.SFTP = fmt.Sprintf("sftp://%s:%d/%s", host, s.cfg.SFTPPort, sh.Name)
 	}
 	if s.cfg.SMB {
-		sh.SMB = fmt.Sprintf("smb://%s/%s", s.host(), sh.Name)
+		sh.SMB = fmt.Sprintf("smb://%s/%s", host, sh.Name)
 	}
 	if s.cfg.NFSPort > 0 {
-		sh.NFS = fmt.Sprintf("nfs://%s:%d/%s", s.host(), s.cfg.NFSPort, sh.Name)
+		sh.NFS = fmt.Sprintf("nfs://%s:%d/%s", host, s.cfg.NFSPort, sh.Name)
 	}
 	sh.S3 = s.cfg.S3URL
 }

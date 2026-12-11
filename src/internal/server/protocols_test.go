@@ -238,3 +238,42 @@ func TestSMBPasswords(t *testing.T) {
 		t.Fatalf("SMB password with SMB off: %v", err)
 	}
 }
+
+func TestNASAddress(t *testing.T) {
+	// Network drives and disks are shown at the NAS address when it is
+	// set, in place of the public URL's host; the web app and WebDAV stay
+	// on the public URL. A disk address of its own wins for disks.
+	base := Config{PublicURL: "https://nas.example.com", SFTPPort: 22, NFSPort: 2049, SMB: true, NVMePort: 4420}
+	for name, tc := range map[string]struct {
+		nas, nvme, public       string
+		sftp, nfs, smb, connect string
+	}{
+		"public URL": {
+			sftp: "sftp://nas.example.com:22/docs", nfs: "nfs://nas.example.com:2049/docs", smb: "smb://nas.example.com/docs", connect: "nas.example.com"},
+		"NAS address": {nas: "192.168.200.215",
+			sftp: "sftp://192.168.200.215:22/docs", nfs: "nfs://192.168.200.215:2049/docs", smb: "smb://192.168.200.215/docs", connect: "192.168.200.215"},
+		"disks elsewhere": {nas: "192.168.200.215", nvme: "10.50.0.5",
+			sftp: "sftp://192.168.200.215:22/docs", nfs: "nfs://192.168.200.215:2049/docs", smb: "smb://192.168.200.215/docs", connect: "10.50.0.5"},
+		"host name": {nas: "files.lan",
+			sftp: "sftp://files.lan:22/docs", nfs: "nfs://files.lan:2049/docs", smb: "smb://files.lan/docs", connect: "files.lan"},
+		"IPv6 NAS address": {nas: "fd00::215",
+			sftp: "sftp://[fd00::215]:22/docs", nfs: "nfs://[fd00::215]:2049/docs", smb: "smb://[fd00::215]/docs", connect: "fd00::215"},
+		"IPv6 public URL": {public: "https://[fd00::1]:8443",
+			sftp: "sftp://[fd00::1]:22/docs", nfs: "nfs://[fd00::1]:2049/docs", smb: "smb://[fd00::1]/docs", connect: "fd00::1"},
+	} {
+		cfg := base
+		cfg.NASAddress, cfg.NVMeAddress = tc.nas, tc.nvme
+		if tc.public != "" {
+			cfg.PublicURL = tc.public
+		}
+		s := &Server{cfg: cfg}
+		sh := Share{Name: "docs"}
+		s.addresses(&sh)
+		if sh.SFTP != tc.sftp || sh.NFS != tc.nfs || sh.SMB != tc.smb || sh.WebDAV != cfg.PublicURL+"/dav/docs/" {
+			t.Errorf("%s: addresses = %q, %q, %q, %q", name, sh.SFTP, sh.NFS, sh.SMB, sh.WebDAV)
+		}
+		if got, want := s.connectCommand("nqn.x"), "nvme connect -t tcp -a "+tc.connect+" -s 4420 -n nqn.x"; got != want {
+			t.Errorf("%s: connect command = %q, want %q", name, got, want)
+		}
+	}
+}
