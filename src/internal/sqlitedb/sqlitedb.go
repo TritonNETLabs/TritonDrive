@@ -79,24 +79,34 @@ func newStmtCache(db *sql.DB) *stmtCache { return &stmtCache{db: db, m: map[stri
 // itself -- only a statement already prepared is returned.
 func (c *stmtCache) get(ctx context.Context, query string, prepare bool) *sql.Stmt {
 	c.mu.RLock()
-	st := c.m[query]
+	st, full := c.m[query], len(c.m) >= maxCachedStmts
 	c.mu.RUnlock()
-	if st != nil || !prepare || strings.Contains(query, ";") {
+	if st != nil || !prepare || full || strings.Contains(query, ";") {
 		return st
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if st := c.m[query]; st != nil {
-		return st
-	}
-	if len(c.m) >= maxCachedStmts {
-		return nil
-	}
+	// Prepared without the lock: preparing waits for a free connection of
+	// the pool, and a caller holding one in a transaction may be waiting
+	// for the lock (Stmt). Holding it here stopped both for good once every
+	// connection was taken. Two callers may prepare a query at once; the
+	// later keeps the earlier's statement.
 	st, err := c.db.PrepareContext(ctx, query)
 	if err != nil {
 		return nil
 	}
-	c.m[query] = st
+	c.mu.Lock()
+	had, full := c.m[query], len(c.m) >= maxCachedStmts
+	if had == nil && !full {
+		c.m[query] = st
+	}
+	c.mu.Unlock()
+	switch {
+	case had != nil:
+		st.Close()
+		return had
+	case full:
+		st.Close()
+		return nil
+	}
 	return st
 }
 

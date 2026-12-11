@@ -166,6 +166,12 @@ func (b *Bench) webApp(name string, c *http.Client, base, folder string) Client 
 				u := b.URL + base + "/content?path=" + url.QueryEscape(path.Join(dir, n))
 				req, _ := http.NewRequestWithContext(ctx, "PUT", u, f)
 				req.ContentLength = fi.Size()
+				if fi.Size() == 0 {
+					// Go sends a body with a length of 0 as chunked, of
+					// unknown length, which the node refuses (411); a
+					// browser sends Content-Length: 0.
+					req.Body = http.NoBody
+				}
 				req.Header.Set("X-TritonDrive", "1")
 				resp, err := c.Do(req)
 				if err != nil {

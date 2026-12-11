@@ -10,7 +10,7 @@ Pool Google Drive, OneDrive, S3 buckets and your own disks. Encrypt
 everything on your machine, protect it like RAID, and use it as network
 drives over SMB, NFS, WebDAV, SFTP, S3 and NVMe/TCP.
 
-[![ci](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml)
+[![Test and release](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/TritonNETLabs/TritonDrive/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Platforms: amd64 and arm64](https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ED?logo=docker&logoColor=white)
 

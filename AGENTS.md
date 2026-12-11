@@ -537,16 +537,23 @@ build run without a bench:
 `docker compose -f build/docker/compose.test.yaml run --rm -w /src/test/e2e
 test sh -c 'go vet ./... && go test -race ./cloudsim/'`.
 
-CI (`.github/workflows/ci.yml`) runs the three test services and the
-bench's smoke suite, then builds the runtime images (`runtime`, and
-`runtime-smb` with tags ending in `-smb`) for linux/amd64 and linux/arm64
-and smoke-tests them. Every push to `master` that passes is a release: the
-next `VERSION_MAJOR.VERSION_MINOR.<patch>` (set at the top of `ci.yml`),
-published to `ghcr.io/tritonnetlabs/tritondrive`, to Docker Hub when the
+CI is the *Test and release* workflow (`.github/workflows/ci.yml`). Its
+jobs run at once: `make check` split up (format and vet; the unit tests
+in four parts with `make test-part PART=<n> PARTS=4`, part 1 being
+`./src/internal/server/...`; `test-writelog`; `csi-test`), the `shares`
+and `web` services, the bench's smoke suite, and the runtime images
+(`runtime`, and `runtime-smb` with tags ending in `-smb`), each built for
+linux/amd64 and linux/arm64 and smoke-tested. Every push to `master` that
+passes is a release: the *Release* job publishes the images from the build
+cache as the next `VERSION_MAJOR.VERSION_MINOR.<patch>` (set at the top of
+`ci.yml`), to `ghcr.io/tritonnetlabs/tritondrive`, to Docker Hub when the
 `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist, and as a GitHub
-release with its tag. `.github/workflows/bench.yml` runs the bench's other
-suites (not speed) weekly (`docs/operations/releasing.md`). Actions are pinned to commit SHAs; lint the
-workflow with `docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
+release with its tag. The *Weekly bench* workflow
+(`.github/workflows/bench.yml`) runs the bench's other suites (not speed)
+at once (`docs/operations/releasing.md`). Bench reports are kept without
+`bench.json`, which holds the bench's passwords. Actions are pinned to
+commit SHAs; lint the workflows with
+`docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12`.
 `test/README.md` maps every test package to what it proves.
 
 Tooling notes:

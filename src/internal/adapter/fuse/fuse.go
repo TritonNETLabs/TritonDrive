@@ -153,8 +153,9 @@ func New(dir string, cfg Config) (*Mount, error) {
 	closeOnExec()
 	m := &Mount{srv: srv, dir: dir, c: c, stop: make(chan struct{}), done: make(chan struct{}), unwatch: func() {}}
 	if cfg.Changes != nil {
-		c.folders.on = true
+		// Watched first, so that no folder is kept unwatched.
 		m.unwatch = c.watch(cfg.Changes)
+		c.folders.on.Store(true)
 	}
 	go m.commitPaused()
 	return m, nil

@@ -304,6 +304,50 @@ func TestPreparedStatements(t *testing.T) {
 	}
 }
 
+// Preparing a statement waits for a free connection. A transaction holding
+// the last one must still get the statements prepared ahead meanwhile, or
+// neither ever goes on: the block store's maintenance stopped this way on a
+// machine with four readers.
+func TestPreparingNeverHoldsUpATransaction(t *testing.T) {
+	db := newDB(t, Options{Readers: 1})
+	db.ExecContext(ctx, `INSERT INTO kv VALUES ('a', 1)`)
+	const keys = `SELECT k FROM kv ORDER BY k`
+	if err := db.Prepare(ctx, true, keys); err != nil {
+		t.Fatal(err)
+	}
+	waits := db.r.Stats().WaitCount
+	read := make(chan error, 1)
+	err := db.Read(ctx, func(tx *sql.Tx) error {
+		// The only reader is held here, so a query not prepared yet waits.
+		go func() {
+			var v int
+			read <- db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k = ?`, "a").Scan(&v)
+		}()
+		for start := time.Now(); db.r.Stats().WaitCount == waits; time.Sleep(time.Millisecond) {
+			if time.Since(start) > 5*time.Second {
+				return errTest("the query did not wait for the reader")
+			}
+		}
+		got := make(chan *sql.Stmt, 1)
+		go func() { got <- db.Stmt(ctx, tx, true, keys) }()
+		select {
+		case st := <-got:
+			if st == nil {
+				return errTest("a statement prepared ahead was not found")
+			}
+			return nil
+		case <-time.After(10 * time.Second):
+			return errTest("the transaction waited for a statement being prepared")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-read; err != nil {
+		t.Fatalf("the query that waited: %v", err)
+	}
+}
+
 func TestSnapshotAndOptions(t *testing.T) {
 	db := newDB(t, Options{Sync: "NORMAL"})
 	db.ExecContext(ctx, `INSERT INTO kv VALUES ('a', 1)`)

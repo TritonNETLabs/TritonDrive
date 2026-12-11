@@ -2,12 +2,17 @@
 
 ## Running them
 
-Everything runs in Docker, the same way locally and in CI
-(`.github/workflows/ci.yml`). From the repository root:
+Everything runs in Docker, the same way locally and in CI (the *Test and
+release* workflow, `.github/workflows/ci.yml`). From the repository root:
 
 ```bash
-# Everything CI runs: gofmt check, go vet, all unit tests with -race
+# make check: gofmt check, go vet, all unit tests with -race
 docker compose -f build/docker/compose.test.yaml run --rm test
+
+# One part of the unit tests, as CI runs them at once: part 1 is the
+# control plane's server packages, the others share the rest
+docker compose -f build/docker/compose.test.yaml run --rm test \
+  make test-part PART=2 PARTS=4
 
 # The FUSE mount and SMB through real Samba: root, /dev/fuse, CAP_SYS_ADMIN
 docker compose -f build/docker/compose.test.yaml run --rm shares

@@ -1,10 +1,10 @@
-name: ci
+name: Test and release
 
-# Every push to master: the Go, FUSE and SMB, and web tests and the
-# end-to-end smoke bench; then both images for linux/amd64 and linux/arm64,
-# smoke-tested and released as a new version -- to GitHub's registry, and to
-# Docker Hub once its secrets are set -- with a GitHub release. Pull requests
-# run the same tests and builds and publish nothing. See
+# Every push to master runs the tests, the end-to-end smoke bench and both
+# images' builds side by side. Once all of them pass, the images for
+# linux/amd64 and linux/arm64 are released as a new version: to GitHub's
+# registry, to Docker Hub once its secrets are set, and as a GitHub release.
+# Pull requests run the same tests and builds and publish nothing. See
 # docs/operations/releasing.md.
 
 on:
@@ -19,6 +19,10 @@ env:
   # to start a new minor or major version.
   VERSION_MAJOR: "0"
   VERSION_MINOR: "1"
+  # Release from master only: its pushes, and runs started by hand. Pull
+  # requests -- including those from forks, which never see secrets -- build
+  # and test without publishing.
+  RELEASE: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
@@ -29,93 +33,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Format, vet and race-enabled tests (in Docker)
+  version:
+    name: Next version
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      minor: ${{ steps.version.outputs.minor }}
+      built: ${{ steps.version.outputs.built }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: make check in the Go container
-        run: docker compose -f build/docker/compose.test.yaml run --rm test
-
-  shares:
-    name: FUSE and SMB tests (in Docker, with /dev/fuse)
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: FUSE device
-        run: sudo modprobe fuse && ls -l /dev/fuse
-      - name: FUSE and Samba tests in the shares container
-        run: docker compose -f build/docker/compose.test.yaml run --rm shares
-
-  web:
-    name: Web application type-check, tests and build (in Docker)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: npm ci, test and build in the Node container
-        run: docker compose -f build/docker/compose.test.yaml run --rm web
-
-  e2e:
-    name: End-to-end smoke bench (in Docker)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # The client container mounts shares with the runner's kernel.
-      - name: Kernel modules for the bench's clients
-        run: |
-          sudo modprobe fuse
-          for m in cifs nfs nfsv3 nfsv4; do
-            sudo modprobe "$m" || echo "::warning::No $m module: its scenarios will fail."
-          done
-          sudo modprobe nvme-tcp || echo "::notice::No nvme-tcp module: the disk scenarios skip themselves."
-      - name: The smoke suite
-        run: sh test/e2e/run.sh smoke
-      - name: Summary
-        if: always()
-        run: cat test/e2e/reports/*/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
-      - name: Keep the report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-smoke
-          path: test/e2e/reports/
-          if-no-files-found: ignore
-          retention-days: 30
-
-  image:
-    name: Build, smoke-test and release the images
-    needs: [test, shares, web, e2e]
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: write # the release and its tag
-      packages: write # GitHub's registry
-    env:
-      PLATFORMS: linux/amd64,linux/arm64
-      # Release from master only: its pushes, and runs started by hand.
-      # Pull requests -- including those from forks, which never see
-      # secrets -- build and test without publishing.
-      RELEASE: ${{ github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}
-      # Docker Hub too, once its secrets are set.
-      HUB: ${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME != '' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Version
+      - name: Work out the next version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,85 +64,172 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "The next release is $version; this build is $built."
 
-      - name: Image names
-        id: image
+  go-vet:
+    name: Go format and vet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the format and vet the code
+        run: docker compose -f build/docker/compose.test.yaml run --rm test make fmt-check vet
+
+  # The unit tests in four parts at once (make test-part).
+  go-tests:
+    name: Go tests (${{ matrix.part }} of ${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run part ${{ matrix.part }} of the race-enabled tests
         env:
-          HUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
-          OWNER: ${{ github.repository_owner }}
+          PART: ${{ matrix.part }}
+          PARTS: ${{ strategy.job-total }}
+        run: docker compose -f build/docker/compose.test.yaml run --rm test make test-part PART="$PART" PARTS="$PARTS"
+
+  go-writelog:
+    name: Go file tests with the write log
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the file tests, every file with the write log
+        run: docker compose -f build/docker/compose.test.yaml run --rm test make test-writelog
+
+  csi:
+    name: CSI driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Vet and test the CSI driver
+        run: docker compose -f build/docker/compose.test.yaml run --rm test make csi-test
+
+  shares:
+    name: FUSE, SMB and NFS shares
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the FUSE module
+        run: sudo modprobe fuse && ls -l /dev/fuse
+      - name: Run the share tests as root, with /dev/fuse
+        run: docker compose -f build/docker/compose.test.yaml run --rm shares
+
+  web:
+    name: Web app
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Type-check, test and build the web app
+        run: docker compose -f build/docker/compose.test.yaml run --rm web
+
+  e2e:
+    name: End-to-end smoke bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The client container mounts shares with the runner's kernel.
+      - name: Load the kernel modules for the bench's clients
         run: |
-          # GitHub's registry: ghcr.io/<owner>/tritondrive. Docker Hub:
-          # DOCKERHUB_IMAGE (a repository variable) if set, else
-          # <owner>/tritondrive. Image names are lower case.
-          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "ghcr=ghcr.io/$owner/tritondrive" >> "$GITHUB_OUTPUT"
-          echo "hub=$(echo "${HUB_IMAGE:-$owner/tritondrive}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-
-      - name: Tags and labels
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+          sudo modprobe fuse
+          for m in cifs nfs nfsv3 nfsv4; do
+            sudo modprobe "$m" || echo "::warning::No $m module: its scenarios will fail."
+          done
+          sudo modprobe nvme-tcp || echo "::notice::No nvme-tcp module: the disk scenarios skip themselves."
+      - name: Run the smoke suite
+        run: sh test/e2e/run.sh smoke
+      - name: Add the report to the run's summary
+        if: always()
+        run: cat test/e2e/reports/*/summary.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      # Not bench.json: it holds the bench's passwords, and only root can
+      # read it.
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          images: |
-            name=${{ steps.image.outputs.ghcr }}
-            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
-          # A release 1.4.2 -> 1.4.2, 1.4, 1 and latest (0.x skips the 0);
-          # every build also gets sha-<commit>.
-          flavor: |
-            latest=false
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }},enable=${{ env.RELEASE == 'true' }}
-            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ env.RELEASE == 'true' }}
-            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.RELEASE == 'true' && env.VERSION_MAJOR != '0' }}
-            type=raw,value=latest,enable=${{ env.RELEASE == 'true' }}
-            type=sha,prefix=sha-
-            type=ref,event=pr
-          labels: |
-            org.opencontainers.image.title=TritonDrive
-            org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts
-            org.opencontainers.image.version=${{ steps.version.outputs.built }}
+          name: e2e-smoke
+          path: |
+            test/e2e/reports/
+            !test/e2e/reports/**/bench.json
+          if-no-files-found: ignore
+          retention-days: 30
 
-      # The same tags with -smb: the image with Samba (ADR-0020).
-      - name: Tags and labels of the SMB image
-        id: meta-smb
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+  # Each image built and smoke-tested on the runner's platform, then built
+  # for every platform, which fills the build cache the release publishes
+  # from.
+  image:
+    name: ${{ matrix.title }}
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: runtime
+            title: Image
+          # With Samba (ADR-0020); its tags end in -smb.
+          - target: runtime-smb
+            title: Image with Samba
+    env:
+      PLATFORMS: linux/amd64,linux/arm64
+      BUILT: ${{ needs.version.outputs.built }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          images: |
-            name=${{ steps.image.outputs.ghcr }}
-            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
-          flavor: |
-            latest=false
-            suffix=-smb,onlatest=true
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }},enable=${{ env.RELEASE == 'true' }}
-            type=raw,value=${{ steps.version.outputs.minor }},enable=${{ env.RELEASE == 'true' }}
-            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.RELEASE == 'true' && env.VERSION_MAJOR != '0' }}
-            type=raw,value=latest,enable=${{ env.RELEASE == 'true' }}
-            type=sha,prefix=sha-
-            type=ref,event=pr
-          labels: |
-            org.opencontainers.image.title=TritonDrive with SMB
-            org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts, with SMB shares through Samba
-            org.opencontainers.image.version=${{ steps.version.outputs.built }}
+          persist-credentials: false
 
-      # The SMB image installs Samba on each platform, which needs emulation
-      # for arm64; the default image does not.
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      # The image with Samba installs it on each platform, which needs
+      # emulation for arm64; the other image does not.
+      - name: Set up emulation for arm64
+        if: matrix.target == 'runtime-smb'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # The runner's own platform first, loaded into Docker so it can be run.
-      - name: Build for the smoke test
+      - name: Build for this runner
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: build/docker/Dockerfile
-          target: runtime
+          target: ${{ matrix.target }}
           load: true
           tags: tritondrive:smoke
-          build-args: VERSION=${{ steps.version.outputs.built }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: VERSION=${{ env.BUILT }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
 
-      - name: Smoke test
+      - name: Smoke-test the image
+        if: matrix.target == 'runtime'
         run: |
           docker run -d --name smoke -p 8080:8080 -p 2222:2222 tritondrive:smoke
           for _ in $(seq 1 30); do
@@ -231,46 +245,136 @@ jobs:
           # SFTP answers with an SSH banner.
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 20 <&3' | grep -q '^SSH-2.0-TritonDrive'
 
-      - name: Build the SMB image for the smoke test
+      - name: Smoke-test the image with Samba
+        if: matrix.target == 'runtime-smb'
+        run: |
+          sudo modprobe fuse
+          docker run -d --name smoke -p 8080:8080 -p 4445:445 -p 2049:2049 \
+            --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
+            --tmpfs /run/tritondrive -e TD_NFS_LISTEN=:2049 tritondrive:smoke
+          for _ in $(seq 1 30); do
+            curl -fsS http://localhost:8080/healthz && break
+            sleep 1
+          done
+          set -x
+          curl -fsS http://localhost:8080/api/state | grep -q '"smb":true'
+          curl -fsS http://localhost:8080/api/state | grep -q '"nfs_port":2049'
+          # The port mapper is served in the container, so NFS clients can lock.
+          curl -fsS http://localhost:8080/api/state | grep -q '"nfs_locks":true'
+          # Samba and the NFS server accept connections.
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4445'
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2049'
+          docker exec smoke sh -c 'grep -q " fuse.tritondrive " /proc/mounts'
+
+      - name: Show the container's logs
+        if: failure()
+        run: docker logs smoke || true
+
+      - name: Build for every platform
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: build/docker/Dockerfile
-          target: runtime-smb
-          load: true
-          tags: tritondrive:smoke-smb
-          build-args: VERSION=${{ steps.version.outputs.built }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          target: ${{ matrix.target }}
+          platforms: ${{ env.PLATFORMS }}
+          outputs: type=cacheonly
+          build-args: VERSION=${{ env.BUILT }}
+          cache-from: type=gha,scope=${{ matrix.target }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.target }}
 
-      - name: Smoke test of the SMB image
-        run: |
-          sudo modprobe fuse
-          docker run -d --name smoke-smb -p 8081:8080 -p 4445:445 -p 2049:2049 \
-            --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
-            --tmpfs /run/tritondrive -e TD_NFS_LISTEN=:2049 tritondrive:smoke-smb
-          for _ in $(seq 1 30); do
-            curl -fsS http://localhost:8081/healthz && break
-            sleep 1
-          done
-          set -x
-          curl -fsS http://localhost:8081/api/state | grep -q '"smb":true'
-          curl -fsS http://localhost:8081/api/state | grep -q '"nfs_port":2049'
-          # The port mapper is served in the container, so NFS clients can lock.
-          curl -fsS http://localhost:8081/api/state | grep -q '"nfs_locks":true'
-          # Samba and the NFS server accept connections.
-          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4445'
-          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2049'
-          docker exec smoke-smb sh -c 'grep -q " fuse.tritondrive " /proc/mounts'
+      - name: Add the build to the run's summary
+        env:
+          TITLE: ${{ matrix.title }}
+        run: echo "$TITLE $BUILT built for \`$PLATFORMS\` and smoke-tested." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Container logs
-        if: failure()
+  # Once everything passed: both images, from the build cache, to the
+  # registries; then the tag v<version> on this commit, and a release whose
+  # notes list the images and the changes since the last.
+  release:
+    name: Release
+    needs: [version, go-vet, go-tests, go-writelog, csi, shares, web, e2e, image]
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # the release and its tag
+      packages: write # GitHub's registry
+    env:
+      PLATFORMS: linux/amd64,linux/arm64
+      VERSION: ${{ needs.version.outputs.version }}
+      # Docker Hub too, once its secrets are set.
+      HUB: ${{ secrets.DOCKERHUB_TOKEN != '' && secrets.DOCKERHUB_USERNAME != '' }}
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Work out the image names
+        id: image
+        env:
+          HUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          docker logs smoke || true
-          docker logs smoke-smb || true
+          # GitHub's registry: ghcr.io/<owner>/tritondrive. Docker Hub:
+          # DOCKERHUB_IMAGE (a repository variable) if set, else
+          # <owner>/tritondrive. Image names are lower case.
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "ghcr=ghcr.io/$owner/tritondrive" >> "$GITHUB_OUTPUT"
+          echo "hub=$(echo "${HUB_IMAGE:-$owner/tritondrive}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      # 1.4.2 -> 1.4.2, 1.4, 1 and latest (0.x skips the 0), and
+      # sha-<commit>.
+      - name: Work out the image's tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            name=${{ steps.image.outputs.ghcr }}
+            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.minor }}
+            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.VERSION_MAJOR != '0' }}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=TritonDrive
+            org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts
+            org.opencontainers.image.version=${{ needs.version.outputs.built }}
+
+      # The same tags with -smb.
+      - name: Work out the tags and labels of the image with Samba
+        id: meta-smb
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: |
+            name=${{ steps.image.outputs.ghcr }}
+            name=${{ steps.image.outputs.hub }},enable=${{ env.HUB == 'true' }}
+          flavor: |
+            latest=false
+            suffix=-smb,onlatest=true
+          tags: |
+            type=raw,value=${{ needs.version.outputs.version }}
+            type=raw,value=${{ needs.version.outputs.minor }}
+            type=raw,value=${{ env.VERSION_MAJOR }},enable=${{ env.VERSION_MAJOR != '0' }}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+          labels: |
+            org.opencontainers.image.title=TritonDrive with SMB
+            org.opencontainers.image.description=An encrypted, redundant NAS whose disks are cloud storage accounts, with SMB shares through Samba
+            org.opencontainers.image.version=${{ needs.version.outputs.built }}
+
+      # Only needed if the build cache lost a step built under emulation.
+      - name: Set up emulation for arm64
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub's registry
-        if: env.RELEASE == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -278,15 +382,15 @@ jobs:
           password: ${{ github.token }}
 
       - name: Log in to Docker Hub
-        if: env.RELEASE == 'true' && env.HUB == 'true'
+        if: env.HUB == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Every platform, from the cache the first build filled; pushed with
-      # provenance and an SBOM when releasing.
-      - name: Build all platforms${{ env.RELEASE == 'true' && ' and publish' || '' }}
+      # Every platform, from the cache the image jobs filled; pushed with
+      # provenance and an SBOM.
+      - name: Publish the image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -294,17 +398,16 @@ jobs:
           file: build/docker/Dockerfile
           target: runtime
           platforms: ${{ env.PLATFORMS }}
-          push: ${{ env.RELEASE == 'true' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           annotations: ${{ steps.meta.outputs.annotations }}
-          build-args: VERSION=${{ steps.version.outputs.built }}
-          provenance: ${{ env.RELEASE == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ env.RELEASE == 'true' }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: VERSION=${{ needs.version.outputs.built }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=runtime
 
-      - name: Build the SMB image for all platforms${{ env.RELEASE == 'true' && ' and publish' || '' }}
+      - name: Publish the image with Samba
         id: build-smb
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -312,23 +415,18 @@ jobs:
           file: build/docker/Dockerfile
           target: runtime-smb
           platforms: ${{ env.PLATFORMS }}
-          push: ${{ env.RELEASE == 'true' }}
+          push: true
           tags: ${{ steps.meta-smb.outputs.tags }}
           labels: ${{ steps.meta-smb.outputs.labels }}
           annotations: ${{ steps.meta-smb.outputs.annotations }}
-          build-args: VERSION=${{ steps.version.outputs.built }}
-          provenance: ${{ env.RELEASE == 'true' && 'mode=max' || 'false' }}
-          sbom: ${{ env.RELEASE == 'true' }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: VERSION=${{ needs.version.outputs.built }}
+          provenance: mode=max
+          sbom: true
+          cache-from: type=gha,scope=runtime-smb
 
-      # Once the images are out: the tag v<version> on this commit, and a
-      # release whose notes list the images and the changes since the last.
-      - name: Tag and GitHub release
-        if: env.RELEASE == 'true'
+      - name: Tag the commit and make the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
           GHCR: ${{ steps.image.outputs.ghcr }}
           HUB_IMAGE: ${{ steps.image.outputs.hub }}
         run: |
@@ -339,29 +437,27 @@ jobs:
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "TritonDrive $VERSION" --notes "$notes" --generate-notes
 
-      - name: Summary
+      - name: Add the release to the run's summary
         if: always()
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          BUILT: ${{ steps.version.outputs.built }}
+          STATUS: ${{ job.status }}
           TAGS: ${{ steps.meta.outputs.tags }}
           SMB_TAGS: ${{ steps.meta-smb.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
           SMB_DIGEST: ${{ steps.build-smb.outputs.digest }}
         run: |
           {
-            if [ "$RELEASE" = "true" ]; then
+            if [ "$STATUS" = success ]; then
               echo "### Released TritonDrive $VERSION"
-              if [ "$HUB" != "true" ]; then
-                echo "To GitHub's registry only: set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to publish to Docker Hub too."
-              fi
             else
-              echo "### Built $BUILT, not published"
-              echo "Releases come from master."
+              echo "### The release of TritonDrive $VERSION failed"
+            fi
+            if [ "$HUB" != "true" ]; then
+              echo "To GitHub's registry only: set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to publish to Docker Hub too."
             fi
             echo
             echo "Platforms: \`$PLATFORMS\`  "
-            echo "Digest: \`${DIGEST:-n/a}\`; with SMB: \`${SMB_DIGEST:-n/a}\`"
+            echo "Digest: \`${DIGEST:-n/a}\`; with Samba: \`${SMB_DIGEST:-n/a}\`"
             echo
             while IFS= read -r tag; do
               [ -n "$tag" ] && echo "- \`$tag\`"

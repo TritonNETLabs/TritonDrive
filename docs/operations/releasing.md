@@ -1,35 +1,39 @@
 # Releasing: versions and images
 
-Every push to `master` that passes the tests is a release. GitHub Actions
-(`.github/workflows/ci.yml`) tests it, builds the images, gives it the
-next version number, publishes the images, and makes a GitHub release.
-Nobody tags anything by hand.
+Every push to `master` that passes the tests is a release. The *Test and
+release* workflow (`.github/workflows/ci.yml`) tests it, builds the
+images, gives it the next version number, publishes the images, and makes
+a GitHub release. Nobody tags anything by hand.
 
 ## What a push to master does
 
-1. **Tests**, all in Docker, side by side:
-   - the Go tests (format, vet, race-enabled tests);
-   - the FUSE and SMB tests;
+1. **The version.** The next number after the newest tag, as below.
+2. **Tests and builds**, all in Docker, all at once:
+   - Go: the format check and vet; the race-enabled unit tests, in four
+     parts (`make test-part`); the file tests with the write log; the CSI
+     driver;
+   - the FUSE, SMB and NFS share tests;
    - the web app's type-check, tests and build;
    - the end-to-end bench's **smoke suite**: TritonDrive against simulated
-     clouds, used through every client (`test/e2e/README.md`).
-2. **Images.** Two images, each for **linux/amd64 and linux/arm64**: the
-   default one, and the one with Samba for SMB shares (ADR-0020), whose
-   tags end in `-smb`. Both are started and smoke-tested first: `/healthz`,
-   the API, the embedded web app, the SFTP banner and the health check;
-   for the SMB image, that SMB and NFS answer and the shares are mounted.
-3. **The version.** The next number after the newest tag, as below.
-4. **Publishing**, only if everything above passed:
+     clouds, used through every client (`test/e2e/README.md`);
+   - the two **images**, each for **linux/amd64 and linux/arm64**: the
+     default one, and the one with Samba for SMB shares (ADR-0020), whose
+     tags end in `-smb`. Each is started and smoke-tested: `/healthz`, the
+     API, the embedded web app, the SFTP banner and the health check; for
+     the SMB image, that SMB and NFS answer and the shares are mounted.
+3. **Publishing**, only if everything above passed, from the images'
+   build cache:
    - to GitHub's registry, `ghcr.io/tritonnetlabs/tritondrive`, always;
    - to Docker Hub, `tritonnetlabs/tritondrive`, once its secrets are set.
-5. **A GitHub release** `v0.1.4` on the commit, with the image names and
+4. **A GitHub release** `v0.1.4` on the commit, with the image names and
    the changes since the last release.
 
 If any test fails, nothing is published and no number is used.
 
 Pull requests run the same tests and builds and publish nothing. Running
-the workflow by hand on `master` (*Actions → ci → Run workflow*) makes a
-release of the same commit again, under the next number.
+the workflow by hand on `master` (*Actions → Test and release → Run
+workflow*) makes a release of the same commit again, under the next
+number.
 
 ## Version numbers
 
@@ -128,11 +132,13 @@ as `0.1.4`, to choose when to upgrade.
 
 ## The longer bench suites
 
-`.github/workflows/bench.yml` runs the bench's other suites every Saturday
-at 14:00 UTC, and when run by hand (*Actions → bench → Run workflow*, one
-suite or all): the pool's space, losses and recovery, a lost machine, the
-CSI driver in a kind cluster, and the drivers against cloudsim. Each
-suite's report is kept with its run for 30 days. They don't block
+The *Weekly bench* workflow (`.github/workflows/bench.yml`) runs the
+bench's other suites at once, every Saturday at 14:00 UTC, and when run by
+hand (*Actions → Weekly bench → Run workflow*, one suite or all): the
+pool's space, losses and recovery, a lost machine, the CSI driver in a kind
+cluster, and the drivers against cloudsim. Each suite's report is kept
+with its run for 30 days, without `bench.json`, which holds the bench's
+passwords. They don't block
 releases. The speed suite needs a quiet machine of its own, so it isn't
 run there.
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
@@ -27,7 +28,9 @@ import (
 // request. The most recently used maxFolders are kept, up to
 // maxFolderEntries entries in all, each for up to folderIdle without use.
 type folders struct {
-	on   bool // the volumes' changes are watched (Config.Changes)
+	// on once the volumes' changes are watched (Config.Changes). Set
+	// after the mount answers the kernel, so read while it does.
+	on   atomic.Bool
 	mu   sync.Mutex
 	gen  uint64  // changes told so far
 	kept []*kept // least recently used first
@@ -74,7 +77,7 @@ func (fo *folders) reading() uint64 {
 
 // keep keeps a folder read for who, unless a change was told since gen.
 func (fo *folders) keep(who reader, f *vfs.Folder, gen uint64) {
-	if !fo.on || f.Len() > maxFolderEntries {
+	if !fo.on.Load() || f.Len() > maxFolderEntries {
 		return
 	}
 	fo.mu.Lock()
@@ -106,7 +109,7 @@ func (fo *folders) holding(who reader, id int64) *vfs.Folder {
 }
 
 func (fo *folders) find(who reader, match func(*vfs.Folder) bool) *vfs.Folder {
-	if !fo.on {
+	if !fo.on.Load() {
 		return nil
 	}
 	now := time.Now()

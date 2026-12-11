@@ -36,7 +36,8 @@ func TestFoldersKept(t *testing.T) {
 	}
 	alice := readerOf(adapter.Grant{ID: 1, Root: "/", Volume: vol, Actor: vfs.Actor{User: 1}})
 	bob := readerOf(adapter.Grant{ID: 1, Root: "/", Volume: vol, Actor: vfs.Actor{User: 2}})
-	fs := folders{on: true}
+	var fs folders
+	fs.on.Store(true)
 
 	a := read("a", 2)
 	fs.keep(alice, a, fs.reading())

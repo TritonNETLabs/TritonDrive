@@ -27,6 +27,17 @@ build: ## Build all commands into ./bin
 test: ## Run unit tests
 	go test -race -count=1 $(PKGS)
 
+# CI runs the unit tests in PARTS parts at once. Part 1 is the control
+# plane's server packages, the slowest; the other parts share the rest out
+# in turn, so new packages are always in one.
+.PHONY: test-part
+test-part: ## Run part PART of PARTS of the unit tests, such as PART=2 PARTS=4
+	@[ "$(PARTS)" -ge 2 ] && [ "$(PART)" -ge 1 ] && [ "$(PART)" -le "$(PARTS)" ] \
+	  || { echo "say which part, such as PART=2 PARTS=4"; exit 1; }
+	go test -race -count=1 $$(if [ "$(PART)" = 1 ]; then go list ./src/internal/server/...; \
+	  else go list $(PKGS) | grep -Ev '/src/internal/server(/|$$)' \
+	    | awk -v n=$$(($(PARTS) - 1)) -v i=$$(($(PART) - 1)) 'NR % n == i % n'; fi)
+
 .PHONY: test-l1
 test-l1: ## Run only the Layer 1 (block store) tests, verbosely
 	go test -race -count=1 -v ./src/internal/blockstore/...
