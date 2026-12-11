@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,9 @@ type OIDCConfig struct {
 	// document states it, trailing slash included. For authentik it is
 	// https://auth.example.com/application/o/<application slug>/
 	Issuer string
+	// Name is the provider as people know it, such as "authentik", for
+	// the messages they see. Default "the identity provider".
+	Name string
 	// ClientID and ClientSecret identify this node to the provider.
 	ClientID, ClientSecret string
 	// RedirectURL is where the provider sends the browser back.
@@ -72,6 +77,9 @@ func NewOIDC(cfg OIDCConfig) (*OIDC, error) {
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"
 	}
+	if cfg.Name == "" {
+		cfg.Name = "the identity provider"
+	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -95,11 +103,58 @@ func (o *OIDC) discover(ctx context.Context) (*oidc.Provider, *oidc.IDTokenVerif
 	}
 	p, err := oidc.NewProvider(o.ctx(ctx), o.cfg.Issuer)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: reading %s failed (copy the issuer URL exactly, including any trailing slash): %v", ErrProvider, o.cfg.Issuer, err)
+		return nil, nil, o.discoveryFailed(err)
 	}
 	o.provider = p
 	o.verifier = p.Verifier(&oidc.Config{ClientID: o.cfg.ClientID, Now: o.cfg.Now})
 	return o.provider, o.verifier, nil
+}
+
+// httpStatus is the status go-oidc puts first when the provider answers
+// with an error, before the page that came with it: "404 Not Found: <html>…".
+var httpStatus = regexp.MustCompile(`^\d{3} [^:\n]*`)
+
+// discoveryFailed says in one plain line why the provider's settings
+// could not be read. People see it on the sign-in page, so it leaves out
+// the error page an HTTP error carries.
+func (o *OIDC) discoveryFailed(err error) error {
+	name, issuer := o.cfg.Name, o.cfg.Issuer
+	var mismatch *oidc.IssuerMismatchError
+	var msg string
+	switch {
+	case errors.As(err, &mismatch):
+		msg = fmt.Sprintf("%s calls itself %s, not %s. Set the issuer address to exactly what it calls itself.", name, mismatch.Discovered, issuer)
+	case httpStatus.MatchString(err.Error()):
+		status := strings.TrimSpace(httpStatus.FindString(err.Error()))
+		msg = fmt.Sprintf("Couldn't read %s's sign-in settings at %s: it answered %s.", name, issuer, status)
+		if strings.HasPrefix(status, "404 ") {
+			// authentik's answer for an application slug it doesn't know.
+			msg += " Check the issuer address: copy it exactly, including any trailing slash."
+		}
+	default:
+		msg = fmt.Sprintf("Couldn't read %s's sign-in settings at %s: %s.", name, issuer, firstLine(err.Error()))
+	}
+	return &problem{kind: ErrProvider, text: msg}
+}
+
+// problem is an error of one kind, such as ErrProvider, in words of its
+// own: they are shown to people as they are, without the kind's name.
+type problem struct {
+	kind error
+	text string
+}
+
+func (p *problem) Error() string { return p.text }
+func (p *problem) Unwrap() error { return p.kind }
+
+// firstLine is the first line of s, at most 200 characters.
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	s = strings.TrimSuffix(strings.TrimSpace(s), ".")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
 
 func (o *OIDC) oauth(p *oidc.Provider) *oauth2.Config {

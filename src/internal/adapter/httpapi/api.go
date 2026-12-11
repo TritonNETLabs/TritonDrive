@@ -834,16 +834,37 @@ func back(w http.ResponseWriter, r *http.Request, pg, query string) {
 	http.Redirect(w, r, dest, http.StatusSeeOther)
 }
 
+// errorQuery is ?error= for a page that shows what went wrong: one line,
+// at most 300 characters. What a provider sends back can be a whole page,
+// which belongs neither in an address nor on the sign-in page.
+func errorQuery(msg string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(msg), "\n")
+	line = strings.TrimSpace(line)
+	if r := []rune(line); len(r) > 300 {
+		line = string(r[:300]) + "…"
+	}
+	return "error=" + url.QueryEscape(line)
+}
+
+// logSSO logs a sign-in that failed on this node's side or the
+// provider's; a person's own mistakes are not logged.
+func logSSO(log *slog.Logger, what string, err error) {
+	switch st, _ := status(err); st {
+	case http.StatusInternalServerError:
+		log.Error(what, "err", err)
+	case http.StatusBadGateway:
+		log.Warn(what, "err", err)
+	}
+}
+
 // startSSO sends the browser to the identity provider. reauth=1 asks the
 // person to sign in again; return names the page to come back to.
 func (a *API) startSSO(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	u, state, err := a.S.StartSSO(r.Context(), q.Get("reauth") == "1", q.Get("return"))
 	if err != nil {
-		if st, _ := status(err); st == http.StatusInternalServerError {
-			a.Log.Error("starting a sign-in failed", "err", err)
-		}
-		back(w, r, q.Get("return"), "error="+url.QueryEscape(err.Error()))
+		logSSO(a.Log, "starting a sign-in failed", err)
+		back(w, r, q.Get("return"), errorQuery(err.Error()))
 		return
 	}
 	a.setSSOCookie(w, state, 600)
@@ -859,7 +880,7 @@ func (a *API) finishSSO(w http.ResponseWriter, r *http.Request) {
 	c, err := r.Cookie(ssoCookie)
 	a.setSSOCookie(w, "", -1)
 	if err != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(state)) != 1 {
-		back(w, r, "", "error="+url.QueryEscape("This sign-in was started in another browser, or took too long. Start again."))
+		back(w, r, "", errorQuery("This sign-in was started in another browser, or took too long. Start again."))
 		return
 	}
 	if e := q.Get("error"); e != "" {
@@ -870,15 +891,13 @@ func (a *API) finishSSO(w http.ResponseWriter, r *http.Request) {
 		if d := q.Get("error_description"); d != "" {
 			msg += " (" + d + ")"
 		}
-		back(w, r, res.Return, "error="+url.QueryEscape(msg))
+		back(w, r, res.Return, errorQuery(msg))
 		return
 	}
 	res, err := a.S.FinishSSO(r.Context(), state, q.Get("code"))
 	if err != nil {
-		if st, _ := status(err); st == http.StatusInternalServerError {
-			a.Log.Error("finishing a sign-in failed", "err", err)
-		}
-		back(w, r, res.Return, "error="+url.QueryEscape(err.Error()))
+		logSSO(a.Log, "finishing a sign-in failed", err)
+		back(w, r, res.Return, errorQuery(err.Error()))
 		return
 	}
 	a.setCookie(w, res.Token, 0)
@@ -893,7 +912,7 @@ func (a *API) finishSSO(w http.ResponseWriter, r *http.Request) {
 func (a *API) loginLink(w http.ResponseWriter, r *http.Request) {
 	tok, _, err := a.S.UseLoginLink(r.Context(), r.URL.Query().Get("token"))
 	if err != nil {
-		back(w, r, "", "error="+url.QueryEscape(err.Error()))
+		back(w, r, "", errorQuery(err.Error()))
 		return
 	}
 	a.setCookie(w, tok, 0)
@@ -1200,9 +1219,9 @@ func signInCallback(w http.ResponseWriter, r *http.Request, who string, finish f
 		if d := q.Get("error_description"); d != "" && who == "Microsoft" {
 			why += ": " + d
 		}
-		dest += "error=" + url.QueryEscape(who+" sign-in was not completed: "+why)
+		dest += errorQuery(who + " sign-in was not completed: " + why)
 	} else if acct, again, err := finish(q.Get("state"), q.Get("code")); err != nil {
-		dest += "error=" + url.QueryEscape(err.Error())
+		dest += errorQuery(err.Error())
 	} else if again {
 		dest += "signed_in=" + url.QueryEscape(acct.Name)
 	} else {

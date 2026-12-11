@@ -72,7 +72,7 @@ func newOIDC(cfg Config) (*auth.OIDC, error) {
 		c.Name = "single sign-on"
 	}
 	return auth.NewOIDC(auth.OIDCConfig{
-		Issuer: c.Issuer, ClientID: c.ClientID, ClientSecret: c.ClientSecret,
+		Issuer: c.Issuer, Name: c.Name, ClientID: c.ClientID, ClientSecret: c.ClientSecret,
 		RedirectURL: strings.TrimRight(cfg.PublicURL, "/") + CallbackPath,
 		Scopes:      c.Scopes, GroupsClaim: c.GroupsClaim, HTTPClient: c.HTTPClient, Now: cfg.Now,
 	})
@@ -117,7 +117,7 @@ func (s *Server) StartSSO(ctx context.Context, reauth bool, returnTo string) (ur
 	}
 	a, err := s.oidc.Begin(ctx, reauth)
 	if err != nil {
-		return "", "", fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return "", "", withKind(ErrUnavailable, err)
 	}
 	now := s.now()
 	st := systemstore.SSOState{State: a.State, Nonce: a.Nonce, Verifier: a.Verifier, Reauth: reauth, ReturnTo: returnTo,
@@ -168,9 +168,9 @@ func (s *Server) FinishSSO(ctx context.Context, state, code string) (SSOResult, 
 	switch {
 	case errors.Is(err, auth.ErrRejected):
 		s.log.Warn("sign-in through the identity provider was rejected", "err", err)
-		return res, fmt.Errorf("%w: %v", ErrDenied, err)
+		return res, withKind(ErrDenied, err)
 	case err != nil:
-		return res, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return res, withKind(ErrUnavailable, err)
 	}
 	if res.Reauth {
 		// The provider was asked to make the person sign in again; check
@@ -432,3 +432,13 @@ func (s *Server) UseLoginLink(ctx context.Context, token string) (string, User, 
 	s.Record(ctx, Entry{Area: AreaSignIns, Action: "sign-in", Text: "Signed in with a sign-in link from the command line.", By: u.Name})
 	return tok, toUser(u), nil
 }
+
+// withKind makes err one of a kind, such as ErrUnavailable, keeping its
+// own words: the sign-in page shows them as they are, so the kind's name
+// does not go in front.
+func withKind(kind, err error) error { return &kinded{kind: kind, err: err} }
+
+type kinded struct{ kind, err error }
+
+func (k *kinded) Error() string   { return k.err.Error() }
+func (k *kinded) Unwrap() []error { return []error{k.kind, k.err} }

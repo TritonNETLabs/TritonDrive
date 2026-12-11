@@ -2,12 +2,17 @@ package server
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/TritonNETLabs/TritonDrive/src/internal/auth"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/auth/oidctest"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/vfstest"
 )
@@ -478,5 +483,56 @@ func TestSSOImportKeepsLinks(t *testing.T) {
 	}
 	if users, _ := b.s.Users(ctx); len(users) != 1 {
 		t.Fatalf("users = %+v", users)
+	}
+}
+
+// The sign-in page shows why the provider could not be used, as one plain
+// line: not the error page authentik sends for an unknown application,
+// and not the error's kinds in front of it.
+func TestSSOSaysPlainlyWhyTheProviderFailed(t *testing.T) {
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/application/o/wrong-slug/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, "\n\n<!DOCTYPE html>\n<html><head><title>TritonNET</title></head>\n<body><h1>Not Found</h1></body></html>\n")
+	})
+	mux.HandleFunc("/application/o/restarting/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream connect error", http.StatusServiceUnavailable)
+	})
+	mux.HandleFunc("/application/o/tritondrive/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"issuer": %q}`, srv.URL+"/application/o/tritondrive")
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	gone := httptest.NewServer(mux)
+	gone.Close()
+
+	for name, c := range map[string]struct{ issuer, want string }{
+		"unknown application": {srv.URL + "/application/o/wrong-slug/",
+			"Couldn't read authentik's sign-in settings at " + srv.URL + "/application/o/wrong-slug/: it answered 404 Not Found. " +
+				"Check the issuer address: copy it exactly, including any trailing slash."},
+		"provider down": {srv.URL + "/application/o/restarting/",
+			"Couldn't read authentik's sign-in settings at " + srv.URL + "/application/o/restarting/: it answered 503 Service Unavailable."},
+		"issuer not as stated": {srv.URL + "/application/o/tritondrive/",
+			"authentik calls itself " + srv.URL + "/application/o/tritondrive, not " + srv.URL + "/application/o/tritondrive/. " +
+				"Set the issuer address to exactly what it calls itself."},
+		"unreachable": {gone.URL + "/application/o/tritondrive/",
+			"Couldn't read authentik's sign-in settings at " + gone.URL + "/application/o/tritondrive/: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newFixture(t, func(cfg *Config) {
+				cfg.OIDC = &OIDCConfig{Issuer: c.issuer, ClientID: "tritondrive", ClientSecret: "secret", AdminGroup: adminGroup, Name: "authentik"}
+			})
+			_, _, err := x.s.StartSSO(ctx, false, "")
+			if !errors.Is(err, ErrUnavailable) || !errors.Is(err, auth.ErrProvider) {
+				t.Fatalf("StartSSO = %v; want ErrUnavailable and auth.ErrProvider", err)
+			}
+			msg := err.Error()
+			if !strings.HasPrefix(msg, c.want) || strings.ContainsAny(msg, "<\n") || (name != "unreachable" && msg != c.want) {
+				t.Errorf("StartSSO said %q; want one plain line: %q", msg, c.want)
+			}
+		})
 	}
 }

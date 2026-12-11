@@ -3,6 +3,7 @@ package httpapi
 import (
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -215,4 +216,37 @@ func TestLoginLinkRoute(t *testing.T) {
 		t.Fatalf("a used link goes to %q", loc)
 	}
 	c.call("GET", "/api/me", nil, http.StatusUnauthorized, nil)
+}
+
+// What went wrong comes back to the sign-in page as one short line: here
+// authentik's whole 404 page for an application it doesn't know, which
+// used to land in the address and on the page.
+func TestSSOErrorsComeBackAsOneLine(t *testing.T) {
+	authentik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("\n\n<!DOCTYPE html>\n<html><body>" + strings.Repeat("<p>Not Found</p>\n", 500) + "</body></html>\n"))
+	}))
+	t.Cleanup(authentik.Close)
+	issuer := authentik.URL + "/application/o/tritondrive/"
+	e := newEnv(t, func(cfg *server.Config) {
+		cfg.OIDC = &server.OIDCConfig{Issuer: issuer, ClientID: "tritondrive", ClientSecret: "secret", AdminGroup: "admins", Name: "authentik"}
+	})
+	loc := e.call("GET", "/api/auth/oidc/start", nil, http.StatusSeeOther, nil).Header.Get("Location")
+	q, err := url.ParseQuery(strings.TrimPrefix(loc, "/#/?"))
+	want := "Couldn't read authentik's sign-in settings at " + issuer + ": it answered 404 Not Found. " +
+		"Check the issuer address: copy it exactly, including any trailing slash."
+	if err != nil || !strings.HasPrefix(loc, "/#/?error=") || q.Get("error") != want {
+		t.Fatalf("starting sent the browser to %q; want the sign-in page saying %q", loc, want)
+	}
+
+	for in, want := range map[string]string{
+		"Start again.": "Start again.",
+		"sign-in rejected: oauth2: cannot fetch token: 400 Bad Request\nResponse: <html>": "sign-in rejected: oauth2: cannot fetch token: 400 Bad Request",
+		strings.Repeat("x", 400): strings.Repeat("x", 300) + "…",
+	} {
+		if got, _ := url.ParseQuery(errorQuery(in)); got.Get("error") != want {
+			t.Errorf("errorQuery(%.30q) = %q; want %q", in, got.Get("error"), want)
+		}
+	}
 }
