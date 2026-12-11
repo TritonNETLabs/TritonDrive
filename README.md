@@ -28,7 +28,7 @@ back as **network drives** your computers already know how to use.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/how-it-works-dark.svg">
-    <img src="docs/assets/how-it-works-light.svg" alt="Your devices connect to TritonDrive as network drives over SMB or WebDAV, mount it over NFS, or use SFTP, S3 or the web app. TritonDrive keeps volumes and files, encrypts them, and spreads them across Google Drive and OneDrive accounts, S3-compatible buckets and local disks." width="100%">
+    <img src="docs/assets/how-it-works-light.svg" alt="Your devices connect to TritonDrive as network drives over SMB or WebDAV, mount it over NFS, use whole disks over NVMe/TCP, or use SFTP, S3 or the web app. TritonDrive keeps volumes and files, encrypts them, and spreads them across Google Drive and OneDrive accounts, S3-compatible buckets and local disks." width="100%">
   </picture>
 </p>
 
@@ -45,8 +45,8 @@ Files are encrypted with AES-256-GCM on your machine, under keys only you
 hold. Providers see random-looking blocks, nothing more. Private volumes
 have keys of their own, so they stay closed until one of their members
 signs in. You choose how TritonDrive unlocks after a restart: by itself,
-only on your own network (with a Tang server), or only when an
-administrator signs in.
+only on your own network (with a Tang server), only when an
+administrator signs in, or only with a recovery key.
 
 **Every way to connect.**
 SMB for Windows and Macs, with *Previous Versions*. NFS 4.2, 4.1 and 3.
@@ -81,16 +81,16 @@ with your recovery key, and import the whole pool: volumes, files, shares
 and users come back from the cloud.
 
 **Small and fast.**
-One container of about 40 MB, web app included, for x86-64 and ARM64, so
-it runs on a home server, a NAS box or a Raspberry Pi. A local cache keeps
-recent files fast and fetches what you're about to read. Small files are
-packed into larger objects, and daily limits keep you inside each
-provider's quotas.
+One container, under 20 MB to download with the web app included, for
+x86-64 and ARM64, so it runs on a home server, a NAS box or a Raspberry
+Pi. A local cache keeps recent files fast and fetches what you're about to
+read. Small files are packed into larger objects, and daily limits keep
+you inside each provider's quotas.
 
 ## See it
 
 <p align="center">
-  <img src="docs/assets/demo.gif" alt="A walk through the TritonDrive web app: the overview, cloud accounts, adding an account, the storage pool and its redundancy profiles, creating a volume, browsing files, connecting to a share, and dark mode." width="100%">
+  <img src="docs/assets/demo.gif" alt="A walk through the TritonDrive web app: signing in, the overview, cloud accounts and the kinds you can add, the storage pool and its redundancy profiles, creating a volume, browsing pictures as a grid and previewing one, a share's addresses for WebDAV, SMB, SFTP, NFS and S3, public links, the activity log, and dark mode." width="100%">
 </p>
 
 ## How it works
@@ -145,17 +145,19 @@ Then open **http://localhost:8080**, create the administrator, and follow
 *Getting started*: add accounts, create the pool, create a volume, share a
 folder. Shares are on port 8080 (WebDAV), 2222 (SFTP) and 9000 (S3).
 
-**For SMB and NFS shares**, use the image with Samba (tags ending in `-smb`)
-and add `deployments/compose.smb.yaml`:
+**For SMB shares**, use the image with Samba (tags ending in `-smb`) and
+add `deployments/compose.smb.yaml`, which turns on NFS too:
 
 ```bash
 docker compose -f deployments/compose.yaml -f deployments/compose.smb.yaml up -d --build
 ```
 
 SMB needs a privileged container (`/dev/fuse` and `SYS_ADMIN`) and the host's
-port 445. NFS uses port 2049 (and 111 for NFSv3 clients' locks), and each
+port 445. **For NFS alone**, the normal image is enough: set
+`TD_NFS_LISTEN=:2049` and publish ports 2049 and 111 (TCP and UDP). Each
 share lists the networks that may mount it. The
-[operations guide](docs/operations/README.md#smb-and-nfs-shares) explains both.
+[operations guide](docs/operations/README.md#smb-and-nfs-shares) explains both,
+and [disks over NVMe/TCP](docs/operations/README.md#disks-nvmetcp) too.
 
 ### Before you rely on it
 
@@ -192,8 +194,9 @@ Kubernetes, and moving to new hardware.
 ## Status
 
 TritonDrive works end to end today. Its features are covered by automated
-tests, including a bench that runs real clients against simulated clouds. It's young software: keep an independent backup of
-anything you can't afford to lose.
+tests, including a bench that runs real clients against simulated clouds.
+It's young software: keep an independent backup of anything you can't
+afford to lose.
 
 Not there yet: cloud key management (KMS), Time Machine backups for Macs,
 SSH keys for SFTP, OneDrive work and school accounts, and running more than
@@ -207,6 +210,8 @@ Everything builds and tests in Docker; no local Go or Node is needed.
 docker compose -f build/docker/compose.test.yaml run --rm test   # Go: format, vet, race-enabled tests
 docker compose -f build/docker/compose.test.yaml run --rm shares # FUSE and SMB tests (needs /dev/fuse)
 docker compose -f build/docker/compose.test.yaml run --rm web    # web app: type-check, tests, build
+docker compose -f build/docker/compose.test.yaml run --rm disks  # disks over NVMe/TCP (needs nvme-tcp on the host)
+make e2e-smoke                                                   # the end-to-end bench: real clients, simulated clouds
 ```
 
 The code is a stack of four layers, each with a specification and a
@@ -228,13 +233,14 @@ and [releasing](docs/operations/releasing.md).
 <summary>Repository layout</summary>
 
 ```
-build/       Container and packaging inputs
+build/       Container and packaging inputs; demo/ records the GIF above
 configs/     Example configuration
 deployments/ Compose files for running a node (compose.smb.yaml adds SMB and NFS),
              and kubernetes/ for the CSI driver
 docs/        Architecture, decision records, operations, session history
 src/         Go module sources
-  cmd/         tritond (daemon), tritonctl (admin CLI, not written yet)
+  cmd/         tritond (daemon), tritondrive-csi (Kubernetes CSI driver),
+               tritonctl (admin CLI, not written yet)
   internal/
     blockstore/  L1  backends (memory, folder, s3, gdrive, onedrive),
                      redundancy, cache, pool format, stack lifecycle
@@ -244,6 +250,12 @@ src/         Go module sources
                      nvme/ shares and disks; httpapi/ for the web app
     server/      L4  control plane
     webui/       L4  the embedded web app
+    auth/            single sign-on, sign-in protection, authenticator codes
+    alert/           alerts by email, ntfy and webhook
+    observability/   Prometheus metrics and speed figures
+    dbdriver/        database drivers by name; sqlitedb/ opens the SQLite ones
+    keylock/         a lock per key
+    config/          not used yet: the daemon reads TD_* variables
     e2e/             tests spanning layers
 test/        Test map, integration tests, and the end-to-end bench (e2e/)
 web/         The React + TypeScript web app

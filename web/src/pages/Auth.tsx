@@ -44,7 +44,7 @@ function AuthLayout({ title, intro, wide, children }: { title: string; intro: st
             </li>
             <li>
               <Share2 size={18} aria-hidden />
-              <span>Share folders over WebDAV and SFTP, and map them as network drives.</span>
+              <span>Share folders over SMB, NFS, WebDAV, SFTP and S3, and map them as network drives.</span>
             </li>
           </ul>
         </div>

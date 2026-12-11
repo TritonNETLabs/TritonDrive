@@ -473,9 +473,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
     volume's share not found, as Samba cannot enter its folder; access
     denied would need the share's folder to stay visible while locked. Cloud KMS drivers can still register a URI
     scheme; a self-hosted node does not need one.
-  - **Users, what is left** (ADR-0051): locking an account after wrong
-    passwords and limits on tries; restores for users; a switch to keep
-    one user out of the web app.
+  - **Users, what is left** (ADR-0051): restores for users; a switch to
+    keep one user out of the web app. Wrong passwords are limited by
+    ADR-0057, which refuses the guesser rather than locking the account.
   - **OneDrive, what is left** (ADR-0053): checking four things against a
     real personal account -- whether an upload makes a missing folder,
     whether `permanentDelete` works on free accounts, whether *used*

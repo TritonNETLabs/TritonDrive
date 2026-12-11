@@ -1,0 +1,71 @@
+# Records docs/assets/demo.gif: a throwaway TritonDrive with made-up
+# content, walked through by a browser. Run it with build/demo/run.sh.
+name: tritondrive-demo
+
+services:
+  # The node, with Samba so the shares show their SMB addresses. Its
+  # accounts are folders on tmpfs: their sizes are the tmpfs limits, and
+  # only what is written takes memory.
+  nas:
+    build:
+      context: ../..
+      dockerfile: build/docker/Dockerfile
+      target: runtime-smb
+      args:
+        VERSION: ${VERSION:-dev}
+    image: tritondrive-demo:nas
+    devices:
+      - /dev/fuse
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - apparmor:unconfined
+    tmpfs:
+      - /run/tritondrive
+      - /srv/nas-ssd:size=512g
+      - /srv/office-share:size=1024g
+      - /srv/usb-archive:size=2048g
+    environment:
+      TD_PUBLIC_URL: http://nas.local:8080
+      TD_NFS_LISTEN: ":2049"
+    networks:
+      demo:
+        aliases: [nas.local]
+
+  # Makes the administrator, accounts, pool, volumes, users, shares, files
+  # and links.
+  setup:
+    image: python:3.12-slim
+    command: ["sh", "-c", "pip install -q --root-user-action=ignore pillow && python -I /demo/setup.py"]
+    volumes:
+      - ./:/demo:ro
+      - work:/work
+    networks: [demo]
+    profiles: [steps]
+
+  # Walks the web app and saves the frames.
+  record:
+    image: mcr.microsoft.com/playwright:v1.65.1-noble
+    working_dir: /work/node
+    command: ["sh", "-c", "npm init -y >/dev/null && npm install -s playwright@1.65.1 && cp /demo/record.mjs . && node record.mjs"]
+    volumes:
+      - ./:/demo:ro
+      - work:/work
+    networks: [demo]
+    profiles: [steps]
+
+  # Makes the GIF from the frames.
+  gif:
+    image: python:3.12-slim
+    command: ["sh", "-c", "pip install -q --root-user-action=ignore pillow && python -I /demo/gif.py /work/frames /out/demo.gif"]
+    volumes:
+      - ./:/demo:ro
+      - work:/work
+      - ../../docs/assets:/out
+    profiles: [steps]
+
+networks:
+  demo:
+
+volumes:
+  work:

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="470" viewBox="0 0 1000 470" role="img" aria-labelledby="t d">
   <title id="t">How TritonDrive works</title>
-  <desc id="d">Your computers connect to TritonDrive as network drives over SMB or WebDAV, mount it over NFS, or use SFTP or the web app. TritonDrive keeps volumes and files, encrypts everything, and spreads it with mirroring or parity across storage you already have: Google Drive and OneDrive accounts, S3-compatible buckets and local disks. Providers only see encrypted blocks, and losing an account loses nothing.</desc>
+  <desc id="d">Your computers connect to TritonDrive as network drives over SMB or WebDAV, mount it over NFS, use whole disks over NVMe/TCP, or use SFTP, S3 or the web app. TritonDrive keeps volumes and files, encrypts everything, and spreads it with mirroring or parity across storage you already have: Google Drive and OneDrive accounts, S3-compatible buckets and local disks. Providers only see encrypted blocks, and losing an account loses nothing.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0 L10 5 L0 10 z" fill="#8c959f"/>
@@ -34,7 +34,7 @@
 
   <rect class="card" x="30" y="142" width="240" height="66" rx="10"/>
   <text class="title" x="48" y="171">Linux and Unix machines</text>
-  <text class="sub" x="48" y="192">Mount over NFS on your network</text>
+  <text class="sub" x="48" y="192">NFS mounts and NVMe/TCP disks</text>
 
   <rect class="card" x="30" y="222" width="240" height="66" rx="10"/>
   <text class="title" x="48" y="251">Any SFTP client</text>
