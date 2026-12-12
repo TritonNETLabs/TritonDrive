@@ -470,6 +470,30 @@ func (s *Stack) Superblock(ctx context.Context) (pool.Superblock, error) {
 	return s.Vault.ReadSuperblock(ctx)
 }
 
+// Rename gives the pool another name: a new superblock generation on the
+// backends, then the placement database. Like every superblock it must
+// reach a majority of the backends, or the old name stays; backends that
+// missed it catch up at the next superblock, such as the next snapshot.
+func (s *Stack) Rename(ctx context.Context, name string) error {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	old := s.Name
+	s.Name = name
+	if err := s.writeSuperblock(ctx, nil); err != nil {
+		// The few backends that took the new name would show it, as the
+		// newest generation, until the next superblock: give them the old
+		// name again now. Best effort.
+		s.Name = old
+		s.writeSuperblock(context.WithoutCancel(ctx), nil)
+		return fmt.Errorf("layer 1: rename pool: %w", err)
+	}
+	s.cfg.PoolName = name
+	if err := s.placements.SetMeta(ctx, metaPoolName, name); err != nil {
+		return fmt.Errorf("layer 1: rename pool: %w", err)
+	}
+	return nil
+}
+
 // WriteKeys keeps the control plane's key slot table, generation gen, with
 // the pool on every backend (ADR-0044).
 func (s *Stack) WriteKeys(ctx context.Context, gen uint64, raw []byte) error {

@@ -512,6 +512,8 @@ type Tx interface {
 	// The pool record (there is at most one).
 	Pool() (Pool, bool, error)
 	CreatePool(p Pool) error
+	// RenamePool changes the pool record's name; ErrNotFound without one.
+	RenamePool(name string) error
 	DeletePool() error
 
 	// Shares.

@@ -10,6 +10,7 @@ import {
   Layers,
   LoaderCircle,
   Package,
+  Pencil,
   Plus,
   ScanSearch,
   Search,
@@ -33,6 +34,7 @@ import {
   LinkButton,
   Loading,
   Menu,
+  Modal,
   PageHeader,
   ProviderIcon,
   Stat,
@@ -77,6 +79,7 @@ export function Pool({ onChange }: { onChange: () => void }) {
   const act = useAction();
   const toast = useToast();
   const [removing, setRemoving] = useState<Account | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const perfOf = (name: string) => perf.data?.accounts.find((p) => p.name === name);
 
   const reload = () => {
@@ -141,7 +144,13 @@ export function Pool({ onChange }: { onChange: () => void }) {
             <Button icon={ShieldCheck} onClick={() => run(() => api.scrub(false), "Check started")} disabled={act.busy}>
               Check
             </Button>
-            <Menu label="More pool actions" items={[{ label: "Deep check (reads everything)", icon: ScanSearch, onSelect: () => run(() => api.scrub(true), "Deep check started") }]} />
+            <Menu
+              label="More pool actions"
+              items={[
+                { label: "Rename", icon: Pencil, onSelect: () => setRenaming(true) },
+                { label: "Deep check (reads everything)", icon: ScanSearch, onSelect: () => run(() => api.scrub(true), "Deep check started") },
+              ]}
+            />
           </>
         }
       />
@@ -289,7 +298,55 @@ export function Pool({ onChange }: { onChange: () => void }) {
           The account holds no pool data any more. It stays registered and can be added back later.
         </Confirm>
       )}
+      {renaming && (
+        <RenamePool
+          name={p.name ?? ""}
+          onClose={() => setRenaming(false)}
+          onRenamed={() => {
+            reload();
+            onChange();
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/** RenamePool gives the pool another name. It's only a label: shares and their addresses keep theirs. */
+function RenamePool({ name, onClose, onRenamed }: { name: string; onClose: () => void; onRenamed: () => void }) {
+  const [to, setTo] = useState(name);
+  const act = useAction();
+  const toast = useToast();
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const next = to.trim();
+    if (
+      await act.run(async () => {
+        await api.renamePool(next);
+        toast("ok", `Pool renamed “${next}”`);
+      })
+    ) {
+      onRenamed();
+      onClose();
+    }
+  };
+  return (
+    <Modal title="Rename the storage pool" description="The name is only a label. Shares, their addresses and S3 buckets keep their own names." icon={Pencil} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="modal-body">
+          <TextField label="New name" value={to} onChange={setTo} required autoFocus help="Up to 64 characters." />
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy} disabled={to.trim() === "" || to.trim() === name}>
+            Rename
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

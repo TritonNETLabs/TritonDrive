@@ -225,6 +225,12 @@ rescues a forgotten password.
    organisation's storage: give it a size too.
 2. **Storage pool** — choose the accounts and create it. Accounts are failure
    domains: redundancy places copies or parity shards on different ones.
+   The pool's name is only a label, shown on the page and when importing
+   the pool: shares, their addresses and S3 buckets go by their own names.
+   To change it, *More pool actions → Rename*. A majority of the pool's
+   accounts must take the new name, or it keeps the old one; the others
+   catch up at the next metadata snapshot. The API is `PATCH /api/pool`
+   with `name`.
 3. **Volumes** — choose redundancy per volume: *Mirror* (2 accounts, like
    RAID 1), *Parity* (3, like RAID 5), *Double parity* (6, like RAID 6) and
    others; set a size limit if wanted. You can change the redundancy and

@@ -173,6 +173,7 @@ func (a *API) Handler() http.Handler {
 
 	auth("GET /api/pool", a.pool)
 	auth("POST /api/pool", a.createPool)
+	auth("PATCH /api/pool", a.patchPool)
 	auth("POST /api/pool/accounts", a.addToPool)
 	auth("POST /api/pool/accounts/{name}/drain", a.drain)
 	auth("DELETE /api/pool/accounts/{name}", a.removeFromPool)
@@ -1284,6 +1285,23 @@ func (a *API) setGoogle(w http.ResponseWriter, r *http.Request) {
 func (a *API) pool(w http.ResponseWriter, r *http.Request) {
 	v, err := a.S.PoolStatus(r.Context())
 	a.respond(w, r, http.StatusOK, v, err)
+}
+
+// patchPool changes the pool's name; a field left out stays as it is.
+func (a *API) patchPool(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name *string `json:"name"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	var err error
+	if body.Name != nil {
+		err = a.S.RenamePool(r.Context(), *body.Name)
+	} else {
+		server.Unchanged(r.Context())
+	}
+	a.respond(w, r, 0, nil, err)
 }
 
 type accountList struct {

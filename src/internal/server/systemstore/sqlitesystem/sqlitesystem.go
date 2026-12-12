@@ -1485,6 +1485,11 @@ func (t *txn) CreatePool(p systemstore.Pool) error {
 	return err
 }
 
+func (t *txn) RenamePool(name string) error {
+	res, err := t.exec(`UPDATE pool SET name = ? WHERE id = 1`, name)
+	return mustAffect(res, err, "pool")
+}
+
 func (t *txn) DeletePool() error {
 	_, err := t.exec(`DELETE FROM pool`)
 	return err

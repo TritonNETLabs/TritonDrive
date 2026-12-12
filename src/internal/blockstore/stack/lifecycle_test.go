@@ -465,3 +465,61 @@ func TestDrainFromConfiguration(t *testing.T) {
 		t.Fatal("removing a drained backend degraded blocks")
 	}
 }
+
+// ---- Renaming the pool ----------------------------------------------------------
+
+// TestRenameReachesTheBackends: a new name goes into a new superblock and
+// the placement database, stays through a restart, and is what a new
+// machine sees when it imports the pool. Without a majority of the
+// backends it is refused, and the old name stays, on them too.
+func TestRenameReachesTheBackends(t *testing.T) {
+	e := newEnv(t, 3, nil)
+	blocks := e.write(3, 1000, 1)
+	before, _ := e.stack.Superblock(ctx)
+	if err := e.stack.Rename(ctx, "abyss"); err != nil {
+		t.Fatal(err)
+	}
+	if sb, err := e.stack.Superblock(ctx); err != nil || sb.Name != "abyss" || sb.Generation != before.Generation+1 || e.stack.Name != "abyss" {
+		t.Fatalf("after Rename: stack %q, superblock %+v, %v", e.stack.Name, sb, err)
+	}
+
+	// Opened again without a name, it takes the placement database's,
+	// which matches the superblock: nothing to rewrite.
+	e.stop()
+	e.cfg.PoolName = ""
+	e.start()
+	if sb, _ := e.stack.Superblock(ctx); e.stack.Name != "abyss" || sb.Generation != before.Generation+1 {
+		t.Fatalf("reopened: stack %q, superblock generation %d", e.stack.Name, sb.Generation)
+	}
+
+	// Two of three backends down: refused, and the one that answered
+	// keeps the old name.
+	for _, p := range e.providers[:2] {
+		p.SetOffline(true)
+	}
+	if err := e.stack.Rename(ctx, "reef"); err == nil {
+		t.Fatal("Rename succeeded on 1 of 3 backends")
+	}
+	for _, p := range e.providers[:2] {
+		p.SetOffline(false)
+	}
+	if sb, _ := e.stack.Superblock(ctx); e.stack.Name != "abyss" || sb.Name != "abyss" {
+		t.Fatalf("after a refused Rename: stack %q, superblock %q", e.stack.Name, sb.Name)
+	}
+
+	// A new machine with only the backends finds the pool by its new name.
+	e.stop()
+	s, rep, err := Import(ctx, Config{Backends: e.cfg.Backends, PlacementDB: filepath.Join(t.TempDir(), "placements.db")}, e.backends(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if rep.Name != "abyss" || s.Name != "abyss" {
+		t.Fatalf("import = %+v, stack %q", rep, s.Name)
+	}
+	for i, b := range blocks {
+		if got, err := s.Get(ctx, b.id, 0, -1); err != nil || !bytes.Equal(got, b.data) {
+			t.Fatalf("block %d after import: %v", i, err)
+		}
+	}
+}

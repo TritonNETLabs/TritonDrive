@@ -20,11 +20,11 @@ behaviour:
 | [02](coverage/02-webdav-sftp-s3-disks.md) | WebDAV, SFTP, S3 and disks over NVMe/TCP | 157 behaviours |
 | [03](coverage/03-files-across-protocols.md) | Files across protocols: operations, names, links, attributes, ACLs, locks, quotas | 160 behaviours, and the protocol matrices |
 | [04](coverage/04-volumes-shares-snapshots-browser.md) | Volumes, shares, snapshots, the file browser, public links | 205 behaviours |
-| [05](coverage/05-pool-accounts-encryption.md) | The pool, cloud accounts and encryption | 193 behaviours, and cloud conditions by provider |
+| [05](coverage/05-pool-accounts-encryption.md) | The pool, cloud accounts and encryption | 194 behaviours, and cloud conditions by provider |
 | [06](coverage/06-sign-in-users-security.md) | Sign-in, users, security, alerts, the activity log | 251 behaviours |
-| [07](coverage/07-api-routes.md) | The HTTP API, route by route | 187 routes |
+| [07](coverage/07-api-routes.md) | The HTTP API, route by route | 188 routes |
 | [08](coverage/08-daemon-operations.md) | The daemon: settings, start and stop, upgrades, images, Kubernetes, CI, the clock | 168 behaviours, 50 settings |
-| [09](coverage/09-web-app.md) | The web app in a browser | 222 journeys |
+| [09](coverage/09-web-app.md) | The web app in a browser | 223 journeys |
 | [10](coverage/10-scenarios-to-write.md) | Every proposed scenario, by suite, with the gaps it closes | 615 new, 30 to extend |
 
 ## How to read it
@@ -71,7 +71,7 @@ built image with real clouds under it.
 
 ## The numbers
 
-1,273 behaviours outside the web app:
+1,274 behaviours outside the web app:
 
 | Area | Behaviours | Covered | Partial | Below only | None |
 | --- | --- | --- | --- | --- | --- |
@@ -79,18 +79,18 @@ built image with real clouds under it.
 | 2. WebDAV, SFTP, S3, disks | 157 | 32 | 22 | 74 | 29 |
 | 3. Files across protocols | 160 | 12 | 39 | 89 | 20 |
 | 4. Volumes, shares, snapshots, file browser | 205 | 50 | 24 | 115 | 16 |
-| 5. Pool, accounts, encryption | 193 | 61 | 14 | 111 | 7 |
+| 5. Pool, accounts, encryption | 194 | 61 | 14 | 112 | 7 |
 | 6. Sign-in, users, security | 251 | 78 | 12 | 140 | 21 |
 | 8. The daemon and its operation | 168 | 27 | 18 | 57 | 66 |
-| **All** | **1,273** | **294** (23%) | **137** (11%) | **664** (52%) | **178** (14%) |
+| **All** | **1,274** | **294** (23%) | **137** (11%) | **665** (52%) | **178** (14%) |
 
 - Of the 294 covered, about **146 are checked on every push**, 138 weekly,
   and 10 only when someone runs the speed suite.
-- **The API**: 187 routes. The bench calls 125 and checks what they did, calls
-  5 only to clean up, and **never calls 57**.
+- **The API**: 188 routes. The bench calls 125 and checks what they did, calls
+  5 only to clean up, and **never calls 58**.
 - **Settings**: of 50 environment variables, 8 are covered from outside, 12
   partly, 24 only in process, and 6 have no test at any tier.
-- **The web app**: 222 journeys. 199 have a component test, 134 have the bench
+- **The web app**: 223 journeys. 200 have a component test, 134 have the bench
   under their API, 15 have neither, and **none is ever run in a browser**.
 - Whole groups with nothing from outside: volume snapshots and restores (0 of
   40), permissions and groups (0 of 15), upgrades (0 of 19), sign-in through
@@ -239,7 +239,7 @@ says.
 
 | # | Package | Scenarios | Closes | Needs |
 | --- | --- | --- | --- | --- |
-| C1 | **Everyday administration and the file browser**, and most of the 57 routes never called | `TestSmokeShareOptions`, `TestSmokeMyShares`, `TestSmokeVolumeRefusals`, `TestSmokeVolumeUsage`, `TestSmokeVolumeDeleted`, `TestSmokeEmptyTrash`, `TestSmokeBrowserMove`, `TestSmokeBrowserPreview`, `TestSmokeBrowserFileInUse`, `TestSmokeCopyCancelled`, `TestRecoveryCopyThroughARestart`, `TestRecoveryPrivateVolumeRenamed`; the account and pool rows of [05](coverage/05-pool-accounts-encryption.md) (testing before adding, removing an account, speed tests, drains, the profiles offered) | BRW-18, BRW-23, BRW-29, BRW-32, BRW-33, BRW-47, BRW-48, VOL-02, VOL-06, VOL-19, VOL-24 to VOL-26, SHR-02 to SHR-04, SHR-12, SHR-15, SHR-18, SHR-21, ACC-10, ACC-12, ACC-21, ACC-35, ACC-38 to ACC-40, POOL-04, POOL-08, POOL-09, POOL-13 to POOL-19, POOL-72, S3-04, S3-06, the routes of section 7.21 | Nothing new |
+| C1 | **Everyday administration and the file browser**, and most of the 58 routes never called | `TestSmokeShareOptions`, `TestSmokeMyShares`, `TestSmokeVolumeRefusals`, `TestSmokeVolumeUsage`, `TestSmokeVolumeDeleted`, `TestSmokeEmptyTrash`, `TestSmokeBrowserMove`, `TestSmokeBrowserPreview`, `TestSmokeBrowserFileInUse`, `TestSmokeCopyCancelled`, `TestRecoveryCopyThroughARestart`, `TestRecoveryPrivateVolumeRenamed`; the account and pool rows of [05](coverage/05-pool-accounts-encryption.md) (testing before adding, removing an account, speed tests, drains, the profiles offered) | BRW-18, BRW-23, BRW-29, BRW-32, BRW-33, BRW-47, BRW-48, VOL-02, VOL-06, VOL-19, VOL-24 to VOL-26, SHR-02 to SHR-04, SHR-12, SHR-15, SHR-18, SHR-21, ACC-10, ACC-12, ACC-21, ACC-35, ACC-38 to ACC-40, POOL-04, POOL-08, POOL-09, POOL-13 to POOL-19, POOL-72, S3-04, S3-06, the routes of section 7.21 | Nothing new |
 | C2 | **Alerts, the activity log, metrics** | `TestRecoveryAlertByEmail`, `TestRecoveryAlertByNtfy`, `TestRecoveryAlertFormats`, `TestRecoveryAlertTriedAgain`, `TestLossAccountUnreachableAlert`, `TestLossLessProtectedAlert`, `TestLossRecordsNotSaved`, `TestSmokeVolumeNearlyFullAlert`, `TestLossAlertNotRepeatedAfterARestart`, `TestSmokeAuditEveryArea`, `TestRecoveryAuditAfterARestart`, `TestSmokeMetricsFollowTheWork` | ALERT-02 to ALERT-04, ALERT-19, ALERT-22 to ALERT-33, AUDIT-05, AUDIT-07, AUDIT-09, AUDIT-11, AUDIT-12, AUDIT-18, AUDIT-20, OBS-05, OBS-06, OBS-08, OBS-10, OBS-13, OBS-15, OBS-18 | The SMTP sink and ntfy receiver; shorter alert waits |
 | C3 | **Upkeep on the clock** | `TestPoolDeletedFilesFreeTheClouds`, `TestPoolProtectionChangeFreesOldCopies`, `TestPoolPacksCompacted`, `TestPoolOldSnapshotsGo`, `TestLossChecksRunOnTheirOwn`, `TestLossKilledMidUploadLeavesNoGarbage`, `TestSmokeSnapshotSchedulePrunes`, `TestSmokeTrashSwept`, `TestClockSnapshotSchedule`, `TestSoakMixedWork`, `TestSoakSmallMachine`, `TestSoakManyConnections` | POOL-28, POOL-89, POOL-91 to POOL-95, SNAP-25 to SNAP-27, BRW-30, FS-149, FS-150, TIME-01, TIME-03, TIME-05 to TIME-07, TIME-09, TIME-18 to TIME-21 | Shorter waits or a clock |
 | C4 | **What ships**: images, compose files, Kubernetes | CI steps: start the arm64 images under emulation, run real work on the `runtime` image, pull a published image back, run `deployments/compose.yaml` and `example.yaml` as written; `TestK8sPodDeleted`, `TestK8sTwoPodsOneVolume`, `TestK8sDriverRestarted`, `TestK8sNodeRebooted`, `TestK8sTokenReplacedUnderAPod`, `TestK8sExampleAsWritten` | IMG-02, IMG-03, IMG-08 to IMG-13, K8S-06 to K8S-09, K8S-14, K8S-16, K8S-17, K8S-19, CI-02, CI-05 to CI-09, CI-11, CI-12 | Nothing new |
@@ -247,7 +247,7 @@ says.
 
 ### Stage D: the web app in a browser
 
-A new `browser` suite: 81 scenarios proposed for the 222 journeys. The first
+A new `browser` suite: 81 scenarios proposed for the 223 journeys. The first
 fifteen, where only a browser can find the bug
 ([09](coverage/09-web-app.md), section 9.26):
 

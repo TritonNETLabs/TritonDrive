@@ -506,6 +506,44 @@ describe("Pool", () => {
     expect(screen.queryByRole("button", { name: "Add g to the pool" })).not.toBeInTheDocument();
   });
 
+  it("renames the pool, and says why when it can't", async () => {
+    let name = "home";
+    let answered = false;
+    const calls = fakeServer({
+      "GET /api/pool": () => ({ exists: true, name, id: "p1", health: "healthy", accounts: [account("a", { in_pool: true })], blocks: 0, logical_bytes: 0, stored_bytes: 0, degraded_blocks: 0, repair_queue: 0 }),
+      "GET /api/accounts": [account("a", { in_pool: true })],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "PATCH /api/pool": (body: { name: string }) => {
+        if (!answered) {
+          answered = true;
+          return apiError(502, "provider unavailable: too few of the pool's accounts answered, so it keeps the name home. Check the accounts, then try again", "unavailable");
+        }
+        name = body.name;
+        return undefined;
+      },
+    });
+    const onChange = vi.fn();
+    render(<Pool onChange={onChange} />);
+    expect(await screen.findByText(/“home”/)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await pick(user, "More pool actions", "Rename");
+    const dialog = screen.getByRole("dialog", { name: "Rename the storage pool" });
+    expect(within(dialog).getByText(/Shares, their addresses and S3 buckets keep their own names/)).toBeInTheDocument();
+    const field = within(dialog).getByLabelText(/New name/);
+    expect(field).toHaveValue("home");
+    expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+    await user.clear(field);
+    expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+    await user.type(field, " abyss ");
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    expect(await within(dialog).findByText(/too few of the pool's accounts answered/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toEqual([{ name: "abyss" }, { name: "abyss" }]);
+    expect(await screen.findByText(/“abyss”/)).toBeInTheDocument();
+    expect(onChange).toHaveBeenCalled();
+  });
+
   it("shows a running pool, its work and profiles, and manages accounts", async () => {
     const calls = fakeServer({
       "GET /api/pool": {

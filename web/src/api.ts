@@ -1077,6 +1077,7 @@ export const api = {
 
   pool: () => request<PoolStatus>("GET", "/api/pool"),
   createPool: (name: string, accounts: string[]) => request<PoolStatus>("POST", "/api/pool", { name, accounts }),
+  renamePool: (name: string) => request<void>("PATCH", "/api/pool", { name }),
   addToPool: (account: string) => request<void>("POST", "/api/pool/accounts", { account }),
   drain: (name: string, draining: boolean) => request<void>("POST", `/api/pool/accounts/${enc(name)}/drain`, { draining }),
   removeFromPool: (name: string) => request<void>("DELETE", `/api/pool/accounts/${enc(name)}`),

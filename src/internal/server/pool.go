@@ -812,6 +812,48 @@ func (s *Server) setMembership(ctx context.Context, name string, inPool, drainin
 	return s.update(ctx, func(tx systemstore.Tx) error { return tx.SetAccountPool(name, inPool, draining) })
 }
 
+// RenamePool gives the storage pool another name. The name is a label,
+// shown here and when importing the pool: shares, buckets and addresses go
+// by volume and share names, and encryption by the pool's ID.
+func (s *Server) RenamePool(ctx context.Context, to string) error {
+	s.poolMu.Lock()
+	defer s.poolMu.Unlock()
+	if err := validPoolName(to); err != nil {
+		return err
+	}
+	rec, ok, err := s.poolRecord(ctx)
+	if err != nil {
+		return err
+	} else if !ok {
+		return ErrNoPool
+	}
+	if to == rec.Name {
+		s.unchanged(ctx)
+		return nil
+	}
+	st := s.store.current()
+	if st == nil {
+		return fmt.Errorf("%w: the storage pool isn't open yet; try again once it is", ErrConflict)
+	}
+	// The accounts first: a majority must take the new name.
+	if err := st.Rename(ctx, to); err != nil {
+		if st.Name == to { // the accounts have it; this node's copy failed
+			return err
+		}
+		s.log.Warn("renaming the storage pool failed", "to", to, "err", err)
+		return fmt.Errorf("%w: too few of the pool's accounts answered, so it keeps the name %s. Check the accounts, then try again",
+			ErrUnavailable, rec.Name)
+	}
+	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.RenamePool(to) }); err != nil {
+		st.Rename(context.WithoutCancel(ctx), rec.Name) // best effort: the accounts follow this node's record
+		return err
+	}
+	s.log.Info("storage pool renamed", "from", rec.Name, "to", to)
+	s.Record(ctx, Entry{Area: AreaStorage, Action: "pool.rename", Text: "Renamed storage pool " + rec.Name + " to " + to + ".",
+		Changes: []Change{{What: "Name", From: rec.Name, To: to}}})
+	return nil
+}
+
 // AddToPool adds a registered account to the pool.
 func (s *Server) AddToPool(ctx context.Context, name string) error {
 	s.poolMu.Lock()

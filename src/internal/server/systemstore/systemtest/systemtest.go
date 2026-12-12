@@ -798,6 +798,9 @@ func poolAndSettings(t *testing.T, s systemstore.Store) {
 		}
 		return nil
 	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.RenamePool("abyss") }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("RenamePool without a pool: %v", err)
+	}
 	update(t, s, func(tx systemstore.Tx) error {
 		if err := tx.SetSetting("k", []byte("v1")); err != nil {
 			return err
@@ -818,6 +821,13 @@ func poolAndSettings(t *testing.T, s systemstore.Store) {
 		}
 		if v, ok, _ := tx.Setting("k"); !ok || string(v) != "v2" {
 			t.Errorf("Setting = %q %v", v, ok)
+		}
+		return nil
+	})
+	update(t, s, func(tx systemstore.Tx) error { return tx.RenamePool("abyss") })
+	view(t, s, func(tx systemstore.Tx) error {
+		if p, _, _ := tx.Pool(); p.Name != "abyss" || p.PoolID != "p1" || !p.Created.Equal(t0) {
+			t.Errorf("Pool after RenamePool = %+v", p)
 		}
 		return nil
 	})

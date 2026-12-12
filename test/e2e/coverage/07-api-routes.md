@@ -2,7 +2,7 @@
 
 Part of the [end-to-end coverage plan](../COVERAGE.md), which explains the tiers (B the bench, D the daemon in process, K a real kernel or third-party client against an in-process adapter, S the control plane in process, U other in-process tests, W the web app's vitest tests), the statuses, and how far to trust this. Nothing was run to write it: every status comes from reading the tests as they were on 2026-12-11. "(unverified)" marks what was not confirmed in code.
 
-`src/internal/adapter/httpapi/api.go` registers 187 routes, a method and a path each: the bench calls 130 of them, 125 with the answer or its effect checked and 5 only in cleanups whose answers are dropped or logged. The other 57 are never called from outside; in-process tests over HTTP (`src/internal/adapter/httpapi`) call 56 of them and no test calls the last, `DELETE /api/me/files/{share}/uploads/{id}`; the web app calls every route but seven. Calls were matched by method and path at each call site: every request in `test/e2e/runner` and `test/e2e/scenarios` (in the Bench column `x_test.go:N` is a scenario file and `runner/x.go:N` a helper), every `call` in the `httpapi` tests (the In-process column's files, unless a folder is named), and for the web app each `api.*` function of `web/src/api.ts`, its uses in the pages, and the `METHOD /path` keys the vitest tests give their fake server. "Called" means at least one call site fails its scenario on a wrong answer; only the `TestSmoke…` scenarios run on every push, `TestPool…`, `TestLoss…`, `TestRecovery…` and `TestK8s…` weekly, and `TestSpeed…` and `TestBrowse…` by hand.
+`src/internal/adapter/httpapi/api.go` registers 188 routes, a method and a path each: the bench calls 130 of them, 125 with the answer or its effect checked and 5 only in cleanups whose answers are dropped or logged. The other 58 are never called from outside; in-process tests over HTTP (`src/internal/adapter/httpapi`) call 57 of them and no test calls the last, `DELETE /api/me/files/{share}/uploads/{id}`; the web app calls every route but seven. Calls were matched by method and path at each call site: every request in `test/e2e/runner` and `test/e2e/scenarios` (in the Bench column `x_test.go:N` is a scenario file and `runner/x.go:N` a helper), every `call` in the `httpapi` tests (the In-process column's files, unless a folder is named), and for the web app each `api.*` function of `web/src/api.ts`, its uses in the pages, and the `METHOD /path` keys the vitest tests give their fake server. "Called" means at least one call site fails its scenario on a wrong answer; only the `TestSmoke…` scenarios run on every push, `TestPool…`, `TestLoss…`, `TestRecovery…` and `TestK8s…` weekly, and `TestSpeed…` and `TestBrowse…` by hand.
 
 ## 7.1 State, setup and sign-in
 
@@ -121,6 +121,7 @@ Part of the [end-to-end coverage plan](../COVERAGE.md), which explains the tiers
 | --- | --- | --- | --- | --- | --- |
 | `GET /api/pool` | admin | `TestSmokeDataReachesTheClouds` (smoke_test.go:63); `TestSmokeAccountsHaveASize` (runner/pool.go:105; sizes_test.go:25); every wait for uploads to settle (runner/measure.go:187) +more | `TestNASWorkflow` (api_test.go) | yes (`App.tsx`, `Dashboard.tsx` +2 more); vitest: `App.test.tsx`, `api.test.ts` +5 more | Called |
 | `POST /api/pool` | admin | bootstrap (runner/bench.go:448) | `TestNASWorkflow` (api_test.go), `TestPrivateVolumeRoutes` (api_test.go) +15 more | yes (`Pool.tsx`); vitest: `pages.test.tsx` | Called |
+| `PATCH /api/pool` | admin | none | `TestRenamePoolRoute` (pool_test.go) | yes (`Pool.tsx`); vitest: `pages.test.tsx` | Not called |
 | `POST /api/pool/accounts` | admin | `TestPoolRebalanceAfterAddingAnAccount` (pool_test.go:37); `TestPoolOneDriveDeletesLeaveNoRecycleBin` (pool_test.go:406) | `TestNASWorkflow` (api_test.go) | yes (`Pool.tsx`); vitest: `pages.test.tsx` | Called |
 | `POST /api/pool/accounts/{name}/drain` | admin | `TestPoolOneDriveDeletesLeaveNoRecycleBin`, `draining: true` (pool_test.go:416) | `TestNASWorkflow` (api_test.go), only its 409 | yes (`Pool.tsx`); vitest: `pages.test.tsx` | Called |
 | `DELETE /api/pool/accounts/{name}` | admin | `TestPoolOneDriveDeletesLeaveNoRecycleBin` (pool_test.go:435) | `TestNASWorkflow` (api_test.go), only its 409 | yes (`Pool.tsx`); vitest: `pages.test.tsx` | Called |
@@ -358,7 +359,7 @@ Each row is a route the bench does call. "Never" was checked by reading every bo
 
 ## 7.21 Routes nothing calls from outside
 
-All 57, by feature, each with the in-process test that is its best cover (files are in `src/internal/adapter/httpapi/`).
+All 58, by feature, each with the in-process test that is its best cover (files are in `src/internal/adapter/httpapi/`).
 
 Signing in and out
 - `POST /api/logout`: `TestSessionFlow` (api_test.go)
@@ -402,6 +403,7 @@ Accounts
 - `GET /api/settings/microsoft`: `TestMicrosoftSignInRedirects` (api_test.go)
 
 Pool
+- `PATCH /api/pool`: `TestRenamePoolRoute` (pool_test.go)
 - `GET /api/profiles`: `TestNASWorkflow` (api_test.go)
 
 Users and service accounts
