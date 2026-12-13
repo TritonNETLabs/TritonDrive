@@ -265,8 +265,11 @@ func TestOtherProtocolsContentReadsNewAtOnce(t *testing.T) {
 
 // Only a change to a file whose pages the kernel may hold waits for its
 // drop: a file the mount never read or wrote does not hold its writer up.
+// The drops run on the mount's own goroutine: a change that does not wait
+// is dropped a moment later. DropWait is long here so that a slow runner
+// does not end the wait before the drop.
 func TestOnlyCachedFilesWaitForTheirDrop(t *testing.T) {
-	e := newEnv(t, func(c *Config) { c.CacheFor = time.Hour })
+	e := newEnv(t, func(c *Config) { c.CacheFor, c.DropWait = time.Hour, 10*time.Second })
 	id := func() int64 {
 		st, err := e.vol.Stat(ctx, "media/hello.txt")
 		if err != nil {
@@ -283,9 +286,16 @@ func TestOnlyCachedFilesWaitForTheirDrop(t *testing.T) {
 	if e.m.c.mayHold(id()) {
 		t.Fatal("a change elsewhere made the file count as cached")
 	}
-	e.must(alice, "cat media/hello.txt >/dev/null")
-	if !e.m.c.mayHold(id()) {
-		t.Fatal("a file the mount read does not count as cached")
+	// A read before that change's drop loses its mark to the drop, as it
+	// loses its pages: read until a read comes after it.
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		e.must(alice, "cat media/hello.txt >/dev/null")
+		if e.m.c.mayHold(id()) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a file the mount read does not count as cached")
+		}
 	}
 	if err := e.vol.WriteFile(viaWebDAV, "media/hello.txt", []byte("changed again"), 0o644); err != nil {
 		t.Fatal(err)
