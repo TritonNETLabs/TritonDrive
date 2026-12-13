@@ -1412,6 +1412,8 @@ type volumeJSON struct {
 	// Moving is its blocks moving to its profile, after a change of
 	// protection (ADR-0052); left out when none is under way.
 	Moving *server.Moving `json:"moving,omitempty"`
+	// Description is a note for administrators; "" for none.
+	Description string `json:"description"`
 }
 
 // policyJSON is a volume's snapshot schedule.
@@ -1427,7 +1429,7 @@ func volumeOut(v vfs.VolumeInfo) volumeJSON {
 	p := v.Policy
 	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created,
 		Snapshots: policyJSON{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays},
-		Private:   v.Private, Locked: v.Locked}
+		Private:   v.Private, Locked: v.Locked, Description: v.Description}
 }
 
 func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
@@ -1458,13 +1460,25 @@ func (a *API) createVolume(w http.ResponseWriter, r *http.Request) {
 		Profile string `json:"profile"`
 		Quota   int64  `json:"quota"`
 		Private bool   `json:"private"`
+		// Description is optional; it is checked before the volume is made.
+		Description string `json:"description"`
 	}
 	if decode(w, r, &body) {
+		desc, err := server.VolumeDescription(body.Description)
+		if err != nil {
+			a.fail(w, r, err)
+			return
+		}
 		create := a.S.CreateVolume
 		if body.Private {
 			create = a.S.CreatePrivateVolume
 		}
 		v, err := create(r.Context(), body.Name, body.Profile, body.Quota)
+		if err == nil && desc != "" {
+			if err = a.S.SetVolumeDescription(r.Context(), v.Name, desc); err == nil {
+				v.Description = desc
+			}
+		}
 		a.respond(w, r, http.StatusCreated, volumeOut(v), err)
 	}
 }
@@ -1511,6 +1525,8 @@ func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 		Snapshots *policyJSON `json:"snapshots"`
 		Profile   *string     `json:"profile"`
 		Name      *string     `json:"name"`
+		// Description is set before a new name, which it then goes with.
+		Description *string `json:"description"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1529,6 +1545,9 @@ func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && body.Profile != nil {
 		err = a.S.SetVolumeProfile(r.Context(), name, *body.Profile)
+	}
+	if err == nil && body.Description != nil {
+		err = a.S.SetVolumeDescription(r.Context(), name, *body.Description)
 	}
 	if err == nil && body.Name != nil {
 		err = a.S.RenameVolume(r.Context(), name, *body.Name)

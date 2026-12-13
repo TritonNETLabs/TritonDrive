@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { Database, FolderOpen, Gauge, History, KeyRound, Layers, Lock, LockKeyhole, Network, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FileText, FolderOpen, Gauge, History, KeyRound, Layers, Lock, LockKeyhole, Network, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
 import { utcTime } from "./Space";
 import { hostOf, VolumeTang } from "./Tang";
@@ -27,6 +27,16 @@ import { formatBytes, formatFree, formatTime, parseSize } from "../format";
 
 const profileTone: Record<string, "neutral" | "accent" | "ok"> = { single: "neutral", mirror: "ok", mirror3: "ok", parity: "accent", parity2: "accent" };
 
+/** maxDescription is how many characters a volume's description may hold,
+ * as the server counts them. */
+const maxDescription = 500;
+
+/** characters counts a text's characters as the server does: by code
+ * point, after the spaces around it go. */
+function characters(text: string): number {
+  return [...text.trim()].length;
+}
+
 /** Volumes creates and manages the pool's volumes. signIn says how a
  * change that asks for proof again gets it. */
 export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
@@ -45,6 +55,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
   const [locking, setLocking] = useState<Volume | null>(null);
   const [protecting, setProtecting] = useState<Volume | null>(null);
   const [renaming, setRenaming] = useState<Volume | null>(null);
+  const [describing, setDescribing] = useState<Volume | null>(null);
   const [privatizing, setPrivatizing] = useState<Volume | null>(null);
   // While files move to a new protection, their progress is looked at
   // every few seconds.
@@ -116,6 +127,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                       v.private && { label: "Tang servers", icon: Network, onSelect: () => setChoosingTang(v) },
                       { label: "Change protection", icon: ShieldCheck, onSelect: () => setProtecting(v) },
                       { label: "Rename", icon: Pencil, onSelect: () => setRenaming(v) },
+                      { label: v.description ? "Edit description" : "Add description", icon: FileText, onSelect: () => setDescribing(v) },
                       !v.private && { label: "Make private", icon: LockKeyhole, onSelect: () => setPrivatizing(v) },
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
                       { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
@@ -123,6 +135,11 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                     ]}
                   />
                 </div>
+                {v.description && (
+                  <p className="item-note muted small" title={v.description}>
+                    {v.description}
+                  </p>
+                )}
                 <div>
                   <div className="spread" style={{ marginBottom: 8, alignItems: "baseline" }}>
                     <span>
@@ -194,6 +211,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
         <VolumeProtection volume={protecting} profiles={profiles.data} onClose={() => setProtecting(null)} onSaved={volumes.reload} />
       )}
       {renaming && <RenameVolume volume={renaming} onClose={() => setRenaming(null)} onRenamed={volumes.reload} />}
+      {describing && <DescribeVolume volume={describing} onClose={() => setDescribing(null)} onSaved={volumes.reload} />}
       {privatizing && <MakePrivate volume={privatizing} onClose={() => setPrivatizing(null)} onDone={volumes.reload} />}
       {choosingTang && <VolumeTang volume={choosingTang} servers={tang.data ?? []} signIn={signIn} onClose={() => setChoosingTang(null)} onSaved={tang.reload} />}
     </>
@@ -206,6 +224,7 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
   const [profile, setProfile] = useState(best?.name ?? "single");
   const [quota, setQuota] = useState("");
   const [priv, setPriv] = useState(false);
+  const [description, setDescription] = useState("");
   const act = useAction();
   const toast = useToast();
   const submit = async (e: FormEvent) => {
@@ -215,9 +234,13 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
       act.setError("Enter the limit as a size such as 1 TB, or leave it empty.");
       return;
     }
+    if (characters(description) > maxDescription) {
+      act.setError(`Shorten the description to ${maxDescription} characters.`);
+      return;
+    }
     if (
       await act.run(async () => {
-        await api.createVolume(name.trim(), profile, q, priv);
+        await api.createVolume(name.trim(), profile, q, priv, description.trim());
         toast("ok", `Volume “${name.trim()}” created`);
       })
     )
@@ -246,6 +269,14 @@ export function CreateVolume({ profiles, onClose, onCreated }: { profiles: Profi
             </div>
           </fieldset>
           <TextField label="Size limit" value={quota} onChange={setQuota} placeholder="No limit" help="Optional, for example 500 GB." />
+          <TextField
+            label="Description"
+            value={description}
+            onChange={setDescription}
+            rows={2}
+            placeholder="What it holds and where it comes from"
+            help={`Optional. Only administrators see it. Up to ${maxDescription} characters.`}
+          />
           <Checkbox
             label="Private"
             checked={priv}
@@ -426,6 +457,56 @@ function RenameVolume({ volume, onClose, onRenamed }: { volume: Volume; onClose:
           </Button>
           <Button variant="primary" loading={act.busy} disabled={locked || name.trim() === volume.name}>
             Rename
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** DescribeVolume changes a volume's description, a note for
+ * administrators; an empty one removes it. */
+function DescribeVolume({ volume, onClose, onSaved }: { volume: Volume; onClose: () => void; onSaved: () => void }) {
+  const was = volume.description ?? "";
+  const [text, setText] = useState(was);
+  const act = useAction();
+  const toast = useToast();
+  const next = text.trim();
+  const count = characters(text);
+  const tooLong = count > maxDescription;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (
+      await act.run(async () => {
+        await api.setVolumeDescription(volume.name, next);
+        toast("ok", next ? `Description saved for ${volume.name}` : `Description removed from ${volume.name}`);
+      })
+    ) {
+      onSaved();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`Description for ${volume.name}`} description="A note about what it holds. Only administrators see it." icon={FileText} onClose={onClose}>
+      <form onSubmit={save}>
+        <div className="modal-body">
+          <TextField
+            label="Description"
+            value={text}
+            onChange={setText}
+            rows={4}
+            autoFocus
+            placeholder="What it holds and where it comes from"
+            help={tooLong ? `${count} of ${maxDescription} characters. Shorten it to save it.` : `${count} of ${maxDescription} characters. Leave it empty to remove it.`}
+          />
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy} disabled={tooLong || next === was}>
+            Save
           </Button>
         </div>
       </form>

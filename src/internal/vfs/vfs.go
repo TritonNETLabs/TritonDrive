@@ -324,6 +324,8 @@ type VolumeInfo struct {
 	// (ADR-0045). Locked: that key is not held, so its files can be neither
 	// read nor changed.
 	Private, Locked bool
+	// Description is a note for administrators; empty for none.
+	Description string
 }
 
 func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
@@ -338,7 +340,7 @@ func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
 	}
 	locked := f.unlocked(v.ID) != nil
 	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created, Policy: v.Policy,
-		Private: f.keyOf(v.ID) != "", Locked: locked}
+		Private: f.keyOf(v.ID) != "", Locked: locked, Description: v.Description}
 }
 
 // CreateVolume creates a volume. A quota of 0 means none.
@@ -400,6 +402,16 @@ func (f *FS) SetQuota(ctx context.Context, name string, quota int64) error {
 		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
 	}
 	return f.meta.SetQuota(ctx, v.ID, quota)
+}
+
+// SetDescription changes a volume's description; "" removes it. It is a
+// note, not part of the files, so a locked private volume takes it too.
+func (f *FS) SetDescription(ctx context.Context, name, text string) error {
+	v, err := f.meta.Volume(ctx, name)
+	if err != nil {
+		return fmt.Errorf("vfs: volume %s: %w", name, mapErr(err))
+	}
+	return f.meta.SetDescription(ctx, v.ID, text)
 }
 
 // DeleteVolume removes a volume and everything in it, snapshots included.

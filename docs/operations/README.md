@@ -822,6 +822,23 @@ starts.
 
 The API is `PATCH /api/volumes/{name}` with `name`.
 
+### Description
+
+*Add description* (or *Edit description*) gives the volume a note of up to
+500 characters about what it holds and where it comes from. *Create volume*
+takes one too. The card shows it under the name, cut off after three lines;
+hover over it to read the rest. Leave it empty to remove it.
+
+- **Only administrators see and change it.** People with shares never see
+  the volume behind them, or its description.
+- **It goes with the volume**: through a rename, and to a new machine that
+  imports the pool, because it is kept in the pool's own records.
+- **A locked private volume takes one too**: it isn't part of the files.
+- Each change is in the activity log, with the old and new text.
+
+The API is `PATCH /api/volumes/{name}` with `description` (`""` removes
+it), or `description` in `POST /api/volumes`. Too long is 400 `invalid`.
+
 ### Make private
 
 *Make private* gives a normal volume a key of its own, as if it had been

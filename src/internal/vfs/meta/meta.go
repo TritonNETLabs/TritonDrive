@@ -85,6 +85,9 @@ type Volume struct {
 	// Key names a private volume's own key, which wraps its files' keys
 	// in place of the master key (ADR-0045); empty for other volumes.
 	Key string
+	// Description is a note for administrators about what the volume
+	// holds; empty for none.
+	Description string
 }
 
 // Policy is a volume's snapshot schedule: how many automatic snapshots to
@@ -308,6 +311,8 @@ type Store interface {
 	// SetPolicy changes a volume's snapshot schedule. Snapshots already
 	// taken keep their locks.
 	SetPolicy(ctx context.Context, id int64, p Policy) error
+	// SetDescription changes a volume's description ("" removes it).
+	SetDescription(ctx context.Context, id int64, text string) error
 	// SetVolumeKey names the key a volume's new file keys are wrapped by:
 	// a private volume's new key, or empty for the master key (ADR-0045).
 	SetVolumeKey(ctx context.Context, id int64, key string) error

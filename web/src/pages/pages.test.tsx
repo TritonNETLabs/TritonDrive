@@ -856,6 +856,56 @@ describe("Changing a volume", () => {
     await user.click(within(dialog).getByRole("button", { name: "Make private" }));
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/volumes/media/private")).toBe(true));
   });
+
+  it("describes a volume, and keeps the description short", async () => {
+    let vol: Record<string, unknown> = { ...media, description: "Films and series.\nCopied from the NAS." };
+    const calls = fakeServer({
+      "GET /api/volumes": () => [vol, { ...media, name: "music" }],
+      "GET /api/profiles": [profile("single", 1, true)],
+      "GET /api/pool": { exists: true },
+      "PATCH /api/volumes/media": (b: unknown) => {
+        vol = { ...vol, ...(b as object) };
+      },
+      "PATCH /api/volumes/music": undefined,
+      "POST /api/volumes": (b: unknown) => ({ ...(b as object), used: 0, free: -1, created: "" }),
+    });
+    render(<Volumes />);
+    const card = await screen.findByRole("article", { name: "media" });
+    expect(within(card).getByText(/Films and series\./)).toHaveClass("item-note");
+    expect(screen.getByRole("article", { name: "music" }).querySelector(".item-note")).toBeNull();
+    const user = userEvent.setup();
+
+    await pick(user, "Actions for music", "Add description");
+    const add = screen.getByRole("dialog", { name: "Description for music" });
+    expect(within(add).getByText("A note about what it holds. Only administrators see it.")).toBeInTheDocument();
+    expect(within(add).getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.click(within(add).getByLabelText("Description"));
+    await user.paste("x".repeat(501));
+    expect(within(add).getByText("501 of 500 characters. Shorten it to save it.")).toBeInTheDocument();
+    expect(within(add).getByRole("button", { name: "Save" })).toBeDisabled();
+    await user.clear(within(add).getByLabelText("Description"));
+    await user.type(within(add).getByLabelText("Description"), "  Albums ");
+    await user.click(within(add).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.find((c) => c.path === "/api/volumes/music")?.body).toEqual({ description: "Albums" }));
+
+    await pick(user, "Actions for media", "Edit description");
+    const edit = screen.getByRole("dialog", { name: "Description for media" });
+    expect(within(edit).getByLabelText("Description")).toHaveValue("Films and series.\nCopied from the NAS.");
+    await user.clear(within(edit).getByLabelText("Description"));
+    expect(within(edit).getByText("0 of 500 characters. Leave it empty to remove it.")).toBeInTheDocument();
+    await user.click(within(edit).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.getByRole("article", { name: "media" }).querySelector(".item-note")).toBeNull());
+    expect(calls.find((c) => c.path === "/api/volumes/media")?.body).toEqual({ description: "" });
+
+    await user.click(screen.getByRole("button", { name: "Create volume" }));
+    const create = screen.getByRole("dialog", { name: "Create a volume" });
+    await user.type(within(create).getByLabelText(/^Name/), "photos");
+    await user.type(within(create).getByLabelText("Description"), "Off-site copy of photos.");
+    await user.click(within(create).getByRole("button", { name: "Create volume" }));
+    await waitFor(() =>
+      expect(calls.find((c) => c.method === "POST")?.body).toEqual({ name: "photos", profile: "single", quota: 0, description: "Off-site copy of photos." }),
+    );
+  });
 });
 
 describe("Files", () => {

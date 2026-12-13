@@ -139,8 +139,8 @@ Part of the [end-to-end coverage plan](../COVERAGE.md), which explains the tiers
 | Route | Who | Bench | In-process (S) | Web app calls it | Status |
 | --- | --- | --- | --- | --- | --- |
 | `GET /api/volumes` | admin | `TestSmokeVolumeRenamed` (runner/volumes.go:107; rename_test.go:78); `TestRecoveryPrivateVolumeAfterARestart`: `locked` (runner/private.go:98; recovery_test.go:127); `TestRecoveryLevels`: 503 `node_locked` (recovery_test.go:909) +more | `TestNASWorkflow` (api_test.go), `TestPrivateVolumeRoutes` (api_test.go) +2 more | yes (`CopyDialog.tsx`, `Dashboard.tsx` +3 more); vitest: `App.test.tsx`, `disks.test.tsx` +10 more | Called |
-| `POST /api/volumes` | admin | bootstrap (runner/bench.go:449); `TestSmokeVolumeRenamed` (runner/volumes.go:23; rename_test.go:28, 140); private ones (runner/private.go:18, 45; users_test.go:53) +more | `TestNASWorkflow` (api_test.go), `TestPrivateVolumeRoutes` (api_test.go) +16 more | yes (`Volumes.tsx`); vitest: `api.test.ts`, `pages.test.tsx` | Called |
-| `PATCH /api/volumes/{name}` | admin | `TestSmokeVolumeRenamed`: `name` (runner/volumes.go:155; rename_test.go:76); the three `TestPoolProtectionChange…`: `profile` (runner/volumes.go:150; pool_test.go:229, 276, 342) | `TestNASWorkflow` (api_test.go), `TestChangeVolumeRoutes` (api_test.go) +1 more | yes (`Volumes.tsx`, `Snapshots.tsx`); vitest: `pages.test.tsx`, `snapshots.test.tsx` | Called |
+| `POST /api/volumes` | admin | bootstrap (runner/bench.go:449); `TestSmokeVolumeRenamed` (runner/volumes.go:23; rename_test.go:28, 140); private ones (runner/private.go:18, 45; users_test.go:53) +more | `TestNASWorkflow` (api_test.go), `TestPrivateVolumeRoutes` (api_test.go) +17 more | yes (`Volumes.tsx`); vitest: `api.test.ts`, `pages.test.tsx` | Called |
+| `PATCH /api/volumes/{name}` | admin | `TestSmokeVolumeRenamed`: `name` (runner/volumes.go:155; rename_test.go:76); the three `TestPoolProtectionChange…`: `profile` (runner/volumes.go:150; pool_test.go:229, 276, 342) | `TestNASWorkflow` (api_test.go), `TestChangeVolumeRoutes` (api_test.go) +2 more | yes (`Volumes.tsx`, `Snapshots.tsx`); vitest: `pages.test.tsx`, `snapshots.test.tsx` | Called |
 | `DELETE /api/volumes/{name}` | admin | cleanups only; the answer is dropped or logged (runner/volumes.go:60, from rename_test.go:33, copies_test.go:139, pool_test.go:508 +2 more; users_test.go:54) | `TestNASWorkflow` (api_test.go), `TestSnapshots` (snapshots_test.go) | yes (`Volumes.tsx`); vitest: `pages.test.tsx` | Called, outcome not checked |
 | `GET /api/volumes/{name}/snapshots` | admin | none | `TestSnapshots` (snapshots_test.go) | yes (`Files.tsx`, `Snapshots.tsx`); vitest: `pages.test.tsx`, `snapshots.test.tsx` | Not called |
 | `POST /api/volumes/{name}/snapshots` | admin | none | `TestSnapshots` (snapshots_test.go), `TestAuditFileBrowser` (audit_test.go) +3 more | yes (`Snapshots.tsx`); vitest: `snapshots.test.tsx` | Not called |
@@ -293,7 +293,7 @@ These are not among the 187: `src/cmd/tritond/main.go` and `src/internal/webui` 
 | `GET /debug/pprof/…` and `GET /metrics` on `TD_DEBUG_LISTEN` | anyone who reaches that listener | none: the listener is off unless `E2E_DEBUG_LISTEN` is set (compose.yaml:72) | `TestMetricsEndpoints` (cmd/tritond/metrics_test.go) | no | Not called |
 | `GET /l/{code}`, the page of a public link | anyone | `TestSmokePublicLinks`: 200, `text/html`, `X-Robots-Tag` (links_test.go:149) | `TestBuiltApplication` (webui/webui_test.go) | it is the web app's own page (`PublicLink.tsx`); vitest: `links.test.tsx` | Called |
 | `GET /` and the web app's files | anyone | none | `TestBuiltApplication`, `TestPlaceholderWithoutBuild` (webui/webui_test.go) | it is the web app | Not called |
-| any other path under `/api/`: 404 `not_found` (api.go:288) | anyone | none | `TestCSRFAndRouting` (api_test.go) | no | Not called |
+| any other path under `/api/`: 404 `not_found` (api.go:289) | anyone | none | `TestCSRFAndRouting` (api_test.go) | no | Not called |
 | `/dav/{share}/…`, WebDAV on the same port | a share's user | the WebDAV clients (runner/clients.go:298); not an API route | `TestNASEndToEnd` (cmd/tritond/main_test.go) | no | Called |
 
 ## 7.20 Parameters and answers the bench never sends or sees
@@ -338,10 +338,10 @@ Each row is a route the bench does call. "Never" was checked by reading every bo
 | `POST /api/pool/scan`, `…/import` | An import with no `secret`, or a wrong one; 409 when the node has a pool already. |
 | `POST /api/pool/scrub` | Both `deep` values are sent; nothing left out. |
 | `POST /api/pool/rebalance` | 409 `no_pool`. |
-| `POST /api/volumes` | `quota`; 409 for a taken name; 400 for an unknown profile. |
-| `PATCH /api/volumes/{name}` | `quota`; `snapshots` (the policy: `hourly`, `daily`, `weekly`, `monthly`, `lock_days`); two fields in one request; 400 for an unknown profile or one the pool has too few accounts for; 409 for a taken name; 404. |
-| `POST /api/volumes/{name}/open` | A wrong password (403); a call by a user who is not an administrator (the route lets any user in, api.go:196; the bench calls it as the administrator only). |
-| `POST /api/volumes/{name}/lock` | 400 for a volume that is not private; a call by a user who is not an administrator (api.go:197). |
+| `POST /api/volumes` | `quota`; `description`; 409 for a taken name; 400 for an unknown profile. |
+| `PATCH /api/volumes/{name}` | `quota`; `description`; `snapshots` (the policy: `hourly`, `daily`, `weekly`, `monthly`, `lock_days`); two fields in one request; 400 for an unknown profile or one the pool has too few accounts for; 409 for a taken name; 404. |
+| `POST /api/volumes/{name}/open` | A wrong password (403); a call by a user who is not an administrator (the route lets any user in, api.go:197; the bench calls it as the administrator only). |
+| `POST /api/volumes/{name}/lock` | 400 for a volume that is not private; a call by a user who is not an administrator (api.go:198). |
 | `POST /api/volumes/{name}/private` | 409 for a volume that is private already. |
 | `POST /api/users` | `admin: true`; 409 for a taken name; 400 for a password the rules refuse. |
 | `POST /api/service/open` | 404 for a `share` the account has none of (unverified that the CSI driver's scenarios never name one). 401 `bad_token` is seen only as kubelet's `FailedMount` event. |

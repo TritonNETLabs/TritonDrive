@@ -234,6 +234,18 @@ func (x *suite) volumes(t *testing.T) {
 	if err := s.SetQuota(ctx, 99, 5); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("SetQuota on missing volume: %v", err)
 	}
+	if v.Description != "" {
+		t.Fatalf("new volume's description = %q", v.Description)
+	}
+	if err := s.SetDescription(ctx, v.ID, "Off-site copy\nof the photos"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, v.ID); got.Description != "Off-site copy\nof the photos" {
+		t.Fatalf("description = %q", got.Description)
+	}
+	if err := s.SetDescription(ctx, 99, "x"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SetDescription on missing volume: %v", err)
+	}
 
 	// Changing a volume after it is made (ADR-0052): its profile, and its
 	// name, which another volume's or a taken one is not.
@@ -682,6 +694,7 @@ func (x *suite) closed(t *testing.T) {
 	_, checks["ExpirePins"] = s.ExpirePins(ctx, time.Now())
 	_, checks["Released"] = s.Released(ctx, time.Now(), 1)
 	checks["SetQuota"] = s.SetQuota(ctx, v.ID, 1)
+	checks["SetDescription"] = s.SetDescription(ctx, v.ID, "x")
 	checks["SetAttr"] = s.SetAttr(ctx, v.Root, 0, time.Now())
 	_, checks["Symlink"] = s.Symlink(ctx, v.ID, v.Root, "l", "t")
 	_, checks["Link"] = s.Link(ctx, v.ID, v.Root, v.Root, "l")

@@ -560,26 +560,31 @@ export function TextField(props: {
   autoFocus?: boolean;
   autoComplete?: string;
   mono?: boolean;
+  /** rows makes it a box for several lines of text, this many high. */
+  rows?: number;
 }) {
   const id = useId();
+  const common = {
+    id,
+    className: `input${props.mono ? " mono" : ""}`,
+    "aria-describedby": props.help ? `${id}-help` : undefined,
+    value: props.value,
+    placeholder: props.placeholder,
+    required: props.required,
+    autoFocus: props.autoFocus,
+    autoComplete: props.autoComplete,
+  };
   return (
     <div className="field">
       <label htmlFor={id}>
         {props.label}
         {props.required && <em aria-hidden> *</em>}
       </label>
-      <input
-        id={id}
-        className={`input${props.mono ? " mono" : ""}`}
-        aria-describedby={props.help ? `${id}-help` : undefined}
-        type={props.type ?? "text"}
-        value={props.value}
-        placeholder={props.placeholder}
-        required={props.required}
-        autoFocus={props.autoFocus}
-        autoComplete={props.autoComplete}
-        onChange={(e) => props.onChange(e.target.value)}
-      />
+      {props.rows ? (
+        <textarea {...common} rows={props.rows} onChange={(e) => props.onChange(e.target.value)} />
+      ) : (
+        <input {...common} type={props.type ?? "text"} onChange={(e) => props.onChange(e.target.value)} />
+      )}
       {props.help && <small id={`${id}-help`}>{props.help}</small>}
     </div>
   );

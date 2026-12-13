@@ -261,6 +261,9 @@ var migrations = []string{
 	// 8: a private volume's own key, which wraps its files' keys
 	// (ADR-0045).
 	`ALTER TABLE volumes ADD COLUMN key TEXT NOT NULL DEFAULT '';`,
+
+	// 9: a volume's description, a note for administrators.
+	`ALTER TABLE volumes ADD COLUMN description TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store is the SQLite namespace store.
@@ -361,13 +364,13 @@ func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota in
 	return v, err
 }
 
-const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days, key`
+const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days, key, description`
 
 func scanVolume(row interface{ Scan(...any) error }) (meta.Volume, error) {
 	var v meta.Volume
 	var created int64
 	p := &v.Policy
-	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays, &v.Key)
+	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays, &v.Key, &v.Description)
 	v.Created = fromTS(created)
 	return v, err
 }
@@ -411,6 +414,18 @@ func (s *Store) Volumes(ctx context.Context) ([]meta.Volume, error) {
 // SetQuota implements meta.Store.
 func (s *Store) SetQuota(ctx context.Context, id int64, quota int64) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET quota = ? WHERE id = ?`, quota, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
+}
+
+// SetDescription implements meta.Store.
+func (s *Store) SetDescription(ctx context.Context, id int64, text string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET description = ? WHERE id = ?`, text, id)
 	if err != nil {
 		return err
 	}

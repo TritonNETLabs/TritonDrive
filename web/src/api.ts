@@ -701,6 +701,9 @@ export interface Volume {
   locked?: boolean;
   /** moving: its files moving to its new protection (ADR-0052). */
   moving?: VolumeMoving;
+  /** description: a note for administrators about what it holds; "" for
+   * none. */
+  description?: string;
 }
 
 /** VolumeMoving is a volume's files moving to another protection after a
@@ -1093,14 +1096,15 @@ export const api = {
   profiles: () => request<Profile[]>("GET", "/api/profiles"),
 
   volumes: () => request<Volume[]>("GET", "/api/volumes"),
-  createVolume: (name: string, profile: string, quota: number, priv = false) =>
-    request<Volume>("POST", "/api/volumes", { name, profile, quota, ...(priv ? { private: true } : {}) }),
+  createVolume: (name: string, profile: string, quota: number, priv = false, description = "") =>
+    request<Volume>("POST", "/api/volumes", { name, profile, quota, ...(priv ? { private: true } : {}), ...(description ? { description } : {}) }),
   openVolume: (name: string, password: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/open`, { password }),
   lockVolume: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/lock`),
   setVolumeQuota: (name: string, quota: number) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { quota }),
   setSnapshotPolicy: (name: string, snapshots: SnapshotPolicy) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { snapshots }),
   setVolumeProfile: (name: string, profile: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { profile }),
   renameVolume: (name: string, to: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { name: to }),
+  setVolumeDescription: (name: string, description: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { description }),
   makeVolumePrivate: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/private`),
   deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),
   snapshots: (volume: string, held = false) => request<SnapshotList>("GET", `/api/volumes/${enc(volume)}/snapshots${held ? "?held=true" : ""}`),

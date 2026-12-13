@@ -499,6 +499,17 @@ table.activity td {
   font-weight: 600;
   font-size: 15px;
 }
+/* A note of several lines, cut off after three. */
+.item-note {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
 .tile-icon {
   width: 36px;
   height: 36px;
@@ -974,6 +985,13 @@ select.input {
   outline: none;
   border-color: var(--accent);
   box-shadow: var(--focus);
+}
+textarea.input {
+  height: auto;
+  min-height: 60px;
+  padding: 8px 11px;
+  line-height: 1.45;
+  resize: vertical;
 }
 .check {
   display: flex;
