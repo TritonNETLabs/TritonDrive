@@ -242,15 +242,13 @@ function MachinesEditor({ machines, onChange }: { machines: DiskMachine[]; onCha
         </div>
       )}
       <TextField label="Machine's NVMe name" value={host} onChange={setHost} placeholder="nqn.2014-08.org.nvmexpress:uuid:…" mono />
-      <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+      <div className="row field-row">
         <div style={{ flex: 1 }}>
           <TextField label="Address" value={network} onChange={setNetwork} placeholder="192.168.1.20 or 192.168.1.0/24" mono />
         </div>
-        <div style={{ marginBottom: 16 }}>
-          <Button type="button" icon={Plus} onClick={add} disabled={!network.trim()}>
-            Add
-          </Button>
-        </div>
+        <Button type="button" icon={Plus} onClick={add} disabled={!network.trim()}>
+          Add
+        </Button>
       </div>
     </fieldset>
   );

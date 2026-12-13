@@ -180,7 +180,7 @@ export function KeySlots({ user, signIn, confirmed, error }: { user: User; signI
           <TextField label={`Password for ${user.name}`} type="password" value={password} onChange={setPassword} autoComplete="current-password" help="Asked again for every change here." />
         </div>
       )}
-      <form className="row" style={{ alignItems: "flex-end", gap: 8, flexWrap: "wrap" }} onSubmit={addRecovery}>
+      <form className="row field-row" style={{ flexWrap: "wrap" }} onSubmit={addRecovery}>
         <div className="grow" style={{ minWidth: 200 }}>
           <TextField label="Label" value={label} onChange={setLabel} placeholder="in the safe, with a friend…" />
         </div>

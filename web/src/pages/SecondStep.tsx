@@ -345,7 +345,7 @@ export function AppPasswords({ user }: { user: User }) {
           </tbody>
         </table>
       )}
-      <form className="row" style={{ alignItems: "flex-end", gap: 8 }} onSubmit={make}>
+      <form className="row field-row" onSubmit={make}>
         <div className="grow">
           <TextField label="App or device" value={name} onChange={setName} placeholder="phone, laptop drive…" />
         </div>

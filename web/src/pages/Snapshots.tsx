@@ -105,11 +105,11 @@ export function SnapshotsDialog({ volume, onClose, onSaved }: { volume: Volume; 
       wide
     >
       <div className="modal-body stack" style={{ gap: 22 }}>
-        <form onSubmit={takeNow} className="row" style={{ gap: 10, alignItems: "flex-end", flexWrap: "wrap" }}>
+        <form onSubmit={takeNow} className="row field-row" style={{ flexWrap: "wrap" }}>
           <div className="grow" style={{ minWidth: 180 }}>
             <TextField label="Label" value={label} onChange={setLabel} placeholder="Optional, for example Before the upgrade" />
           </div>
-          <Button icon={Camera} loading={take.busy} style={{ marginBottom: 14 }}>
+          <Button icon={Camera} loading={take.busy}>
             Take snapshot now
           </Button>
         </form>

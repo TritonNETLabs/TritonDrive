@@ -77,8 +77,7 @@ export function S3Keys({ endpoint, forUser }: { endpoint: string; forUser?: stri
           </table>
         )}
         <form
-          className="row"
-          style={{ alignItems: "flex-end", gap: 8 }}
+          className="row field-row"
           onSubmit={(e) => {
             e.preventDefault();
             if (name.trim()) make();

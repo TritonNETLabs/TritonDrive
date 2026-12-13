@@ -390,7 +390,7 @@ function ShareDialog(props: { share: Share | null; volumes: Volume[]; users: Use
                   ))}
                 </div>
               )}
-              <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+              <div className="row field-row">
                 <div style={{ flex: 1 }}>
                   <TextField label="Network" value={network} onChange={setNetwork} placeholder="192.168.1.0/24 or 192.168.1.20" mono />
                 </div>

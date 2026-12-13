@@ -371,6 +371,16 @@ code,
   gap: 10px;
   min-width: 0;
 }
+/* A field with buttons beside it, level with its box: the field's own
+   gap below moves to the row. */
+.field-row {
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.field-row .field {
+  margin-bottom: 0;
+}
 .spread {
   display: flex;
   align-items: center;
