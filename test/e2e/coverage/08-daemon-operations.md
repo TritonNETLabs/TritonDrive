@@ -233,7 +233,7 @@ The k8s suite runs weekly on one kind cluster (one node, Kubernetes v1.37) with 
 
 ## 8.8 CI and what skips
 
-*Test and release* (`ci.yml`) runs on every push and a release waits for all of it. *Weekly bench* (`bench.yml`) runs on Saturdays and by hand and holds nothing back.
+*Test and release* (`ci.yml`) runs on every push and a release waits for all of it. *Weekly long tests* (`bench.yml`) runs on Saturdays and by hand and holds nothing back.
 
 | ID | Scenario | Bench | Below the bench | Status | To add |
 | --- | --- | --- | --- | --- | --- |
@@ -244,8 +244,8 @@ The k8s suite runs weekly on one kind cluster (one node, Kubernetes v1.37) with 
 | CI-05 | The smoke suite's disk scenarios (`TestSmokeNVMeKernel`, disks_test.go:35; `TestSmokeDiskOneMachineAtATime`, :42) | CI: *e2e* tries to load `nvme-tcp` and only notes a failure | U: `TestKernelDisk` (adapter/nvme/kernel_test.go:110), by hand | Partial: they skip without the module (unverified whether GitHub's kernel has it) | In *e2e*: fail when the module does not load, or list the skipped scenarios in the run's summary and fail on one not expected. |
 | CI-06 | The bench's report tells a skipped scenario from a passed one | — (`Bench.Start` records passed as "not failed", runner/measure.go:252: a skip after it reads "passed", as in `reports/20261210-100909-smoke`) | — | None | In the runner: record `t.Skipped()` as "skipped" with its reason; a unit test of the summary writer. |
 | CI-07 | The `disks` compose service: Linux's own NVMe client against the adapter | — (in no workflow) | U: `TestKernelDisk`, by hand | None | A *disks* job: load `nvme-tcp`, `docker compose … run --rm disks`, failing on a skip. |
-| CI-08 | The pool, losses, recovery, k8s and conformance suites | CI: *Weekly bench* (bench.yml) | — | Partial: weekly, and no release waits: recovery after a kill, security levels, Tang, lost blocks, Kubernetes and the drivers' conformance can break for a week of releases | Run `recovery` and `conformance` on every push, or make the release wait for a green weekly run. |
-| CI-09 | The weekly run keeps running: GitHub turns schedules off after 60 days without a push, and a red run tells nobody | — | — | None | A step in *Test and release* that fails when the last *Weekly bench* run is red or older than 8 days. |
+| CI-08 | The pool, losses, recovery, k8s and conformance suites | CI: *Weekly long tests* (bench.yml) | — | Partial: weekly, and no release waits: recovery after a kill, security levels, Tang, lost blocks, Kubernetes and the drivers' conformance can break for a week of releases | Run `recovery` and `conformance` on every push, or make the release wait for a green weekly run. |
+| CI-09 | The weekly run keeps running: GitHub turns schedules off after 60 days without a push, and a red run tells nobody | — | — | None | A step in *Test and release* that fails when the last *Weekly long tests* run is red or older than 8 days. |
 | CI-10 | The `speed` suite (speed and browse scenarios, which also check every byte; `TestSpeedManyClients`, speed_test.go:109) | — (in no workflow) | — | None | A weekly job: `E2E_SCALE=0.05 sh test/e2e/run.sh speed`, failing only on errors and wrong bytes. |
 | CI-11 | The drivers' tests against cloudsim (`TestCloudsim` for S3, Drive and OneDrive) | CI: the weekly *conformance* entry only; they skip in *go-tests* (blockstore/backend/backendtest/cloudsim.go:66) | — | Partial | Move `conformance` into *Test and release*: it needs only cloudsim and the test image. |
 | CI-12 | `TestTangInterop` (crypto/keys/tang_test.go:224) against a real Tang server | — (`TD_TANG_URL` is set nowhere, so it always skips) | — | None | Run it in the weekly recovery job against the bench's Tang container, or delete it in favour of the bench's scenario. |

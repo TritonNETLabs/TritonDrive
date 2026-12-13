@@ -31,6 +31,10 @@ type RepairResult struct {
 	// StillMissing is how many damaged shards could not be rebuilt because
 	// no backend in an unused failure domain accepted them.
 	StillMissing int
+
+	// Rescued is how many pieces of a lost pack, intact in its data shards
+	// that are left, were moved into a new pack.
+	Rescued int
 }
 
 // ScrubMode selects how thoroughly shards are checked.
@@ -171,6 +175,11 @@ func (s *Store) rebuild(ctx context.Context, p Placement, res RepairResult) (Rep
 			if err := s.markLost(ctx, id); err != nil {
 				errs = append(errs, err)
 			}
+			n, err := s.rescuePieces(ctx, p, shards)
+			if err != nil {
+				errs = append(errs, err)
+			}
+			res.Rescued = n
 		}
 		res.StillMissing = len(bad)
 		return res, fmt.Errorf("redundancy: repair %s: %w: %d intact shards, %d needed: %w",

@@ -622,6 +622,7 @@ type counters struct {
 	formerPurged        atomic.Uint64
 	packsReadWhole      atomic.Uint64
 	packReadsShared     atomic.Uint64
+	piecesRescued       atomic.Uint64
 }
 
 // Stats is a snapshot of the counters that reveal silent degradation. They
@@ -667,9 +668,9 @@ type Stats struct {
 	// SweptShards counts unreferenced shards the sweeper deleted.
 	SweptShards uint64
 
-	// Packs of small blocks (ADR-0022): packs written by PutPacked and by
-	// compaction, pieces packed, pieces compaction moved, and retired packs
-	// deleted.
+	// Packs of small blocks (ADR-0022): packs written by PutPacked, by
+	// compaction and by rescues, pieces packed, pieces moved by compaction
+	// and rescues, and retired packs deleted.
 	PacksWritten, PiecesPacked, PiecesMoved, PacksPurged uint64
 
 	// BlocksMigrated counts blocks re-encoded under another profile, and
@@ -683,6 +684,10 @@ type Stats struct {
 	// PackReadsShared counts misses that took their piece from a whole read
 	// of its pack another miss had started.
 	PackReadsShared uint64
+
+	// PiecesRescued counts pieces of lost packs, intact in the data shards
+	// left, moved into new packs (ADR-0063).
+	PiecesRescued uint64
 }
 
 // Stats returns a snapshot of the counters.
@@ -713,5 +718,6 @@ func (s *Store) Stats() Stats {
 		FormerPurged:       s.stats.formerPurged.Load(),
 		PacksReadWhole:     s.stats.packsReadWhole.Load(),
 		PackReadsShared:    s.stats.packReadsShared.Load(),
+		PiecesRescued:      s.stats.piecesRescued.Load(),
 	}
 }

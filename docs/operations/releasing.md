@@ -132,9 +132,9 @@ as `0.1.4`, to choose when to upgrade.
 
 ## The longer bench suites
 
-The *Weekly bench* workflow (`.github/workflows/bench.yml`) runs the
+The *Weekly long tests* workflow (`.github/workflows/bench.yml`) runs the
 bench's other suites at once, every Saturday at 14:00 UTC, and when run by
-hand (*Actions → Weekly bench → Run workflow*, one suite or all): the
+hand (*Actions → Weekly long tests → Run workflow*, one suite or all): the
 pool's space, losses and recovery, a lost machine, the CSI driver in a kind
 cluster, and the drivers against cloudsim. Each suite's report is kept
 with its run for 30 days, without `bench.json`, which holds the bench's

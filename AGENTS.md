@@ -101,7 +101,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `PackOptions`, `redundancy.PutPacked`); each stays addressable by its own
   id through the `pieces` table, so nothing above changes. Compaction and
   purging of retired packs run in maintenance; snapshots flush the cache
-  first (rule 16).
+  first (rule 16). A repair that finds a pack lost moves its pieces that
+  still read into a new pack (ADR-0063).
 - **Small synced writes are logged** (ADR-0054) in Layer 3: with the cache
   and `TD_WRITE_LOG` (on by default), a write to part of a block is a
   patch, and a sync of patches alone appends them, sealed with the file's
@@ -548,7 +549,7 @@ passes is a release: the *Release* job publishes the images from the build
 cache as the next `VERSION_MAJOR.VERSION_MINOR.<patch>` (set at the top of
 `ci.yml`), to `ghcr.io/tritonnetlabs/tritondrive`, to Docker Hub when the
 `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN` secrets exist, and as a GitHub
-release with its tag. The *Weekly bench* workflow
+release with its tag. The *Weekly long tests* workflow
 (`.github/workflows/bench.yml`) runs the bench's other suites (not speed)
 at once (`docs/operations/releasing.md`). Bench reports are kept without
 `bench.json`, which holds the bench's passwords. Actions are pinned to

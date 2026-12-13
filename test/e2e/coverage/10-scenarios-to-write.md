@@ -7,7 +7,7 @@ Part of the [end-to-end coverage plan](../COVERAGE.md). Every scenario the detai
 | Smoke suite (every push) | 167 | 275 |
 | A new `files` suite | 88 | 95 |
 | A new `shares` suite | 50 | 75 |
-| Losses suite (weekly) | 61 | 62 |
+| Losses suite (weekly) | 62 | 63 |
 | Pool suite (weekly) | 30 | 31 |
 | Recovery suite (weekly) | 84 | 119 |
 | Kubernetes suite (weekly) | 12 | 12 |
@@ -423,6 +423,7 @@ SMB and NFS as their own clients see them (`TestShares…`).
 | `TestLossOneDriveAccountShrinks` | POOL-44 | [05](05-pool-accounts-encryption.md) |
 | `TestLossOneDriveAccountWiped` | POOL-56 | [05](05-pool-accounts-encryption.md) |
 | `TestLossOnlyASnapshotAffected` | POOL-53 | [05](05-pool-accounts-encryption.md) |
+| `TestLossPackHalfLost` | POOL-129 | [05](05-pool-accounts-encryption.md) |
 | `TestLossPlacementDatabaseGone` | OPS-31 | [08](08-daemon-operations.md) |
 | `TestLossProviderRollsBackPoolRecords` | KEY-20 | [05](05-pool-accounts-encryption.md) |
 | `TestLossReadThrottledThroughout` | POOL-42 | [05](05-pool-accounts-encryption.md) |

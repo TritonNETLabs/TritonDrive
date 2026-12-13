@@ -1,8 +1,8 @@
-name: Weekly bench
+name: Weekly long tests
 
-# The end-to-end bench's longer suites, side by side, weekly and when run by
-# hand: the pool's space, losses and recovery, a lost machine, the CSI
-# driver in a kind cluster, and the drivers against cloudsim. The smoke
+# The bench's longer end-to-end suites (test/e2e), side by side, weekly and by
+# hand: the pool's space, losses and recovery, a lost machine, the CSI driver
+# in a kind cluster, and the drivers against cloudsim. The smoke
 # suite runs with the tests on every push. The speed suite needs a quiet
 # machine of its own and is not run here. Nothing is published. See
 # test/e2e/README.md.

@@ -167,12 +167,19 @@ func (s *Store) GetWithNeighbours(ctx context.Context, id blockstore.BlockID) ([
 		return data, nil, err
 	}
 
-	s.stats.gets.Add(1)
 	all, err := s.readWhole(ctx, p)
 	s.finish(pc.Pack, rd, all, err)
 	if err != nil {
-		return nil, nil, fmt.Errorf("redundancy: get %s: %w", id, err)
+		if ctx.Err() != nil {
+			return nil, nil, fmt.Errorf("redundancy: get %s: %w", id, err)
+		}
+		// The pack would not read whole -- too many of its shards lost --
+		// but this piece may lie in shards that still read: read it alone,
+		// as the misses that waited on this read do.
+		data, err := s.getPiece(ctx, p, *pc, 0, -1)
+		return data, nil, err
 	}
+	s.stats.gets.Add(1)
 	data, err := pieceOf(all, id, *pc)
 	if err != nil {
 		return nil, nil, err

@@ -1050,6 +1050,12 @@ snapshots wait for waiting files to go up first, so moving the pool to new
 hardware never finds a file that never reached the cloud. Set `TD_PACK=off`
 to upload every block before the write returns, at the old speed.
 
+**A pack beyond repair.** If accounts lose more of a pack than its
+protection covers, some of its small files may still read: those whose
+data was all on what is left. The next check moves them into a new pack,
+fully protected again, and the *Storage pool* page lists only the files
+that really can't be read (ADR-0063).
+
 **Syncs.** A program that syncs a file it is still writing -- an NFS
 client's COMMIT, an fsync, an S3 multipart part -- gets the same promise
 for the blocks it may change again: the block still being filled, and one a
@@ -1709,7 +1715,7 @@ start with `tritondrive_`:
 | `account_stored_bytes`, `account_shards`, `account_available_bytes`, `account_healthy`, `account_draining` | `account` | The pool's use of each account |
 | `pool_up`, `pool_blocks`, `pool_logical_bytes`, `pool_degraded_blocks`, `pool_repair_queue_depth` | | Pool state |
 | `pool_last_snapshot_timestamp_seconds`, `pool_last_scrub_timestamp_seconds` | `kind` (light, deep) | Maintenance |
-| `pool_events_total` | `event` | Degraded writes, reconstructed reads, reads that waited for accounts refusing for rate (`throttled_read`, ADR-0041), corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`), and misses that took their piece from a whole read already running (`pack_read_shared`, ADR-0034) |
+| `pool_events_total` | `event` | Degraded writes, reconstructed reads, reads that waited for accounts refusing for rate (`throttled_read`, ADR-0041), corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`), misses that took their piece from a whole read already running (`pack_read_shared`, ADR-0034), and pieces of a lost pack moved to a new one because they still read (`piece_rescued`, ADR-0063) |
 | `pool_bytes_total` | `direction` (read, write) | Block traffic through the pool, cache hits included |
 | `cache_events_total`, `cache_bytes`, `cache_read_bytes_total` | `event`, `state` | Local cache hits, misses, evictions, flushes; blocks fetched ahead (`prefetched`), kept from a pack read whole (`kept`), then read (`ahead_used`) or evicted unread (`ahead_unused`), and not fetched because 16 fetches were running (`prefetch_skipped`); first reads that fetched only their range (`range_fetched`, ADR-0034); blocks a sync stored that never went up, nothing referring to them any more (`upload_canceled`), and held ones that went up after all (`held_uploaded`, ADR-0035); used, dirty, waiting, held and maximum bytes; bytes read from disk to answer hits |
 | `file_commits_total`, `file_blocks_committed_total`, `file_blocks_read_back_total` | `cause`, `kind` | Commits of files' writes by cause -- close, sync, a full buffer, logged writes merged (`merge`), and the protocols' syncs (`nfs-commit`, `nfs-stable`, `flush`, `fsync`, `pause`, `s3-part`) -- the blocks they stored, whole (`full`), a file's last (`tail`), with bytes never written (`partial`) or with written parts over the block's latest version (`patched`), and blocks read back to change part of them (ADR-0035) |

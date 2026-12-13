@@ -3,7 +3,9 @@
 **Status:** Accepted — 2026-12-02. Amends Layer 1's status (R11) and the
 pool page (L4-R3): a block too few of whose shards are left to rebuild it is
 recorded lost, the pool's health says "lost", and the pool page lists the
-files it leaves unreadable.
+files it leaves unreadable. Amended by ADR-0063: a lost pack's pieces that
+still read are moved to a new pack, so only the pieces really lost are
+listed.
 
 ## Context
 

@@ -287,7 +287,9 @@ the block lost in the placement database and fails with
 queues that repair. A light scrub checks a lost block fully; a repair that
 finds it whole or rebuilds it, or a read that returns it, records it found;
 deleting it forgets it. `LostBlocks` lists them as Layer 3 knows them: a
-lost pack by its pieces.
+lost pack by its pieces. The repair that finds a pack lost moves its pieces
+that still read -- wholly in intact data shards, checked against their ids
+-- into a new pack (ADR-0063), so only the pieces really lost stay listed.
 
 ## Scrub (R12)
 

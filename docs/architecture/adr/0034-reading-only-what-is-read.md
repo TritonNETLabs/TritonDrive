@@ -2,7 +2,8 @@
 
 **Status:** Accepted — 2026-11-29. Amends ADR-0018 (a cache miss fetched
 the whole block) and ADR-0023 (a pack's second miss read it whole, every
-time).
+time). Amended by ADR-0063: the miss whose whole read fails reads its piece
+alone too.
 
 ## Context
 
