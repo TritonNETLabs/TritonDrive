@@ -186,7 +186,9 @@ same way for SMB.
   authentication. Writes to read-only shares are refused before the library
   sees them and again in the filesystem; the share's root folder cannot be
   deleted or moved; one lock table per volume, whose locks on files bind
-  the other protocols too (ADR-0028).
+  the other protocols too (ADR-0028). The top level, `/dav/`, lists the
+  user's shares as folders, as SFTP's does: nothing can be made or changed
+  there, and a PROPFIND to every depth is refused (ADR-0064).
 - **SFTP** (`pkg/sftp` over `x/crypto/ssh`, password sign-in, Ed25519 host
   key created on first start). The top directory lists the user's shares;
   creating anything there is refused. Plain rename refuses to replace;

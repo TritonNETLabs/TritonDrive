@@ -143,7 +143,7 @@ func TestAuthenticationAndShares(t *testing.T) {
 	e.expect(e.do("mallory", "PROPFIND", "/dav/docs/", nil), http.StatusUnauthorized)
 	e.expect(e.do("bob", "PROPFIND", "/dav/pub/", nil), http.StatusNotFound)    // not granted
 	e.expect(e.do("alice", "PROPFIND", "/dav/nope/", nil), http.StatusNotFound) // no such share
-	e.expect(e.do("alice", "PROPFIND", "/dav/", nil), http.StatusNotFound)      // no share named
+	e.expect(e.do("alice", "PROPFIND", "/dav/", nil), http.StatusForbidden)     // the top level, to no depth (top_test.go)
 	e.expect(e.do("alice", "GET", "/elsewhere", nil), http.StatusNotFound)
 	e.dir.GrantsErr = adaptertest.ErrInjected
 	e.expect(e.do("alice", "PROPFIND", "/dav/docs/", nil), http.StatusInternalServerError)

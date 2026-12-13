@@ -1706,3 +1706,38 @@ describe("Settings and Dashboard", () => {
     expect(screen.getByLabelText("Done")).toBeInTheDocument();
   });
 });
+
+describe("All shares in one place (ADR-0064)", () => {
+  it("gives one WebDAV address for all of someone's shares", async () => {
+    fakeServer({
+      "GET /api/me/shares": [
+        { name: "films", volume: "", path: "", access: [{ user: "bob", writable: true }], created: "", webdav: "https://nas.example.com/dav/films/" },
+        { name: "photos", volume: "", path: "", access: [{ user: "bob", writable: false }], created: "", webdav: "https://nas.example.com/dav/photos/" },
+      ],
+    });
+    const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
+    render(<MyShares user={bob} sftpPort={0} />);
+    expect(await screen.findByText("https://nas.example.com/dav/")).toBeInTheDocument();
+    expect(screen.getByText("Map this address once as a network drive. Each of your shares is a folder in it.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy WebDAV address for all shares" })).toBeInTheDocument();
+  });
+
+  it("shows administrators the address on Shares, and nothing with no shares", async () => {
+    let shares: object[] = [];
+    fakeServer({
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "GET /api/shares": () => shares,
+      "GET /api/users": [],
+      "GET /api/volumes": [{ name: "media", profile: "single", quota: 0, used: 0, free: -1, created: "" }],
+    });
+    const { unmount } = render(<Shares sftpPort={2222} />);
+    expect(await screen.findByText("Share your first folder")).toBeInTheDocument();
+    expect(screen.queryByText("All shares in one place")).not.toBeInTheDocument();
+    unmount();
+    shares = [{ name: "films", volume: "media", path: "/films", access: [], created: "", webdav: "/dav/films/" }];
+    render(<Shares sftpPort={2222} />);
+    expect(await screen.findByText(`${window.location.origin}/dav/`)).toBeInTheDocument();
+    expect(screen.getByText(/Whoever signs in sees each share they can use/)).toBeInTheDocument();
+  });
+});

@@ -288,6 +288,7 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeThumbnails` (`copies_test.go`) | Thumbnails of a JPEG and a PNG at most 256 pixels a side, in their shape, for an administrator and the share's user; none for a text file (404 `no_thumbnail`); a picture changed gets a new one |
 | `TestSmokeZipDownload` (`files_test.go`) | A folder uploaded as the web app does one, with an empty folder, downloads as one zip: every file byte for byte, stored, the empty folder there. A zip of two entries has those only |
 | `TestSmokeSearchByName` (`files_test.go`) | Search by name below a folder: every word, any case, files and folders, each with its folder; the share's user sees the share's paths |
+| `TestSmokeWebDAVTopLevel` (`toplevel_test.go`) | All shares in one place (ADR-0064): curl's PROPFIND at `/dav/` and at `/dav`, with no redirect, and rclone given `/dav` as its address list the bench's two shares; rclone lists the share through it as through the share's own address; rclone's `mkdir` there and a PROPFIND with `Depth: infinity` are refused |
 | `TestSmokeTrafficMatchesTheClouds` (`traffic_test.go`, runs last) | 128 MiB written, then read back cold after a restart: each S3, Drive and OneDrive account's traffic today, by TritonDrive's count, is what cloudsim counted, within 1% and 8 KiB a request, and outlives the restart |
 
 **Sign-in protection** (`signins_test.go`; ADR-0057). The runner is the

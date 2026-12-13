@@ -17,14 +17,14 @@ behaviour:
 | File | Area | Rows |
 | --- | --- | --- |
 | [01](coverage/01-smb-nfs.md) | SMB and NFS shares | 139 behaviours |
-| [02](coverage/02-webdav-sftp-s3-disks.md) | WebDAV, SFTP, S3 and disks over NVMe/TCP | 157 behaviours |
+| [02](coverage/02-webdav-sftp-s3-disks.md) | WebDAV, SFTP, S3 and disks over NVMe/TCP | 159 behaviours |
 | [03](coverage/03-files-across-protocols.md) | Files across protocols: operations, names, links, attributes, ACLs, locks, quotas | 160 behaviours, and the protocol matrices |
 | [04](coverage/04-volumes-shares-snapshots-browser.md) | Volumes, shares, snapshots, the file browser, public links | 206 behaviours |
 | [05](coverage/05-pool-accounts-encryption.md) | The pool, cloud accounts and encryption | 195 behaviours, and cloud conditions by provider |
 | [06](coverage/06-sign-in-users-security.md) | Sign-in, users, security, alerts, the activity log | 251 behaviours |
 | [07](coverage/07-api-routes.md) | The HTTP API, route by route | 188 routes |
 | [08](coverage/08-daemon-operations.md) | The daemon: settings, start and stop, upgrades, images, Kubernetes, CI, the clock | 168 behaviours, 50 settings |
-| [09](coverage/09-web-app.md) | The web app in a browser | 224 journeys |
+| [09](coverage/09-web-app.md) | The web app in a browser | 225 journeys |
 | [10](coverage/10-scenarios-to-write.md) | Every proposed scenario, by suite, with the gaps it closes | 616 new, 30 to extend |
 
 ## How to read it
@@ -71,26 +71,26 @@ built image with real clouds under it.
 
 ## The numbers
 
-1,276 behaviours outside the web app:
+1,278 behaviours outside the web app:
 
 | Area | Behaviours | Covered | Partial | Below only | None |
 | --- | --- | --- | --- | --- | --- |
 | 1. SMB and NFS shares | 139 | 34 | 8 | 78 | 19 |
-| 2. WebDAV, SFTP, S3, disks | 157 | 32 | 22 | 74 | 29 |
+| 2. WebDAV, SFTP, S3, disks | 159 | 34 | 22 | 74 | 29 |
 | 3. Files across protocols | 160 | 12 | 39 | 89 | 20 |
 | 4. Volumes, shares, snapshots, file browser | 206 | 50 | 24 | 116 | 16 |
 | 5. Pool, accounts, encryption | 195 | 61 | 15 | 112 | 7 |
 | 6. Sign-in, users, security | 251 | 78 | 12 | 140 | 21 |
 | 8. The daemon and its operation | 168 | 27 | 18 | 57 | 66 |
-| **All** | **1,276** | **294** (23%) | **138** (11%) | **666** (52%) | **178** (14%) |
+| **All** | **1,278** | **296** (23%) | **138** (11%) | **666** (52%) | **178** (14%) |
 
-- Of the 294 covered, about **146 are checked on every push**, 138 weekly,
+- Of the 296 covered, about **148 are checked on every push**, 138 weekly,
   and 10 only when someone runs the speed suite.
 - **The API**: 188 routes. The bench calls 125 and checks what they did, calls
   5 only to clean up, and **never calls 58**.
 - **Settings**: of 50 environment variables, 8 are covered from outside, 12
   partly, 24 only in process, and 6 have no test at any tier.
-- **The web app**: 224 journeys. 201 have a component test, 134 have the bench
+- **The web app**: 225 journeys. 202 have a component test, 135 have the bench
   under their API, 15 have neither, and **none is ever run in a browser**.
 - Whole groups with nothing from outside: volume snapshots and restores (0 of
   40), permissions and groups (0 of 15), upgrades (0 of 19), sign-in through
@@ -247,7 +247,7 @@ says.
 
 ### Stage D: the web app in a browser
 
-A new `browser` suite: 81 scenarios proposed for the 224 journeys. The first
+A new `browser` suite: 81 scenarios proposed for the 225 journeys. The first
 fifteen, where only a browser can find the bug
 ([09](coverage/09-web-app.md), section 9.26):
 

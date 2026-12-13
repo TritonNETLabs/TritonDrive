@@ -84,6 +84,11 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
         </Empty>
       )}
       {!!shares.data?.length && (
+        <div style={{ marginBottom: 16 }}>
+          <AllShares address={absolute(webdavTop(shares.data[0].webdav))} admin />
+        </div>
+      )}
+      {!!shares.data?.length && (
         <div className="grid-auto">
           {shares.data.map((s) => (
             <article key={s.name} className="card item-card" aria-label={s.name}>
@@ -955,5 +960,39 @@ function UserDialog({ user, allowAdmin = true, onClose, onSaved }: { user?: User
         </div>
       </form>
     </Modal>
+  );
+}
+
+/** webdavTop is the WebDAV top level above a share's WebDAV address: one
+ * address that lists all of a person's shares as folders (ADR-0064). */
+export function webdavTop(webdav: string) {
+  const i = webdav.indexOf("/dav/");
+  return i < 0 ? webdav : webdav.slice(0, i + "/dav/".length);
+}
+
+/** AllShares gives the one WebDAV address for all of a person's shares: a
+ * network drive mapped to it shows each share they can use as a folder. */
+export function AllShares({ address, admin = false }: { address: string; admin?: boolean }) {
+  return (
+    <Card
+      title={
+        <span className="row" style={{ gap: 8 }}>
+          <FolderOpen size={16} aria-hidden />
+          All shares in one place
+        </span>
+      }
+      subtitle={
+        admin
+          ? "Map this address once as a network drive. Whoever signs in sees each share they can use as a folder in it."
+          : "Map this address once as a network drive. Each of your shares is a folder in it."
+      }
+    >
+      <div className="card-body">
+        <CopyField value={address} label="WebDAV address for all shares" />
+        <p className="faint small" style={{ marginBottom: 0 }}>
+          Windows: File Explorer → This PC → <em>Map network drive</em>, paste the address, and tick <em>Connect using different credentials</em>.
+        </p>
+      </div>
+    </Card>
   );
 }

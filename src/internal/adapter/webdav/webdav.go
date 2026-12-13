@@ -77,8 +77,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cannot load shares", http.StatusInternalServerError)
 		return
 	}
+	if atTop(rest) {
+		h.serveTop(w, r, adapter.Through(grants, "webdav")) // ADR-0064
+		return
+	}
 	g, ok := adapter.Find(adapter.Through(grants, "webdav"), share)
 	if !ok {
+		if writeMethods[r.Method] && nameAtTop(rest) {
+			http.Error(w, topMessage, http.StatusForbidden)
+			return
+		}
 		http.Error(w, "no such share; connect to "+h.Prefix+"/<share>/", http.StatusNotFound)
 		return
 	}

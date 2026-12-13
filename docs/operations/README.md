@@ -244,6 +244,24 @@ Windows maps WebDAV drives with password sign-in only over HTTPS: put the
 node behind a TLS proxy (or set `TD_TLS_CERT`/`TD_TLS_KEY`) and set
 `TD_PUBLIC_URL` to the `https://` address. SMB has no such limit.
 
+**All shares in one place.** `https://nas.example.com/dav/` lists each
+person's shares as folders (ADR-0064). Map it once as a network drive, and
+every share they can use is in it, new ones too. *Shares* and *My shares*
+show it under *All shares in one place*. Nothing can be made or changed at
+that top level itself; inside a share, the share's access applies.
+
+**Files over 50 MB on Windows.** A Windows WebDAV drive refuses files over
+about 50 MB unless told otherwise. This raises the limit to 4 GB, Windows'
+most. Run it in an administrator PowerShell, then restart the WebClient
+service (or the computer):
+
+```powershell
+Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\WebClient\Parameters' -Name FileSizeLimitInBytes -Value 4294967295
+Restart-Service WebClient
+```
+
+For files over 4 GB, use SFTP or SMB.
+
 ## Users
 
 Everyone you add under *Users* signs in to the web app with their user

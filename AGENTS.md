@@ -244,6 +244,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   snapshot, and the folder, a read-only file system of its own, with
   28-byte handles carrying the snapshot, open files keyed by it, and
   file ids of their own.
+- **One WebDAV address for all shares** (ADR-0064): `/dav/` lists the
+  user's shares as folders, from `adapter/webdav/top.go`, a read-only
+  file system holding only the shares' own folders. Changes there, and
+  `PROPFIND` with `Depth: infinity`, answer 403. The mux answers `/dav`, not
+  only `/dav/`, with no redirect. The web app shows it as *All shares in
+  one place*.
 - **Locks that last, NFS locks, changes told** (ADR-0030): adapters save
   the locks that should outlive a restart through `adapter.LockKeeper`
   (the server writes them behind into systemstore's `locks` table, schema

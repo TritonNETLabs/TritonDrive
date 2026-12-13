@@ -700,6 +700,7 @@ func serve(ctx context.Context, o options, logOut io.Writer, ready func(listenin
 		log.Warn("WebDAV: restoring clients' locks", "err", err)
 	}
 	mux.Handle("/dav/", dav)
+	mux.Handle("/dav", dav) // answered, not redirected: Windows asks without the slash (ADR-0064)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
 	mux.Handle("GET /metrics", observability.Protect(o.metricsToken, metrics.Handler()))
 	mux.Handle("/", webui.Handler())

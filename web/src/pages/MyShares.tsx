@@ -5,7 +5,7 @@ import { Alert, Badge, Button, Card, CopyField, Empty, ErrorBanner, LinkButton, 
 import { myFilesHref } from "./Files";
 import { MyLinks } from "./Links";
 import { S3Keys } from "./S3Keys";
-import { Connect, absolute, uncPath } from "./Shares";
+import { AllShares, Connect, absolute, uncPath, webdavTop } from "./Shares";
 
 /** MyShares is the home page of someone who is not an administrator: the
  * shares they can use, to browse here or connect to, and their share
@@ -27,6 +27,7 @@ export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ss
             Ask an administrator to give you access to a share.
           </Empty>
         )}
+        {!!shares.data?.length && <AllShares address={absolute(webdavTop(shares.data[0].webdav))} />}
         {!!shares.data?.length && (
           <div className="grid-auto">
             {shares.data.map((s) => {

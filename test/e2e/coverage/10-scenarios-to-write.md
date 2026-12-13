@@ -16,7 +16,7 @@ Part of the [end-to-end coverage plan](../COVERAGE.md). Every scenario the detai
 | A new `clock` suite | 1 | 1 |
 | A new `soak` suite | 3 | 4 |
 | Speed suite (by hand) | 3 | 3 |
-| A new `browser` suite | 81 | 215 |
+| A new `browser` suite | 81 | 217 |
 | In-process tests | 20 | 22 |
 | Existing scenarios to extend | 30 | 117 |
 
@@ -653,7 +653,7 @@ The built web app in a real browser against a real tritond.
 | Scenario | Closes | Detail |
 | --- | --- | --- |
 | `TestBrowserSnapshots` | WEB-73, WEB-74, WEB-75, WEB-76, WEB-77, WEB-78, WEB-79, WEB-147, WEB-153 | [09](09-web-app.md) |
-| `TestBrowserUser` | WEB-127, WEB-128, WEB-129, WEB-133, WEB-134, WEB-158, WEB-196, WEB-207 | [09](09-web-app.md) |
+| `TestBrowserUser` | WEB-127, WEB-128, WEB-129, WEB-133, WEB-134, WEB-158, WEB-196, WEB-207, WEB-225 | [09](09-web-app.md) |
 | `TestBrowserFilesEveryday` | WEB-100, WEB-101, WEB-102, WEB-103, WEB-104, WEB-116, WEB-124 | [09](09-web-app.md) |
 | `TestBrowserPublicLinkVisitor` | WEB-161, WEB-162, WEB-163, WEB-164, WEB-165, WEB-166, WEB-167 | [09](09-web-app.md) |
 | `TestBrowserOIDCSignIn` | WEB-13, WEB-14, WEB-89, WEB-135, WEB-183, WEB-187 | [09](09-web-app.md) |
@@ -664,7 +664,7 @@ The built web app in a real browser against a real tritond.
 | `TestBrowserTrash` | WEB-137, WEB-138, WEB-139, WEB-140, WEB-142 | [09](09-web-app.md) |
 | `TestBrowserUserFiles` | WEB-130, WEB-131, WEB-132, WEB-136, WEB-141 | [09](09-web-app.md) |
 | `TestBrowserUsers` | WEB-87, WEB-88, WEB-90, WEB-91, WEB-92 | [09](09-web-app.md) |
-| `TestBrowserVolumes` | WEB-64, WEB-65, WEB-66, WEB-69, WEB-72 | [09](09-web-app.md) |
+| `TestBrowserVolumes` | WEB-64, WEB-65, WEB-66, WEB-69, WEB-72, WEB-224 | [09](09-web-app.md) |
 | `TestBrowserAddDriveAccount` | WEB-32, WEB-33, WEB-35, WEB-205 | [09](09-web-app.md) |
 | `TestBrowserAlerts` | WEB-188, WEB-189, WEB-190, WEB-191 | [09](09-web-app.md) |
 | `TestBrowserCopies` | WEB-143, WEB-144, WEB-145, WEB-146 | [09](09-web-app.md) |
