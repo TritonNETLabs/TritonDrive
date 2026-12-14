@@ -17,7 +17,9 @@
 // Everything Samba is given -- smb.conf, the password file, the user map,
 // the accounts in /etc/passwd -- is rewritten when users, shares or SMB
 // passwords change, and smbd is told to reload. A user whose SMB password
-// changes or goes loses their open sessions. The password file lives in
+// changes or goes loses their open sessions; so does one given write
+// access to a share they could only read, as Samba keeps a connection it
+// opened read-only that way through a reload. The password file lives in
 // the run directory, which should be a tmpfs: the hashes are sealed at rest
 // in the system database and exist unsealed only in memory.
 //
@@ -33,10 +35,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -92,7 +96,8 @@ type Server struct {
 
 	mu     sync.Mutex
 	conf   string
-	hashes map[string]samba // what Samba has, by user
+	hashes map[string]samba           // what Samba has, by user
+	access map[string]map[string]bool // what Samba has: each share's users, true for write
 }
 
 // Start mounts the shares, writes Samba's configuration and starts Samba's
@@ -177,7 +182,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if s.mount, err = fuse.New(mountDir, fuse.Config{Users: cfg.Directory, Observe: cfg.Observe, Logger: cfg.Logger, Changes: cfg.Changes}); err != nil {
 		return nil, err
 	}
-	if _, err := s.sync(ctx); err != nil {
+	if _, _, err := s.sync(ctx); err != nil {
 		s.mount.Close()
 		return nil, err
 	}
@@ -223,7 +228,7 @@ func (s *Server) watch() {
 		case <-changed:
 		case <-t.C:
 		}
-		reload, err := s.sync(s.ctx)
+		reload, writers, err := s.sync(s.ctx)
 		if err != nil {
 			s.cfg.Logger.Warn("SMB: updating Samba's configuration failed", "err", err)
 			continue
@@ -233,23 +238,31 @@ func (s *Server) watch() {
 		if reload {
 			s.smbd.signal(syscall.SIGHUP)
 		}
+		// After the reload, so their clients come back to it.
+		if len(writers) > 0 {
+			s.endSessions(s.ctx, writers, "given write access")
+		}
 	}
 }
 
-// sync writes Samba's files. It reports whether smb.conf changed, and ends
-// the sessions of users whose SMB password changed or went.
-func (s *Server) sync(ctx context.Context) (bool, error) {
+// sync writes Samba's files. It reports whether smb.conf changed, and the
+// user ids of those given write access to a share they could only read:
+// Samba decides whether a connection to a share is read-only when it is
+// opened, and keeps that through a reload, so their sessions must end once
+// smbd has reloaded (TestSMBWriteGivenWhileConnected). It ends the sessions
+// of users whose SMB password changed or went.
+func (s *Server) sync(ctx context.Context) (bool, []int64, error) {
 	users, err := s.cfg.Directory.SMBUsers(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	shares, err := s.cfg.Directory.ShareUsers(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	uncached, err := s.cfg.Directory.UncachedShares(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	conf, skipped := renderConf(s.paths, s.mount.Dir(), s.cfg.Port, users, shares, uncached)
 	for _, why := range skipped {
@@ -257,23 +270,23 @@ func (s *Server) sync(ctx context.Context) (bool, error) {
 	}
 	groups, err := s.cfg.Directory.SMBGroups(ctx)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := s.accounts(users, groups); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := writeFile(s.paths.usermap(), []byte(renderUserMap(users))); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := writeFile(s.paths.passdb(), []byte(renderPassdb(users, s.start))); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	s.mu.Lock()
 	reload := conf != s.conf
 	if reload {
 		if err := writeFile(s.paths.conf(), []byte(conf)); err != nil {
 			s.mu.Unlock()
-			return false, err
+			return false, nil, err
 		}
 		s.conf = conf
 	}
@@ -289,11 +302,26 @@ func (s *Server) sync(ctx context.Context) (bool, error) {
 		}
 	}
 	s.hashes = now
+	// Read-only before, read-write now. Whoever is new to a share has no
+	// connection to it yet, so theirs stay.
+	var writers []int64
+	for share, us := range shares {
+		for name, w := range us {
+			was, ok := s.access[share][name]
+			if uid := now[name].uid; w && ok && !was && uid != 0 && !slices.Contains(ended, uid) && !slices.Contains(writers, uid) {
+				writers = append(writers, uid)
+			}
+		}
+	}
+	s.access = map[string]map[string]bool{}
+	for share, us := range shares {
+		s.access[share] = maps.Clone(us)
+	}
 	s.mu.Unlock()
 	if len(ended) > 0 {
-		s.endSessions(ctx, ended)
+		s.endSessions(ctx, ended, "SMB password changed")
 	}
-	return reload, nil
+	return reload, writers, nil
 }
 
 // samba is a user as Samba knows them.
@@ -345,9 +373,9 @@ func writeFile(path string, data []byte) error {
 	return nil
 }
 
-// endSessions ends the SMB sessions of the given Unix user ids: their
-// passwords changed or went.
-func (s *Server) endSessions(ctx context.Context, uids []int64) {
+// endSessions ends the SMB sessions of the given Unix user ids, for the
+// reason given: their clients sign in again, or reconnect by themselves.
+func (s *Server) endSessions(ctx context.Context, uids []int64, why string) {
 	out, err := exec.CommandContext(ctx, s.cfg.Smbstatus, "-j", "-p", "-s", s.paths.conf()).Output()
 	if err != nil {
 		s.cfg.Logger.Warn("SMB: listing sessions failed", "err", err)
@@ -371,7 +399,7 @@ func (s *Server) endSessions(ctx context.Context, uids []int64) {
 		for _, u := range uids {
 			if u != 0 && uid == u && pid > 1 {
 				syscall.Kill(int(pid), syscall.SIGTERM)
-				s.cfg.Logger.Info("SMB: ended a session after a password change", "uid", uid)
+				s.cfg.Logger.Info("SMB: ended a session", "uid", uid, "why", why)
 			}
 		}
 	}

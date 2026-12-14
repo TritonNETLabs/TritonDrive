@@ -83,7 +83,10 @@ explicit:
   grants **on every request**: a revoked share, a read-only grant or a
   removed SMB password applies at once, whatever Samba or the kernel
   cached. Samba's own share list (`valid users`, `write list`) only turns
-  people away earlier. Samba resolves a share's path as root, so root may
+  people away earlier -- but Samba decides whether a connection to a share
+  is read-only when it is opened and keeps that through a reload, so a
+  user given write access to a share they could only read loses their
+  open sessions, and their client reconnects with it (2026-12-14). Samba resolves a share's path as root, so root may
   look names up and read attributes in any share, and do nothing else.
 - **SMB passwords are separate and random**: made by the person, or by an
   administrator for a user who does not sign in to the web app, and shown

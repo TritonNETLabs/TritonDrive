@@ -393,6 +393,39 @@ func TestSMBPasswordChange(t *testing.T) {
 	}
 }
 
+// Samba decides whether a connection to a share is read-only when it is
+// opened, and keeps that through a reload: someone given write access
+// while connected is refused until they reconnect. So their session ends,
+// and they write once back; others' sessions go on.
+func TestSMBWriteGivenWhileConnected(t *testing.T) {
+	e := newEnv(t)
+	local := filepath.Join(t.TempDir(), "up.bin")
+	os.WriteFile(local, []byte("bob may write\n"), 0o644)
+	alice, aliceOut := e.live("alice", e.pw["alice"])
+	aliceDone := make(chan error, 1)
+	go func() { aliceDone <- alice.Wait() }()
+	bob, bobOut := e.live("bob", e.pw["bob"])
+	e.dir.change(func() {
+		e.dir.shares = map[string]map[string]bool{"media": {"alice": true, "bob": true}}
+		g := e.dir.grants["bob"][0]
+		g.Writable = true
+		e.dir.grants["bob"] = []adapter.Grant{g}
+	})
+	e.ends(bob, bobOut)
+	e.must("bob", fmt.Sprintf("put %s up.bin", local))
+	if got, err := e.vol.ReadFile(ctx, "media/up.bin"); err != nil || string(got) != "bob may write\n" {
+		t.Fatalf("bob stored %q, %v", got, err)
+	}
+	// alice could write already: her session was left alone.
+	select {
+	case err := <-aliceDone:
+		if out := aliceOut.String(); err != nil || strings.Contains(out, "NT_STATUS_") {
+			t.Fatalf("alice's session ended: %v\n%s", err, out[max(0, len(out)-500):])
+		}
+	case <-time.After(time.Second):
+	}
+}
+
 // live starts a client session that runs for a while, and returns once
 // Samba lists it.
 func (e *env) live(user, pw string) (*exec.Cmd, *strings.Builder) {

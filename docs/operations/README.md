@@ -449,6 +449,11 @@ image is enough: set `TD_NFS_LISTEN` and publish the same ports.
   yourself, and *Shares → Users → Make an SMB password* makes one for
   someone else (a share-only user, say). It is random and shown once; a new
   one, or removing it, disconnects that person's SMB sessions.
+- **Access changes.** Taking access away, or making it read-only, applies
+  at once. Making it read-write disconnects that person's SMB sessions:
+  Samba keeps a connection that opened read-only that way. Windows and
+  Macs reconnect by themselves with the new access; a copy running at
+  that moment stops.
 - **Connecting.**
   - Windows: `\\nas\share` in *Map network drive*.
   - macOS: `smb://nas/share` in *Connect to Server*.

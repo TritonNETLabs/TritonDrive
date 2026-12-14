@@ -47,7 +47,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `adapter/smb`, in its own image (`runtime-smb`: root, `/dev/fuse`,
   `CAP_SYS_ADMIN`); each user has a random SMB password (sealed NT hash) and
   a Unix account `td-<name>` whose id the mount maps back to the user, so
-  grants are checked on every request. The mount keeps each folder it lists
+  grants are checked on every request; Samba keeps an open connection
+  read-only through a reload, so someone given write access to a share
+  they could only read loses their SMB sessions and reconnects. The mount keeps each folder it lists
   (`vfs.Folder`), per share and actor, for the lookups and extended
   attribute reads that follow, until a change spoils it (ADR-0039).
   `adapter/smb` also runs Samba's RPC
