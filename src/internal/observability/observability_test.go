@@ -156,8 +156,15 @@ func TestBackendMeasured(t *testing.T) {
 	cancel()
 	b.Get(cctx, "x", 0, -1)
 
+	// A refused download is not a refused upload (ADR-0068).
+	mem.FailNext(memory.OpGet, 1, fmt.Errorf("slow down: %w", backend.ErrThrottled))
+	b.Get(ctx, "x", 0, -1)
+	if n := m.UploadRefusals(); n != 1 {
+		t.Errorf("uploads refused for rate: %d, want 1", n)
+	}
+
 	w := m.Accounts.Window("disk1", 5)
-	if w.Requests != 7 || w.Throttled != 1 || w.BytesDown != 256<<10 || w.BytesUp != 256<<10 || w.DownloadBps <= 0 || w.UploadBps <= 0 {
+	if w.Requests != 8 || w.Throttled != 2 || w.BytesDown != 256<<10 || w.BytesUp != 256<<10 || w.DownloadBps <= 0 || w.UploadBps <= 0 {
 		t.Fatalf("window = %+v", w)
 	}
 	text := scrape(t, m)

@@ -1567,7 +1567,9 @@ change goes to the accounts within seconds of being made (ADR-0066):
 *Storage pool* says how it stands, under the figures: *Recent changes:
 each goes to 2 accounts within seconds*. If changes can't get to the
 accounts, it says since when they are only on this machine, and after 10
-minutes an urgent alert says so too.
+minutes an urgent alert says so too. If an account said TritonDrive was
+sending too fast, it says how often changes go for now, and that saves
+wait longer.
 
 So that changes can always follow the files, a volume can only save new
 files while as many accounts take uploads as a batch goes to. With Parity
@@ -1592,9 +1594,17 @@ Renames, deletes and new folders alone don't wait: they go with the next
 batch, within 5 seconds. A save made after them carries them too.
 
 - **How long it takes.** A save sends its data at once, then waits for a
-  batch of changes cut after it. Batches go at most once a second, and
-  saves made together share one. A program that copies files one at a
-  time waits about a second for each; copying several at once is faster.
+  batch of changes cut after it. A batch goes as soon as the one before it
+  is up, and saves made meanwhile share it. So a save takes about two
+  trips to your accounts: around a fifth of a second to a cloud 50 ms
+  away. A program that copies files one at a time waits that long for
+  each; copying several at once is faster.
+- **If an account says TritonDrive is sending too fast,** batches go less
+  often for a while: a second apart, up to five, until the accounts have
+  taken everything for ten seconds. Saves wait that much longer. The
+  *Pool* page says so. Under constant saving, batches go up to ten a
+  second: on Amazon S3, which charges per request, that can cost about $4
+  a day per copy. Give a volume that saves all day *Faster saves*.
 - **If the accounts don't answer,** a save waits up to 30 seconds, then
   fails with an I/O error, so the program knows it isn't safe yet (the
   web app and the API say *503 not_saved*). What it saved is on this
@@ -1903,6 +1913,7 @@ start with `tritondrive_`:
 | `write_log_broken` | | 1 if the log failed and takes no more writes |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
 | `save_waits_total`, `save_wait_seconds_total` | `volume`, `outcome` | Saves that waited for the accounts since start-up, saved or failed after 30 seconds, and the time they waited (ADR-0067) |
+| `journal_gap_seconds` | | The least time between batches of changes now: 0.1, or 1 to 5 while an account says TritonDrive sends too fast (ADR-0068) |
 | `volume_fast_saves` | `volume` | 1 for a volume with faster saves: its saves return before they are in the accounts |
 | `node_locked` | | 1 while TritonDrive waits to be unlocked (ADR-0049) |
 | `pool_lost_blocks` | | Blocks that can't be rebuilt, which a file or snapshot still uses (ADR-0040) |

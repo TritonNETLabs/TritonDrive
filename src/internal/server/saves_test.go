@@ -204,3 +204,68 @@ func TestJournalOffShows(t *testing.T) {
 		t.Fatalf("after the journal stopped: %+v", st)
 	}
 }
+
+// TestSavesEaseOffForBusyAccounts (ADR-0068): files saved one after
+// another, each waiting for the accounts, which take a few requests a
+// second and refuse the rest for rate. Once they refuse some, batches go
+// less often and the pool says saves are slowed; after ten quiet seconds
+// they speed up again. Every save succeeds.
+// Four accounts for Parity, as the operations guide advises: one that
+// rests after a burst -- the pool's first snapshot -- is not needed.
+func TestSavesEaseOffForBusyAccounts(t *testing.T) {
+	journalEvery = time.Hour
+	t.Cleanup(func() { journalEvery = 0 })
+	c := &clock{t: time.Now().UTC()}
+	cfg := testConfig(t, vfstest.Keys(t), t.TempDir(), c)
+	cfg.CacheBytes, cfg.Pack = 64<<20, true
+	cfg.ExtraProviders = []Provider{slowMemory()}
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	s.Setup(ctx, "admin", "correct horse")
+	names := []string{"m1", "m2", "m3", "m4"}
+	for _, n := range names {
+		if _, err := s.AddAccount(ctx, AccountRequest{Name: n, Provider: "memory",
+			Settings: map[string]string{"latency": "5ms", "rate_limit": "6/1s"}, Quota: 1 << 40}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CreatePool(ctx, "busy", names); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateVolume(ctx, "v", "parity", 0); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := s.Volume(ctx, "v")
+	start := time.Now()
+	var took []string
+	var each []time.Duration
+	slowed := 0.0 // the longest the pool said changes were slowed to
+	for i := range 12 {
+		at := time.Now()
+		if err := v.WriteFile(ctx, fmt.Sprintf("note%02d.txt", i), []byte(fmt.Sprintf("note %d", i)), 0o644); err != nil {
+			t.Fatalf("saving note %d: %v", i, err)
+		}
+		each = append(each, time.Since(at))
+		took = append(took, fmt.Sprintf("%.2fs/%d", each[i].Seconds(), s.metrics.UploadRefusals()))
+		if ps, err := s.PoolStatus(ctx); err == nil && ps.Changes != nil {
+			slowed = max(slowed, ps.Changes.SlowedTo)
+		}
+	}
+	t.Logf("12 saves in %v; each took (and the refusals so far): %v", time.Since(start).Round(time.Millisecond), took)
+	if s.metrics.UploadRefusals() == 0 {
+		t.Fatal("the accounts refused nothing: nothing came fast enough to ease off from")
+	}
+	if slowed < 1 {
+		t.Errorf("the pool never said its changes were slowed: at most %v s", slowed)
+	}
+	// A new refusal and its retries may slow one; not three.
+	if quickest := slices.Min(each[len(each)-3:]); quickest >= time.Second {
+		t.Errorf("the last saves took %v at least: saves did not speed up again", quickest)
+	}
+	if info, err := v.Info(ctx); err != nil || info.Saves.Failed != 0 {
+		t.Errorf("save waits: %+v, %v", info.Saves, err)
+	}
+}

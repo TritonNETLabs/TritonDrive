@@ -41,6 +41,15 @@ describe("ChangesLine", () => {
     expect(line.closest("p")).toHaveAttribute("title", "b2: unavailable");
   });
 
+  it("says when accounts asked for fewer uploads, and saves wait longer (ADR-0068)", () => {
+    render(<ChangesLine changes={{ saving: true, copies: 2, last_saved: ago(0), slowed_to: 4 }} now={now} />);
+    const line = screen.getByText(/Recent changes/);
+    expect(line).toHaveTextContent("Recent changes: sent every 4 s for now, because an account said TritonDrive was sending too fast. Saves wait longer");
+    expect(line.closest("p")).toHaveAttribute("title", expect.stringContaining("quicker again"));
+    render(<ChangesLine changes={{ saving: true, copies: 2, slowed_to: 0.25 }} now={now} />);
+    expect(screen.getByText(/every 0.3 s/)).toBeInTheDocument();
+  });
+
   it("says changes wait for a snapshot after a restart", () => {
     render(<ChangesLine changes={{ saving: false, copies: 1 }} now={now} />);
     expect(screen.getByText(/Recent changes/)).toHaveTextContent("go with the next snapshot");

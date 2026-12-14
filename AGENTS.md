@@ -280,8 +280,13 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `startSave` takes a ticket from `blockstore.Saver` (`stack.Saving`, the
   server's `switchStore.Saving` across stack swaps) and waits after
   unlocking, at most `Options.SaveWait` (30 s, then `ErrNotSaved`). The
-  journal cuts at once for a ticket, no sooner than `Gap` (1 s) after the
-  last cut; saves share cuts. `CommitContext` is a commit that is not a
+  journal cuts for a ticket as soon as the batch before is up, no sooner
+  than its gap after the last cut; saves share cuts. The gap (ADR-0068) is
+  `Gap` (100 ms), raised to 1 s doubling to 5 s by each cut that finds new
+  refused uploads (`JournalOptions.Refusals`, the server's
+  `Metrics.UploadRefusals`, counted per attempt inside the retries), and
+  halved by each cut after 10 quiet seconds; the pool's `changes.slowed_to`
+  and `journal_gap_seconds` show it. `CommitContext` is a commit that is not a
   save (FUSE pause, disk pieces); `CloseUnsaved` a close that is not one,
   for an upload written aside, which `FinishUpload` and S3's `placeOr`
   then save whole with `Volume.SaveFile`. Volumes with `fast_saves` (namespace

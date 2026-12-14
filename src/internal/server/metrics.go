@@ -277,6 +277,7 @@ var (
 	volumeQuotaDesc       = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
 	saveWaitsDesc         = desc("save_waits_total", "Saves that waited for the accounts since start-up (ADR-0067), by volume and outcome: saved, or failed (not there within the time a save waits).", "volume", "outcome")
 	saveWaitDesc          = desc("save_wait_seconds_total", "Time saves waited for the accounts since start-up, by volume.", "volume")
+	journalGapDesc        = desc("journal_gap_seconds", "The least time between batches of the pool's changes now (ADR-0068): 0.1 s, longer while accounts refuse uploads for sending too fast.")
 	fastSavesDesc         = desc("volume_fast_saves", "1 if a volume has faster saves: they return before they are in the accounts (ADR-0067).", "volume")
 	fileCommitsDesc       = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), merge (logged writes merged into blocks), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
 	fileBlocksDesc        = desc("file_blocks_committed_total", "Blocks files' commits stored, by cause and kind: full, tail (a file's last block, to its end), partial (bytes never written, zeros for now) and patched (written parts over the block's latest version). A tail or partial block written again is stored again.", "cause", "kind")
@@ -296,7 +297,7 @@ var (
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, nodeLockedDesc, poolLostDesc, accountProblemDesc, alertsDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
-		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc, saveWaitsDesc, saveWaitDesc, fastSavesDesc,
+		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc, saveWaitsDesc, saveWaitDesc, fastSavesDesc, journalGapDesc,
 		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc,
 		writeLogSyncsDesc, writeLogBytesDesc, writeLogMergesDesc, writeLogFsyncsDesc, writeLogPendingDesc, writeLogDiskDesc, writeLogLostDesc, writeLogBrokenDesc,
 		writeLogRecoveredDesc, writeLogDroppedDesc} {
@@ -411,6 +412,11 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	g(poolPackBytesDesc, float64(st.PackBytes), "pack")
 	g(poolPackBytesDesc, float64(st.PieceBytes), "live")
 	g(poolPiecesDesc, float64(st.Pieces))
+	if cur := c.s.store.current(); cur != nil {
+		if j := cur.JournalStatus(); j != nil {
+			g(journalGapDesc, j.Gap.Seconds())
+		}
+	}
 	k := st.Counters
 	for ev, v := range map[string]uint64{
 		"degraded_write": k.DegradedWrites, "reconstructed_read": k.ReconstructedReads, "throttled_read": k.ThrottledReads, "corrupt_shard": k.CorruptShards,

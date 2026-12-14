@@ -92,21 +92,30 @@ const changesLate = 10 * 60 * 1000;
 export function ChangesLine({ changes, now = Date.now() }: { changes: ChangesStatus; now?: number }) {
   let text: string;
   let late = false;
+  let slowed = false;
+  let why = "Changes to files, shares and users go to your accounts within seconds. A new machine can then bring the pool back as it was.";
   if (changes.since) {
     late = now - new Date(changes.since).getTime() >= changesLate;
     text = `Recent changes: some from ${agoInSentence(changes.since, now)} are only on this node, ${changes.error ? "the last try to send them failed" : "sending now"}`;
   } else if (!changes.saving) {
     text = "Recent changes: go with the next snapshot, then to your accounts within seconds";
+  } else if (changes.slowed_to) {
+    // Accounts refused uploads for sending too fast (ADR-0068).
+    slowed = true;
+    const every = changes.slowed_to < 1 ? changes.slowed_to.toFixed(1) : String(Math.round(changes.slowed_to));
+    text = `Recent changes: sent every ${every} s for now, because an account said TritonDrive was sending too fast. Saves wait longer`;
+    why = "Saves get quicker again once the accounts have taken everything for ten seconds.";
   } else {
     text = `Recent changes: each goes to ${changes.copies} account${changes.copies === 1 ? "" : "s"} within seconds`;
     if (changes.last_saved) text += ` · last sent ${agoInSentence(changes.last_saved, now)}`;
   }
   const Icon = late ? CloudOff : CloudUpload;
+  const warn = late || slowed;
   return (
     <p
-      className={`small row ${late ? "" : "muted"}`}
-      style={{ gap: 6, margin: 0, flexWrap: "wrap", color: late ? "var(--warn-text)" : undefined }}
-      title={changes.error || "Changes to files, shares and users go to your accounts within seconds. A new machine can then bring the pool back as it was."}
+      className={`small row ${warn ? "" : "muted"}`}
+      style={{ gap: 6, margin: 0, flexWrap: "wrap", color: warn ? "var(--warn-text)" : undefined }}
+      title={changes.error || why}
     >
       <Icon size={14} aria-hidden />
       <span>{text}</span>

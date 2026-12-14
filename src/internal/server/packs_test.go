@@ -13,11 +13,12 @@ import (
 )
 
 // slowMemory is the in-memory provider, offered to tests, whose accounts
-// answer each request after the "latency" setting, like a distant cloud.
-// Each account it registers is a failure domain of its own.
+// answer each request after the "latency" setting, like a distant cloud,
+// and refuse requests beyond "rate_limit" (such as 6/1s) for rate. Each
+// account it registers is a failure domain of its own.
 func slowMemory() Provider {
 	var n atomic.Int64
-	return Provider{ID: "memory", Label: "Memory", Fields: []Field{{Key: "latency", Kind: "text"}},
+	return Provider{ID: "memory", Label: "Memory", Fields: []Field{{Key: "latency", Kind: "text"}, {Key: "rate_limit", Kind: "text"}},
 		Domain: func(map[string]string) (string, error) { return fmt.Sprintf("memory/%d", n.Add(1)), nil }}
 }
 
@@ -99,6 +100,11 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 		waitW.Round(time.Millisecond), waitR, waitS.Round(time.Millisecond), waitB)
 	if waitR < files {
 		t.Errorf("saves waiting for the accounts made %d requests for %d files", waitR, files)
+	}
+	// Two round trips a file, not a second (ADR-0068); loose, for a busy
+	// machine: 40 files took 39 s with a second between batches.
+	if waitW > 25*time.Second {
+		t.Errorf("saves waiting for the accounts took %v for %d files", waitW, files)
 	}
 	if offR < files || onR*4 > offR {
 		t.Errorf("the writes waited for the providers: %d requests with packing against %d without", onR, offR)

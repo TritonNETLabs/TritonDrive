@@ -39,10 +39,11 @@ import (
 // changes are in the epoch before, as far as it went.
 //
 // A save waits for the journal (ADR-0067). Cuts are numbered as they
-// begin; a save takes the number of the next (ticket), which is cut at
-// once -- at most one a Gap -- and waits until it has ended and every
-// batch up to it is in the accounts (wait). Saves made together share a
-// cut.
+// begin; a save takes the number of the next (ticket), which is cut as
+// soon as the batch before it is up -- at most one a Gap, longer while the
+// accounts refuse uploads for rate (ADR-0068) -- and waits until it has
+// ended and every batch up to it is in the accounts (wait). Saves made
+// while a batch goes up share the next cut.
 
 // JournalSource is one of Layer 3's databases the journal keeps.
 type JournalSource struct {
@@ -64,16 +65,32 @@ type JournalOptions struct {
 	Profiles func(ctx context.Context) ([]string, error)
 	// Every is how often a batch is cut while changes are made. Default 5 s.
 	Every time.Duration
-	// Gap is the least time between cuts while saves wait for one: they
-	// share a batch rather than send one each. Default 1 s.
+	// Gap is the least time between cuts while saves wait for one
+	// (ADR-0068). Saves made while a batch goes up share the next; Gap
+	// bounds the batches a second when the accounts answer at once.
+	// Default 100 ms.
 	Gap time.Duration
+	// Refusals, if set, counts the uploads the accounts refused for rate
+	// since start-up; it only grows. When it grows, the least time between
+	// cuts becomes backoffFirst, then doubles at each cut that finds it
+	// grown again, up to backoffMax; after quietAfter with no new refusal,
+	// it halves at each cut back to Gap.
+	Refusals func() uint64
 	// OnError, if set, is told why a cycle or an upload failed.
 	OnError func(error)
 }
 
 const (
 	defaultJournalEvery = 5 * time.Second
-	defaultJournalGap   = time.Second
+	defaultJournalGap   = 100 * time.Millisecond
+	// The least time between cuts while the accounts refuse uploads for
+	// rate (ADR-0068): from backoffFirst, doubling, to backoffMax; back
+	// down once they have not for quietAfter. A burst of refusals -- a
+	// snapshot's uploads, a big copy -- then slows saves for seconds, not
+	// a minute.
+	backoffFirst = time.Second
+	backoffMax   = 5 * time.Second
+	quietAfter   = 10 * time.Second
 	// settleWait bounds how long a cycle waits for blocks to upload; one
 	// that cannot tries again next time, its changes kept.
 	settleWait = time.Minute
@@ -106,6 +123,11 @@ type JournalStatus struct {
 	LastSaved time.Time
 	// Error is why the oldest batch waiting has not, if it was tried.
 	Error string
+	// Gap is the least time between cuts now; Slowed says it is longer
+	// than JournalOptions.Gap because accounts refused uploads for rate
+	// (ADR-0068).
+	Gap    time.Duration
+	Slowed bool
 }
 
 type journal struct {
@@ -143,6 +165,13 @@ type journal struct {
 	ends                 []cutEnd
 	savedCh              chan struct{}
 	lastCut              time.Time
+
+	// Pacing (ADR-0068): gap is the least time between cuts now; refused
+	// the accounts' refusals counted at the last cut, and lastRefusal when
+	// that count last grew.
+	gap         time.Duration
+	refused     uint64
+	lastRefusal time.Time
 }
 
 // cutEnd is a cut that has ended: every change made before it began is in
@@ -190,8 +219,9 @@ func (s *Stack) JournalStatus() *JournalStatus {
 	pending := j.pending()
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	gap := j.gapNow(time.Now())
 	st := &JournalStatus{Epoch: j.epoch, Active: j.active, Copies: copies, Waiting: len(j.queue),
-		Pending: pending, Since: j.since, LastSaved: j.lastSaved}
+		Pending: pending, Since: j.since, LastSaved: j.lastSaved, Gap: gap, Slowed: gap > j.opts.Gap}
 	if len(j.queue) > 0 {
 		if b := j.queue[0]; st.Since.IsZero() || b.since.Before(st.Since) {
 			st.Since = b.since
@@ -222,11 +252,11 @@ func (s *Stack) RunJournal(ctx context.Context, opts JournalOptions) error {
 	}()
 	last := time.Now() // the last cycle
 	for {
-		// A cycle every Every; sooner, no less than a Gap after the last
-		// cut, when a save waits for one.
+		// A cycle every Every; sooner, once the batch before is up and
+		// no less than the gap after the last cut, when a save waits.
 		wait := j.opts.Every - time.Since(last)
-		if at, ok := j.cutWanted(); ok {
-			wait = min(wait, j.opts.Gap-time.Since(at))
+		if at, gap, ok := j.cutWanted(); ok {
+			wait = min(wait, gap-time.Since(at))
 		}
 		timer := time.NewTimer(max(wait, 0))
 		select {
@@ -264,10 +294,14 @@ func (s *Stack) startJournal(ctx context.Context, opts JournalOptions) (*journal
 	if opts.Gap <= 0 {
 		opts.Gap = defaultJournalGap
 	}
+	var refused uint64
+	if opts.Refusals != nil {
+		refused = opts.Refusals() // those before it began don't slow it
+	}
 	j := &journal{s: s, opts: opts, records: opts.Sources,
 		placed: JournalSource{Part: "placements", Watch: sqlitedb.Watched(s.cfg.PlacementDB)},
 		kick:   make(chan struct{}, 1), soon: make(chan struct{}, 1), stopped: make(chan struct{}),
-		savedCh: make(chan struct{})}
+		savedCh: make(chan struct{}), gap: opts.Gap, refused: refused}
 	// Registered before the first epoch begins, so the snapshot it asks
 	// for finds it -- and waits for the epoch, on cutMu.
 	j.cutMu.Lock()
@@ -441,6 +475,7 @@ func (j *journal) cycle(ctx context.Context) error {
 	}
 	if ready && pending {
 		j.lastCut = time.Now()
+		j.pace(j.lastCut)
 	}
 	j.mu.Unlock()
 	if !ready {
@@ -625,10 +660,41 @@ func (j *journal) wake() {
 
 // cutWanted reports whether a save waits for a cut the journal can begin
 // now, and when the last cut was.
-func (j *journal) cutWanted() (last time.Time, ok bool) {
+func (j *journal) cutWanted() (last time.Time, gap time.Duration, ok bool) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return j.lastCut, j.wanted > j.begun && j.active && len(j.queue) == 0
+	return j.lastCut, j.gap, j.wanted > j.begun && j.active && len(j.queue) == 0
+}
+
+// pace sets the least time before the next cut (ADR-0068): Gap while the
+// accounts take uploads; once they refused one for rate, backoffFirst,
+// doubling at each cut that finds new refusals, to backoffMax; after
+// quietAfter with none, halving at each cut back to Gap. Called with j.mu
+// held, at a cut.
+func (j *journal) pace(now time.Time) {
+	var n uint64
+	if j.opts.Refusals != nil {
+		n = j.opts.Refusals()
+	}
+	switch {
+	case n > j.refused:
+		j.refused, j.lastRefusal = n, now
+		j.gap = min(max(2*j.gap, backoffFirst), backoffMax)
+	case now.Sub(j.lastRefusal) >= quietAfter:
+		j.gap = max(j.gap/2, j.opts.Gap)
+	}
+}
+
+// gapNow is the least time before the next cut as it stands, for the
+// status: the gap, unless the accounts have refused nothing for quietAfter
+// and the gap has passed since the last cut. Then the next save's cut goes
+// at once and brings the gap down: a journal idle since refusals is not
+// slowed. Called with j.mu held.
+func (j *journal) gapNow(now time.Time) time.Duration {
+	if j.gap > j.opts.Gap && now.Sub(j.lastRefusal) >= quietAfter && now.Sub(j.lastCut) >= j.gap {
+		return j.opts.Gap
+	}
+	return j.gap
 }
 
 // ended records that cut n has ended, its changes in the batches queued.

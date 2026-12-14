@@ -31,6 +31,9 @@ func (b *measured) observe(ctx context.Context, op string, bytes int64, start ti
 	if out == Canceled {
 		return
 	}
+	if out == Throttled && op == "put" {
+		b.m.refusals.Add(1)
+	}
 	b.m.backendSeconds.WithLabelValues(b.name, op).Observe(d.Seconds())
 	if bytes > 0 && out == OK {
 		dir := "down"

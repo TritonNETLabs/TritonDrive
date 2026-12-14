@@ -6,6 +6,10 @@ node, unless its volume has faster saves), ADR-0054 (the small-write log
 serves only volumes with faster saves) and ADR-0066 (a batch is cut at
 once when a save waits for it, at most one a second).
 
+Amended by ADR-0068: a batch is cut as soon as the one before it is up, at
+most ten a second, and less often while accounts refuse uploads for
+sending too fast -- not at most one a second.
+
 ## Context
 
 Since ADR-0066 the pool's records reach the accounts within seconds. A

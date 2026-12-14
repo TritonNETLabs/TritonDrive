@@ -103,7 +103,8 @@ existing volumes included.
 
 `TestRecoveryLostMidCopy` (weekly recovery suite) now expects every
 finished file. Every scenario that copies one file at a time is slower:
-about a second a file. The smoke suite writes 24 files per client, about
+about a second a file (two round trips since ADR-0068, the same day:
+`2026-12-15-quicker-batches.md`). The smoke suite writes 24 files per client, about
 five minutes more on each push. `TestLossThrottlingStorm` writes while
 accounts refuse: a save that can't get through in 30 seconds now fails.
 The speed suite will show the cost for each protocol.

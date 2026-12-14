@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -38,9 +39,18 @@ type Metrics struct {
 	shareBytes      *prometheus.CounterVec
 	poolBytes       *prometheus.CounterVec
 
+	// refusals counts the uploads accounts refused for rate, each try
+	// (ADR-0068).
+	refusals atomic.Uint64
+
 	mu    sync.Mutex
 	tests map[string]SpeedTest
 }
+
+// UploadRefusals counts the uploads the accounts refused for rate since
+// start-up, each try counted: the journal sends its batches less often
+// while it grows (ADR-0068).
+func (m *Metrics) UploadRefusals() uint64 { return m.refusals.Load() }
 
 // SpeedTest is the result of measuring an account on demand.
 type SpeedTest struct {

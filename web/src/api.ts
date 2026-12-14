@@ -464,6 +464,8 @@ export interface ChangesStatus {
   last_saved?: string;
   /** Why the waiting changes have not gone up, once tried. */
   error?: string;
+  /** Set while accounts refuse uploads for sending too fast: changes go at most this often, in seconds, and saves wait longer (ADR-0068). */
+  slowed_to?: number;
 }
 
 /** BlockedProfile is a profile too few accounts take uploads for: writes to its volumes fail until more do (ADR-0065). */

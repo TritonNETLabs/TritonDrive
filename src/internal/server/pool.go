@@ -653,6 +653,7 @@ func (s *Server) runJournal(ctx context.Context, st *stack.Stack) {
 		},
 		Seal:     s.sealer.SealBytes,
 		Profiles: s.volumeProfiles,
+		Refusals: s.metrics.UploadRefusals, // fewer batches while accounts refuse (ADR-0068)
 		OnError: func(err error) {
 			warn("keeping the pool's changes in its accounts failed", err)
 		},
@@ -1351,6 +1352,10 @@ type ChangesStatus struct {
 	LastSaved *time.Time `json:"last_saved,omitempty"`
 	// Error says why the changes waiting have not gone up, once tried.
 	Error string `json:"error,omitempty"`
+	// SlowedTo is set while accounts refuse uploads for sending too fast:
+	// changes go at most this often, in seconds, and saves wait longer
+	// (ADR-0068).
+	SlowedTo float64 `json:"slowed_to,omitempty"`
 }
 
 func changesStatus(j *stack.JournalStatus) *ChangesStatus {
@@ -1358,6 +1363,9 @@ func changesStatus(j *stack.JournalStatus) *ChangesStatus {
 		return nil
 	}
 	c := &ChangesStatus{Saving: j.Active, Copies: j.Copies, Error: j.Error}
+	if j.Slowed {
+		c.SlowedTo = j.Gap.Seconds()
+	}
 	switch {
 	case !j.Since.IsZero():
 		t := j.Since

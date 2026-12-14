@@ -3,6 +3,7 @@ package stack
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -259,4 +260,99 @@ func TestRunJournalCutsForSaves(t *testing.T) {
 		p.SetOffline(false)
 	}
 	returned(t, done, "with the accounts back")
+}
+
+// TestPaceBacksOff (ADR-0068): the least time between cuts is the gap
+// while the accounts take uploads; once they refuse some for rate, a
+// second, doubling at each cut that finds new refusals, to five; after
+// ten quiet seconds it halves at each cut, back to the gap.
+func TestPaceBacksOff(t *testing.T) {
+	var refused uint64
+	j := &journal{opts: JournalOptions{Gap: 100 * time.Millisecond, Refusals: func() uint64 { return refused }},
+		gap: 100 * time.Millisecond}
+	now := time.Now()
+	step := func(after time.Duration, refusals uint64, want time.Duration) {
+		t.Helper()
+		now = now.Add(after)
+		refused += refusals
+		j.pace(now)
+		if j.gap != want {
+			t.Fatalf("after %v with %d new refusals: gap %v, want %v", after, refusals, j.gap, want)
+		}
+	}
+	step(time.Second, 0, 100*time.Millisecond) // no refusals
+	step(time.Second, 1, time.Second)          // the first
+	step(time.Second, 0, time.Second)          // none new, not quiet yet: held
+	step(time.Second, 3, 2*time.Second)
+	step(2*time.Second, 1, 4*time.Second)
+	step(4*time.Second, 1, 5*time.Second) // at most five
+	step(5*time.Second, 1, 5*time.Second)
+	step(5*time.Second, 0, 5*time.Second)
+	step(5*time.Second, 0, 2500*time.Millisecond) // ten quiet seconds
+	step(time.Second, 0, 1250*time.Millisecond)
+	step(time.Second, 0, 625*time.Millisecond)
+	step(time.Second, 0, 312500*time.Microsecond)
+	step(time.Second, 0, 156250*time.Microsecond)
+	step(time.Second, 0, 100*time.Millisecond) // back to the gap
+	step(time.Second, 0, 100*time.Millisecond)
+	step(time.Second, 1, time.Second) // refused again
+
+	// Saves stop. The status says slowed until the accounts have been
+	// quiet for ten seconds and the gap has passed since the last cut.
+	for _, c := range []struct {
+		cut, at time.Duration // the last cut and the status, after the refusal
+		want    time.Duration
+	}{
+		{0, 5 * time.Second, time.Second},
+		{0, 11 * time.Second, 100 * time.Millisecond},
+		{10500 * time.Millisecond, 11 * time.Second, time.Second},
+	} {
+		j.lastCut = now.Add(c.cut)
+		if g := j.gapNow(now.Add(c.at)); g != c.want {
+			t.Errorf("cut %v after the refusal, status %v after: gap %v, want %v", c.cut, c.at, g, c.want)
+		}
+	}
+}
+
+// TestRunJournalBacksOff (ADR-0068): saves come one after another; once
+// the accounts refuse an upload for rate, the next cut waits a second,
+// and the journal says it is slowed.
+func TestRunJournalBacksOff(t *testing.T) {
+	e := newEnv(t, 4, packingCache())
+	l := newL3(t, t.TempDir())
+	var refusals atomic.Uint64
+	rctx, stop := context.WithCancel(ctx)
+	ran := make(chan error, 1)
+	go func() {
+		ran <- e.stack.RunJournal(rctx, JournalOptions{Sources: []JournalSource{{Part: "metadata", Watch: l.watch}}, Seal: seal,
+			Every: time.Hour, Refusals: refusals.Load})
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ran
+	})
+	select {
+	case <-e.stack.snapWanted:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the journal did not ask for a snapshot")
+	}
+	snapshotNow(t, e, l)
+
+	l.save(e.stack, "a", 1, 2000)
+	returned(t, begin(e.stack), "a save")
+	if st := e.stack.JournalStatus(); st.Gap != defaultJournalGap || st.Slowed {
+		t.Fatalf("with no refusals: %+v", st)
+	}
+	refusals.Add(1)
+	l.save(e.stack, "b", 2, 2000)
+	start := time.Now() // b's cut comes after this, and c's a second after b's
+	returned(t, begin(e.stack), "the save after a refusal")
+	if st := e.stack.JournalStatus(); st.Gap != backoffFirst || !st.Slowed {
+		t.Fatalf("after a refusal: %+v", st)
+	}
+	l.save(e.stack, "c", 3, 2000)
+	returned(t, begin(e.stack), "the next save")
+	if d := time.Since(start); d < backoffFirst {
+		t.Errorf("two saves took %v: the second's cut came sooner than a second after the first's", d)
+	}
 }
