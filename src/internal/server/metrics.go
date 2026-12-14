@@ -16,6 +16,7 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/stack"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
 // Metrics returns the node's instruments.
@@ -238,6 +239,8 @@ type poolCollector struct {
 type volumeGauge struct {
 	name, profile string
 	used, quota   int64
+	fast          bool
+	saves         vfs.SaveWaits
 }
 
 const poolStatusTTL = 15 * time.Second
@@ -272,6 +275,9 @@ var (
 	poolPiecesDesc        = desc("pool_pieces", "Small blocks stored inside packs.")
 	volumeUsedDesc        = desc("volume_used_bytes", "Bytes of file content in each volume.", "volume", "profile")
 	volumeQuotaDesc       = desc("volume_quota_bytes", "Each volume's size limit; 0 when unlimited.", "volume", "profile")
+	saveWaitsDesc         = desc("save_waits_total", "Saves that waited for the accounts since start-up (ADR-0067), by volume and outcome: saved, or failed (not there within the time a save waits).", "volume", "outcome")
+	saveWaitDesc          = desc("save_wait_seconds_total", "Time saves waited for the accounts since start-up, by volume.", "volume")
+	fastSavesDesc         = desc("volume_fast_saves", "1 if a volume has faster saves: they return before they are in the accounts (ADR-0067).", "volume")
 	fileCommitsDesc       = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), merge (logged writes merged into blocks), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
 	fileBlocksDesc        = desc("file_blocks_committed_total", "Blocks files' commits stored, by cause and kind: full, tail (a file's last block, to its end), partial (bytes never written, zeros for now) and patched (written parts over the block's latest version). A tail or partial block written again is stored again.", "cause", "kind")
 	fileReadBackDesc      = desc("file_blocks_read_back_total", "Blocks read back from a file's committed version to change part of them.")
@@ -290,7 +296,7 @@ var (
 func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, nodeLockedDesc, poolLostDesc, accountProblemDesc, alertsDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
-		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc,
+		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc, saveWaitsDesc, saveWaitDesc, fastSavesDesc,
 		poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc,
 		writeLogSyncsDesc, writeLogBytesDesc, writeLogMergesDesc, writeLogFsyncsDesc, writeLogPendingDesc, writeLogDiskDesc, writeLogLostDesc, writeLogBrokenDesc,
 		writeLogRecoveredDesc, writeLogDroppedDesc} {
@@ -362,7 +368,7 @@ func (c *poolCollector) refresh() (*stack.Status, int64, []volumeGauge) {
 	if f, err := c.s.FS(); err == nil {
 		if vols, err := f.Volumes(ctx); err == nil {
 			for _, v := range vols {
-				c.vols = append(c.vols, volumeGauge{name: v.Name, profile: v.Profile, used: v.Used, quota: v.Quota})
+				c.vols = append(c.vols, volumeGauge{name: v.Name, profile: v.Profile, used: v.Used, quota: v.Quota, fast: v.FastSaves, saves: v.Saves})
 			}
 		}
 	}
@@ -445,6 +451,14 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 	for _, v := range vols {
 		g(volumeUsedDesc, float64(v.used), v.name, v.profile)
 		g(volumeQuotaDesc, float64(v.quota), v.name, v.profile)
+		cnt(saveWaitsDesc, v.saves.Saves-v.saves.Failed, v.name, "saved")
+		cnt(saveWaitsDesc, v.saves.Failed, v.name, "failed")
+		ch <- prometheus.MustNewConstMetric(saveWaitDesc, prometheus.CounterValue, v.saves.Waited.Seconds(), v.name)
+		fast := 0.0
+		if v.fast {
+			fast = 1
+		}
+		g(fastSavesDesc, fast, v.name)
 	}
 }
 

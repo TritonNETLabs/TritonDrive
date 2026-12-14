@@ -4,7 +4,8 @@
 are packed by Layer 1, not Layer 3. Amended by ADR-0023: a second piece of
 a pack missed within 30 s reads the whole pack into the cache. Amended by
 ADR-0066: a pack waiting for more pieces goes up when a batch of changes
-names one of them.
+names one of them. Amended by ADR-0067: a pack waiting for more pieces
+goes up at once when a save needs one of them.
 
 ## Context
 

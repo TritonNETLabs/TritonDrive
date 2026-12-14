@@ -77,6 +77,12 @@ type File struct {
 	small      map[int64]*patch // parts of blocks written, not buffered
 	smallBytes int64
 
+	// Saves (ADR-0067): commits counts the handle's commits, saved those
+	// a save has seen into the clouds; toSave are the blocks they
+	// published and did not release since.
+	commits, saved uint64
+	toSave         map[blockstore.BlockID]bool
+
 	pos sync.Mutex
 	off int64
 }
@@ -674,15 +680,18 @@ func (f *File) Truncate(size int64) error {
 // Sync commits buffered writes.
 func (f *File) Sync() error { return f.SyncContext(f.ctx) }
 
-// SyncContext commits buffered writes. They are durable when it returns,
-// but the blocks it stores may wait on the cache's disk for a few seconds
-// before they go up (ADR-0035): a writer that syncs before it is done may
-// replace them, and those it replaces never go up. Close and Flush store
-// what is still waiting.
+// SyncContext commits buffered writes, and returns once they are in the
+// clouds with the records naming them (ADR-0067); it fails with
+// ErrNotSaved if they are not within Options.SaveWait.
 //
-// With the write log, a sync of patches alone -- writes to parts of blocks
-// within the file -- logs them instead (ADR-0054): they are durable once the
-// log's next fsync is done, which syncs on other files share.
+// On a volume with faster saves, they are durable when it returns, but the
+// blocks it stores may wait on the cache's disk for a few seconds before
+// they go up (ADR-0035): a writer that syncs before it is done may replace
+// them, and those it replaces never go up. Close and Flush store what is
+// still waiting. With the write log, a sync of patches alone -- writes to
+// parts of blocks within the file -- logs them instead (ADR-0054): they
+// are durable once the log's next fsync is done, which syncs on other
+// files share.
 func (f *File) SyncContext(ctx context.Context) error {
 	wait, err := f.SyncLater(ctx)
 	if err != nil {
@@ -692,16 +701,43 @@ func (f *File) SyncContext(ctx context.Context) error {
 }
 
 // SyncLater is SyncContext in two halves: it commits or logs, holding the
-// handle, and returns wait, which waits for a logged sync to be durable
-// holding nothing. A caller that shares the handle lets others use it
-// while it waits.
+// handle, and returns wait, which waits for the save to be in the clouds,
+// or a logged sync to be durable, holding nothing. A caller that shares
+// the handle lets others use it while it waits.
 func (f *File) SyncLater(ctx context.Context) (wait func() error, err error) {
+	return f.syncLater(ctx, true)
+}
+
+// CommitContext commits buffered writes as SyncContext does, but is no
+// save: they are durable on the node when it returns, and the handle's
+// next save waits for them to reach the clouds (ADR-0067). A mount commits
+// a file whose writer pauses this way.
+func (f *File) CommitContext(ctx context.Context) error {
+	wait, err := f.syncLater(ctx, false)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+func (f *File) syncLater(ctx context.Context, save bool) (wait func() error, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
 		return nil, f.err("sync", fs.ErrClosed)
 	}
 	f.synced = true
+	if s, ok := f.v.saver(); ok && save {
+		// A save's blocks go up now -- waiting would only delay it -- and
+		// so does what earlier syncs left on the node.
+		if err := f.commit(ctx, causeOf(ctx, CauseSync), nil, false); err != nil {
+			return nil, f.err("sync", err)
+		}
+		if err := f.storeLeft(ctx); err != nil {
+			return nil, f.err("sync", err)
+		}
+		return f.startSave(ctx, s, "sync"), nil
+	}
 	seq, logged, err := f.logSmall(ctx)
 	if err != nil {
 		return nil, f.err("sync", err)
@@ -784,6 +820,7 @@ func (f *File) logSmall(ctx context.Context) (seq uint64, logged bool, err error
 	fsys.logCount.syncs.Add(1)
 	fsys.logCount.written.Add(uint64(f.smallBytes))
 	f.small, f.smallBytes, f.changed, f.follows, f.logged = map[int64]*patch{}, 0, false, true, true
+	f.commits++ // the handle's next save merges and stores them
 	fsys.tell(f.ctx, Change{Inode: f.ino, Content: true})
 	return seq, true, nil
 }
@@ -806,47 +843,72 @@ func (f *File) settleLogged(ctx context.Context) error {
 // SyncRangeContext is SyncContext for the bytes [off, off+n) alone: it
 // commits the buffered blocks holding any of them, keeping the rest
 // buffered. A writer sharing the handle with others makes its own writes
-// durable without storing theirs half written.
+// durable without storing theirs half written. It is a save: it returns
+// once the handle's commits are in the clouds (ADR-0067).
 func (f *File) SyncRangeContext(ctx context.Context, off, n int64) error {
+	wait, err := f.syncRange(ctx, off, n)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+func (f *File) syncRange(ctx context.Context, off, n int64) (wait func() error, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return f.err("sync", fs.ErrClosed)
+		return nil, f.err("sync", fs.ErrClosed)
 	}
 	f.synced = true
-	if n <= 0 {
-		return nil
-	}
-	lo, hi := off/f.block, (off+n-1)/f.block
-	in := func(i int64) bool { return i >= lo && i <= hi }
-	for i := range f.dirty {
-		if in(i) {
-			return f.err("sync", f.commit(ctx, causeOf(ctx, CauseSync), in, true))
+	s, saves := f.v.saver()
+	if n > 0 {
+		lo, hi := off/f.block, (off+n-1)/f.block
+		in := func(i int64) bool { return i >= lo && i <= hi }
+		commit := f.truncTo >= 0 // else committed already, by a full buffer
+		for i := range f.dirty {
+			commit = commit || in(i)
+		}
+		if commit {
+			if err := f.commit(ctx, causeOf(ctx, CauseSync), in, !saves); err != nil {
+				return nil, f.err("sync", err)
+			}
 		}
 	}
-	if f.truncTo >= 0 {
-		return f.err("sync", f.commit(ctx, causeOf(ctx, CauseSync), in, true))
+	if !saves {
+		return noWait, nil
 	}
-	return nil // committed already, by a full buffer
+	return f.startSave(ctx, s, "sync"), nil
 }
 
 // FlushContext commits buffered writes and stores in the pool what the
 // handle's syncs left waiting, as Close does, keeping the handle open: a
-// mount flushes as each descriptor of a file closes.
+// mount flushes as each descriptor of a file closes. It returns once the
+// handle's commits are in the clouds (ADR-0067).
 func (f *File) FlushContext(ctx context.Context) error {
+	wait, err := f.flush(ctx)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+func (f *File) flush(ctx context.Context) (wait func() error, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return f.err("flush", fs.ErrClosed)
+		return nil, f.err("flush", fs.ErrClosed)
 	}
-	err := f.commit(ctx, causeOf(ctx, CauseClose), nil, false)
+	err = f.commit(ctx, causeOf(ctx, CauseClose), nil, false)
 	if err == nil {
-		err = f.storeWaiting(ctx)
+		err = f.storeLeft(ctx)
 	}
-	if err == nil {
-		err = f.settleLogged(ctx)
+	if err != nil {
+		return nil, f.err("flush", err)
 	}
-	return f.err("flush", err)
+	if s, ok := f.v.saver(); ok {
+		return f.startSave(ctx, s, "flush"), nil
+	}
+	return noWait, nil
 }
 
 // Close commits buffered writes and closes the handle. The handle is closed
@@ -854,24 +916,48 @@ func (f *File) FlushContext(ctx context.Context) error {
 func (f *File) Close() error { return f.CloseContext(f.ctx) }
 
 // CloseContext is Close with a context for the final commit. What the
-// handle's syncs left waiting is stored in the pool before it returns.
+// handle's syncs left waiting is stored in the pool before it returns, and
+// on a volume without faster saves, it returns once the handle's commits
+// are in the clouds with the records naming them (ADR-0067).
 func (f *File) CloseContext(ctx context.Context) error {
+	wait, err := f.close(ctx, true)
+	if err != nil {
+		return err
+	}
+	return wait()
+}
+
+// CloseUnsaved is CloseContext without the save: it returns once the
+// handle's writes are committed, not once they are in the clouds. It is
+// for a file a later save covers -- one written aside and put in place,
+// such as an upload (Volume.SaveFile) -- so the two don't each wait for
+// the clouds (ADR-0067).
+func (f *File) CloseUnsaved(ctx context.Context) error {
+	_, err := f.close(ctx, false)
+	return err
+}
+
+func (f *File) close(ctx context.Context, save bool) (wait func() error, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return f.err("close", fs.ErrClosed)
+		return nil, f.err("close", fs.ErrClosed)
 	}
-	err := f.commit(ctx, CauseClose, nil, false)
+	err = f.commit(ctx, CauseClose, nil, false)
 	if err == nil {
-		err = f.storeWaiting(ctx)
+		err = f.storeLeft(ctx)
 	}
-	if err == nil {
-		err = f.settleLogged(ctx)
+	wait = noWait
+	if s, ok := f.v.saver(); ok && save && err == nil {
+		wait = f.startSave(ctx, s, "close")
 	}
 	f.closeAhead()
 	f.closed, f.dirty, f.filled, f.reader, f.ahead, f.small = true, nil, nil, nil, nil, nil
 	f.release()
-	return f.err("close", err)
+	if err != nil {
+		return nil, f.err("close", err)
+	}
+	return wait, nil
 }
 
 // release gives up the handle's hold of the file's node. Called with f.mu
@@ -1162,6 +1248,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	// Best effort: if this fails the pins expire and Reconcile collects them.
 	fsys.meta.Discard(context.WithoutCancel(ctx), superseded)
 	fsys.writes.commit(cause, kinds)
+	f.committed(publish, release)
 
 	// What a sync stored may wait before it goes up; what this commit
 	// replaced of it need never go up (ADR-0035).

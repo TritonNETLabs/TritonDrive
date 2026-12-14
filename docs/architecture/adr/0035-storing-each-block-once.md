@@ -4,7 +4,8 @@
 the cache's write-through policy: a block a writer's sync stores may wait
 on local disk for a few seconds before it goes up. Amended by ADR-0066: a
 block a sync leaves waiting goes up within seconds, before the batch of
-changes naming it.
+changes naming it. Amended by ADR-0067: a sync's blocks go up before it
+returns, unless its volume has faster saves.
 
 ## Context
 

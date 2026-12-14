@@ -177,6 +177,31 @@ func (w *switchStore) Prefetch(ctx context.Context, ids []blockstore.BlockID) {
 	}
 }
 
+// Saving implements blockstore.Saver through the current stack (ADR-0067).
+// A save waiting when the stack is swapped waits for the next: its blocks
+// were uploaded or are still in the cache, and its first snapshot holds
+// every change to the records.
+func (w *switchStore) Saving(ids []blockstore.BlockID) func(context.Context) error {
+	st := w.current()
+	if st == nil {
+		return func(context.Context) error { return fmt.Errorf("%w: %w", ErrNoPool, blockstore.ErrUnavailable) }
+	}
+	wait := st.Saving(ids)
+	return func(ctx context.Context) error {
+		for {
+			err := wait(ctx)
+			if !errors.Is(err, stack.ErrClosed) || ctx.Err() != nil {
+				return err
+			}
+			next := w.current()
+			if next == nil || next == st {
+				return err
+			}
+			st, wait = next, next.Saving(ids)
+		}
+	}
+}
+
 // Upload, Cancel and HoldCancels implement blockstore.Waiter through the
 // current stack (ADR-0035). An upload keeps the stack from being swapped
 // under it; a stack swapped since uploads what it was holding when it
@@ -250,6 +275,7 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 		Traffic:        s.metrics.Daily,
 		Reserve:        redundancy.DefaultReserve,
 		OpenRecords:    s.sealer.OpenBytes,
+		Journal:        fileDatabases(s.cfg), // saves wait for it (ADR-0067)
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
@@ -593,9 +619,10 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 	s.maint = m
 }
 
-// journalEvery is how often the journal sends the changes made; zero is
-// Layer 1's default. A variable for the tests.
-var journalEvery time.Duration
+// journalEvery is how often the journal sends the changes made, and
+// journalGap the least time between batches while saves wait; zero is
+// Layer 1's default. Variables for the tests.
+var journalEvery, journalGap time.Duration
 
 // runJournal keeps the pool's journal (ADR-0066) until ctx is done:
 // every change to the pool's records goes to the accounts within seconds.
@@ -615,8 +642,11 @@ func (s *Server) runJournal(ctx context.Context, st *stack.Stack) {
 			s.log.Warn(msg, "err", err)
 		}
 	}
+	// Until it runs, the changes are only on this node, and saves wait.
+	s.journal.stopped(nil)
 	opts := stack.JournalOptions{
 		Every: journalEvery,
+		Gap:   journalGap,
 		Sources: []stack.JournalSource{
 			{Part: "metadata", Watch: sqlitedb.Watched(s.location("metadata"))},
 			{Part: "system", Watch: sqlitedb.Watched(s.location("system"))},
@@ -636,6 +666,7 @@ func (s *Server) runJournal(ctx context.Context, st *stack.Stack) {
 			if ctx.Err() != nil {
 				return
 			}
+			s.journal.stopped(err)
 			warn("the pool's changes reach its accounts only with each snapshot", err)
 		}
 		select {
@@ -1301,6 +1332,9 @@ type PoolStatus struct {
 	// Changes is the journal: changes to the records reach the accounts
 	// as they are made (ADR-0066). Nil when it does not run.
 	Changes *ChangesStatus `json:"changes,omitempty"`
+	// FastSaves names the volumes with faster saves: their saves return
+	// before they reach the accounts (ADR-0067).
+	FastSaves []string `json:"fast_saves,omitempty"`
 }
 
 // ChangesStatus is the pool's journal at a glance (ADR-0066).
@@ -1436,6 +1470,9 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks, ps.LostBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks, full.LostBlocks
 	ps.RepairQueue, ps.LastSnapshot = full.RepairQueueDepth, full.LastSnapshot
 	ps.Changes = changesStatus(full.Records)
+	if ps.Changes == nil && fileDatabases(s.cfg) {
+		ps.Changes = s.journal.status()
+	}
 	ps.Space = spaceOf(full.Balance, full.Rebalance)
 	ps.Packs = &PackStatus{On: s.cfg.Pack && s.cfg.CacheBytes > 0, Packs: full.Packs, Pieces: full.Pieces,
 		Bytes: full.PackBytes, LiveBytes: full.PieceBytes}
@@ -1461,6 +1498,17 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	}
 	if len(ps.Blocked) > 0 {
 		ps.Health = "attention"
+	}
+	if f, err := s.FS(); err == nil {
+		vs, err := f.Volumes(ctx)
+		if err != nil {
+			return PoolStatus{}, err
+		}
+		for _, v := range vs {
+			if v.FastSaves {
+				ps.FastSaves = append(ps.FastSaves, v.Name)
+			}
+		}
 	}
 	if ps.LostBlocks > 0 {
 		// Only those a file or a snapshot's version still uses count: a lost

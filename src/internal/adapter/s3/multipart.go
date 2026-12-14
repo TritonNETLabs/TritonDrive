@@ -453,7 +453,7 @@ func (b *Backend) completeInPlace(g adapter.Grant, area *vfs.Volume, rec uploadR
 		f.Abort()
 		return stored{}, toS3(err)
 	}
-	if err := f.CloseContext(sctx); err != nil {
+	if err := f.CloseUnsaved(sctx); err != nil { // placeOr saves it
 		return stored{}, toS3(err)
 	}
 	return b.placeOr(g, stageName(id), p, etag, rec.Headers, cond, true)

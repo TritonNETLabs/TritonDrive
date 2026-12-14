@@ -6,7 +6,8 @@ records reach the accounts between snapshots too), ADR-0022 (a pack waiting
 for more pieces goes up when a batch of changes needs it), ADR-0035 (a
 block a sync leaves waiting is uploaded within seconds) and ADR-0065 (a
 write also needs as many accounts taking uploads as the pool's records go
-to).
+to). Amended by ADR-0067: a save waits for the batch after it, cut at once
+but no sooner than a second after the last.
 
 ## Context
 

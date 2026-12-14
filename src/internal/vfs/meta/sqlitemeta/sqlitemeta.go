@@ -264,6 +264,10 @@ var migrations = []string{
 
 	// 9: a volume's description, a note for administrators.
 	`ALTER TABLE volumes ADD COLUMN description TEXT NOT NULL DEFAULT '';`,
+
+	// 10: faster saves, which return before they are in the clouds
+	// (ADR-0067). Off: every volume's saves wait for the clouds.
+	`ALTER TABLE volumes ADD COLUMN fast_saves INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is the SQLite namespace store.
@@ -364,13 +368,13 @@ func (s *Store) CreateVolume(ctx context.Context, name, profile string, quota in
 	return v, err
 }
 
-const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days, key, description`
+const volumeCols = `id, name, profile, quota, used, root, created, keep_hourly, keep_daily, keep_weekly, keep_monthly, lock_days, key, description, fast_saves`
 
 func scanVolume(row interface{ Scan(...any) error }) (meta.Volume, error) {
 	var v meta.Volume
 	var created int64
 	p := &v.Policy
-	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays, &v.Key, &v.Description)
+	err := row.Scan(&v.ID, &v.Name, &v.Profile, &v.Quota, &v.Used, &v.Root, &created, &p.Hourly, &p.Daily, &p.Weekly, &p.Monthly, &p.LockDays, &v.Key, &v.Description, &v.FastSaves)
 	v.Created = fromTS(created)
 	return v, err
 }
@@ -426,6 +430,18 @@ func (s *Store) SetQuota(ctx context.Context, id int64, quota int64) error {
 // SetDescription implements meta.Store.
 func (s *Store) SetDescription(ctx context.Context, id int64, text string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET description = ? WHERE id = ?`, text, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("%w: volume %d", meta.ErrNotExist, id)
+	}
+	return nil
+}
+
+// SetFastSaves implements meta.Store.
+func (s *Store) SetFastSaves(ctx context.Context, id int64, on bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE volumes SET fast_saves = ? WHERE id = ?`, on, id)
 	if err != nil {
 		return err
 	}

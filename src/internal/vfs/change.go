@@ -14,13 +14,33 @@ import (
 // Changing a volume after it is made (ADR-0052): its durability profile and
 // its name. Making it private is SwitchVolumeKey's (ADR-0045).
 
-// volumeChanges are the names and profiles volumes were given since the
-// Volumes already handed out were looked up: those read them here, so they
-// answer to a new name, and store new blocks under a new profile, at once.
+// volumeChanges are the names, profiles and faster saves volumes were
+// given since the Volumes already handed out were looked up: those read
+// them here, so they answer to a new name, store new blocks under a new
+// profile, and save as they now should (ADR-0067), at once.
 type volumeChanges struct {
 	mu      sync.RWMutex
 	name    map[int64]string
 	profile map[int64]string
+	fast    map[int64]bool
+}
+
+func (c *volumeChanges) setFast(id int64, on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.fast == nil {
+		c.fast = map[int64]bool{}
+	}
+	c.fast[id] = on
+}
+
+func (c *volumeChanges) fastSaves(rec meta.Volume) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if on, ok := c.fast[rec.ID]; ok {
+		return on
+	}
+	return rec.FastSaves
 }
 
 func (c *volumeChanges) set(id int64, name, profile string) {

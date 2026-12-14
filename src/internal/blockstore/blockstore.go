@@ -122,6 +122,18 @@ type Waiter interface {
 	HoldCancels() (release func())
 }
 
+// Saver is a BlockStore that can tell a writer when what it saved is safe
+// off the node (ADR-0067): its blocks, and the records naming them.
+type Saver interface {
+	BlockStore
+	// Saving begins a save. The writer calls it once the records naming
+	// ids are written. wait returns once the blocks ids are stored in the
+	// clouds, and so is every change to the pool's records made before
+	// Saving was called; or once ctx is done, with its error. Saves begun
+	// together share their wait.
+	Saving(ids []BlockID) (wait func(ctx context.Context) error)
+}
+
 type waitKey struct{}
 
 // WithWait marks the Puts of ctx as a writer's sync, not its last word: a

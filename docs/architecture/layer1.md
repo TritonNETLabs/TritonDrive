@@ -174,8 +174,9 @@ The scan can also run alone (no snapshot), which downloads the whole pool.
 Between snapshots, `Stack.RunJournal` sends the changes to the placements
 and to Layer 3's databases as they are made. `sqlitedb.Watched` names a
 database before it is opened; SQLite's pre-update hook then records the
-keys of the rows each write touches. Every 5 seconds, if something
-changed and no batch waits to go up, a cycle:
+keys of the rows each write touches. Every 5 seconds -- or at once when a
+save waits, but no sooner than `JournalOptions.Gap` (a second) after the
+last cut -- if something changed and no batch waits to go up, a cycle:
 
 1. cuts Layer 3's changes: the touched rows as they are now, or their
    deletion;
@@ -203,6 +204,21 @@ unreadable one. It applies them to the placements before the scan, and
 `ImportReport.ApplyJournal` applies them to each of Layer 3's parts before
 Layer 3 installs it. `ImportReport.Journal` says how many, up to when, and
 why it stopped. A journal that can't be read never fails an import.
+
+### Saves (ADR-0067)
+
+`Stack.Saving(ids)` (`blockstore.Saver`) is how Layer 3 waits for a save.
+Called once the save's records are written, it takes a **ticket**: the
+number of the next cut, which it asks for at once. Its wait uploads the
+blocks named (`Cache.Settle`, packs included), then returns once that
+cut's batch and every batch before it are in the accounts, or the epoch's
+first snapshot holds them. A cut that finds nothing changed ends at once.
+Each queued batch remembers the cut it ends (`cutEnd`); the head's upload
+and a snapshot's commit move `saved` on. A restart drops them: its
+waiters wait for the next epoch's first snapshot. If the journal stops, a
+save waits for the next one, when `Config.Journal` says one will run;
+closing the stack ends the wait with `ErrClosed`. Without a journal a save
+waits for its blocks alone.
 
 ## Capacity (R8)
 

@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useState } from "react";
-import { Database, FileText, FolderOpen, Gauge, History, KeyRound, Layers, Lock, LockKeyhole, Network, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FileText, FolderOpen, Gauge, History, KeyRound, Layers, Lock, LockKeyhole, Network, Pencil, Plus, Save, ShieldCheck, Trash2, Zap } from "lucide-react";
 import { scheduleSummary, SnapshotsDialog } from "./Snapshots";
 import { utcTime } from "./Space";
 import { hostOf, VolumeTang } from "./Tang";
@@ -57,6 +57,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
   const [renaming, setRenaming] = useState<Volume | null>(null);
   const [describing, setDescribing] = useState<Volume | null>(null);
   const [privatizing, setPrivatizing] = useState<Volume | null>(null);
+  const [choosingSaves, setChoosingSaves] = useState<Volume | null>(null);
   // While files move to a new protection, their progress is looked at
   // every few seconds.
   const anyMoving = !!volumes.data?.some((v) => v.moving);
@@ -116,6 +117,11 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                       {v.locked ? "Locked" : "Private"}
                     </Badge>
                   )}
+                  {v.fast_saves && (
+                    <Badge tone="warn" title={fastSavesRisk}>
+                      Faster saves
+                    </Badge>
+                  )}
                   <Badge tone={profileTone[v.profile] ?? "neutral"} title={pr?.description}>
                     {pr?.label ?? v.profile}
                   </Badge>
@@ -130,6 +136,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                       { label: v.description ? "Edit description" : "Add description", icon: FileText, onSelect: () => setDescribing(v) },
                       !v.private && { label: "Make private", icon: LockKeyhole, onSelect: () => setPrivatizing(v) },
                       { label: "Set size limit", icon: Gauge, onSelect: () => setEditing(v) },
+                      { label: "How it saves", icon: Save, onSelect: () => setChoosingSaves(v) },
                       { label: "Snapshots", icon: History, onSelect: () => setSnapshots(v) },
                       { label: "Delete volume", icon: Trash2, danger: true, onSelect: () => setDeleting(v) },
                     ]}
@@ -172,6 +179,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
                     {bound ? `Opens through Tang: ${through.map((t) => hostOf(t.url)).join(", ")}` : "Opens through Tang once it's next open"}
                   </span>
                 )}
+                <SavesLine volume={v} />
                 <div className="spread">
                   <span className="muted small row" style={{ gap: 6 }}>
                     <ShieldCheck size={14} aria-hidden />
@@ -213,6 +221,7 @@ export function Volumes({ signIn }: { signIn?: SignIn } = {}) {
       {renaming && <RenameVolume volume={renaming} onClose={() => setRenaming(null)} onRenamed={volumes.reload} />}
       {describing && <DescribeVolume volume={describing} onClose={() => setDescribing(null)} onSaved={volumes.reload} />}
       {privatizing && <MakePrivate volume={privatizing} onClose={() => setPrivatizing(null)} onDone={volumes.reload} />}
+      {choosingSaves && <VolumeSaves volume={choosingSaves} onClose={() => setChoosingSaves(null)} onSaved={volumes.reload} />}
       {choosingTang && <VolumeTang volume={choosingTang} servers={tang.data ?? []} signIn={signIn} onClose={() => setChoosingTang(null)} onSaved={tang.reload} />}
     </>
   );
@@ -507,6 +516,102 @@ function DescribeVolume({ volume, onClose, onSaved }: { volume: Volume; onClose:
           </Button>
           <Button variant="primary" loading={act.busy} disabled={tooLong || next === was}>
             Save
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** fastSavesRisk is what faster saves risk, in a sentence. */
+const fastSavesRisk = "Saves finish before they reach your accounts. If this machine or its disk is lost, the last few seconds of saves are lost with it.";
+
+/** waitText says how long a wait took, in seconds. */
+export function waitText(seconds: number): string {
+  if (seconds < 0.1) return "under 0.1 s";
+  if (seconds < 10) return `${seconds.toFixed(1)} s`;
+  return `${Math.round(seconds)} s`;
+}
+
+/** SavesLine says how a volume's saves reach the accounts (ADR-0067):
+ * how long they wait for them, or that faster saves don't. */
+export function SavesLine({ volume: v }: { volume: Volume }) {
+  if (v.fast_saves) {
+    return (
+      <span className="small row" style={{ gap: 6, color: "var(--warn-text)" }} title={fastSavesRisk}>
+        <Zap size={14} aria-hidden />
+        Faster saves: the last few seconds of saves are only on this machine
+      </span>
+    );
+  }
+  const s = v.saves;
+  let text = "Saves finish once they're in your accounts";
+  let title = "Nothing a save has finished is lost if this machine is.";
+  if (s && s.count > 0) {
+    text = `Saves wait about ${waitText(s.average_seconds)} for your accounts`;
+    if (s.failed > 0) text += ` · ${s.failed.toLocaleString()} took too long and failed`;
+    title = `Of the last ${Math.min(s.count, 100).toLocaleString()} saves. The longest waited ${waitText(s.longest_seconds)}. ${title}`;
+  }
+  return (
+    <span className="muted small row" style={{ gap: 6 }} title={title}>
+      <Save size={14} aria-hidden />
+      {text}
+    </span>
+  );
+}
+
+/** VolumeSaves chooses how a volume's saves finish (ADR-0067): once in
+ * the accounts, or sooner, with faster saves. */
+export function VolumeSaves({ volume: v, onClose, onSaved }: { volume: Volume; onClose: () => void; onSaved: () => void }) {
+  const [fast, setFast] = useState(!!v.fast_saves);
+  const act = useAction();
+  const toast = useToast();
+  const changed = fast !== !!v.fast_saves;
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (
+      await act.run(async () => {
+        await api.setVolumeFastSaves(v.name, fast);
+        toast("ok", fast ? `Faster saves on for ${v.name}` : `${v.name}'s saves wait for your accounts`);
+      })
+    ) {
+      onSaved();
+      onClose();
+    }
+  };
+  return (
+    <Modal title={`How ${v.name} saves`} description="When a program's save counts as done." icon={Save} onClose={onClose} wide>
+      <form onSubmit={save}>
+        <div className="modal-body">
+          <fieldset>
+            <legend>Saves</legend>
+            <div className="choices two">
+              <label className={`choice${!fast ? " selected" : ""}`}>
+                <input type="radio" name="saves" value="wait" checked={!fast} onChange={() => setFast(false)} />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span className="choice-title">Wait for your accounts</span>
+                  <small>A save finishes once it's in your accounts. Nothing saved is lost if this machine is. Recommended.</small>
+                </span>
+              </label>
+              <label className={`choice${fast ? " selected" : ""}`}>
+                <input type="radio" name="saves" value="fast" checked={fast} onChange={() => setFast(true)} />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span className="choice-title">Faster saves</span>
+                  <small>A save finishes once it's on this machine's disk, and reaches your accounts within seconds. For databases, virtual machine disks and apps that save very often.</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          {!v.fast_saves && v.saves && v.saves.count > 0 && <p className="muted small">Its saves wait about {waitText(v.saves.average_seconds)} for your accounts now.</p>}
+          {fast && <Notice kind="warn">If this machine or its disk is lost, the last few seconds of saves are lost with it.</Notice>}
+          <ErrorBanner error={act.error} />
+        </div>
+        <div className="modal-foot">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" loading={act.busy} disabled={!changed}>
+            Change
           </Button>
         </div>
       </form>

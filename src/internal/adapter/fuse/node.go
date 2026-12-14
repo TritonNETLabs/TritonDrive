@@ -30,6 +30,7 @@ type node struct {
 }
 
 var (
+	_ gofs.NodeFsyncer   = (*node)(nil)
 	_ gofs.NodeGetattrer = (*node)(nil)
 	_ gofs.NodeSetattrer = (*node)(nil)
 	_ gofs.NodeLookuper  = (*node)(nil)
@@ -75,6 +76,19 @@ func (n *node) resolve(ctx context.Context, w need) (adapter.Grant, string, sysc
 	}
 	p, err := n.place(ctx, g)
 	return g, p, err
+}
+
+// Fsync comes for a folder; a file's goes to its handle. It returns once
+// every change made on the volume so far is in the clouds, the folder's
+// among them, unless the volume has faster saves (ADR-0067): a program
+// that renames a file into place and syncs the folder knows the name
+// holds.
+func (n *node) Fsync(ctx context.Context, f gofs.FileHandle, flags uint32) syscall.Errno {
+	g, err := n.granted(ctx, read)
+	if err != 0 {
+		return err
+	}
+	return errno(g.Volume.Save(g.Context(ctx)))
 }
 
 // granted checks the caller may do what the operation needs with the
@@ -479,7 +493,8 @@ func (h *handle) commitIfPaused(before time.Time) {
 	if !h.dirty || !h.lastWrite.Before(before) {
 		return
 	}
-	if err := h.f.SyncContext(vfs.WithCommitCause(context.Background(), "pause")); err != nil {
+	// Not a save: the next flush or fsync waits for the clouds (ADR-0067).
+	if err := h.f.CommitContext(vfs.WithCommitCause(context.Background(), "pause")); err != nil {
 		h.n.c.Logger.Warn("fuse: committing a paused file failed; it is retried, and its next flush reports it", "share", h.n.share, "err", err)
 		h.lastWrite = time.Now() // try again after another pause
 		return
@@ -530,9 +545,10 @@ func (h *handle) Write(ctx context.Context, data []byte, off int64) (uint32, sys
 }
 
 // Flush comes with every close of a descriptor -- an SMB client's close --
-// so it stores the file in the pool, as a close does. Fsync, like a pause
-// in writing, makes the writes durable, but what it stores may wait a few
-// seconds before it goes up (ADR-0035).
+// so it stores the file in the pool, as a close does. Both return once the
+// writes are in the clouds, unless the volume has faster saves (ADR-0067):
+// then fsync makes them durable on the node, and what it stores may wait a
+// few seconds before it goes up (ADR-0035).
 func (h *handle) Flush(ctx context.Context) syscall.Errno { return h.sync(ctx, "flush", false) }
 
 func (h *handle) Fsync(ctx context.Context, flags uint32) syscall.Errno {

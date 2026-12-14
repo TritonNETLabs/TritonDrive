@@ -252,8 +252,10 @@ func (d *Disk) get(ctx context.Context, i int64, create bool) (*diskPiece, error
 	if errors.Is(err, fs.ErrNotExist) && create {
 		f, err = d.v.OpenFile(ctx, d.path(i), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err == nil {
+			// Durable on the node: the disk's next flush saves it, with
+			// what is written to it (ADR-0067).
 			if err = f.Truncate(d.piece); err == nil {
-				err = f.SyncContext(ctx)
+				err = f.CommitContext(ctx)
 			}
 			if err != nil {
 				f.CloseContext(ctx)

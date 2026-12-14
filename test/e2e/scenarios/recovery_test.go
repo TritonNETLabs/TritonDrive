@@ -1076,15 +1076,14 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	}
 }
 
-// TestRecoveryLostMidCopy (ADR-0066): the machine is lost in the middle
-// of a copy -- killed and its disk wiped, as a dead disk would leave it --
-// long after its last snapshot. A new machine imports the pool. Every file
-// saved before the copy reads back right. Of the files the copy had
-// finished, every one that is back reads right -- none names data the
-// clouds lack -- and every one finished two minutes before the loss is
-// back. The import says how far it got: to within two minutes of the
-// loss. It runs after TestRecoveryFromTheClouds, on the machine that
-// scenario set up.
+// TestRecoveryLostMidCopy (ADR-0066, ADR-0067): the machine is lost in
+// the middle of a copy -- killed and its disk wiped, as a dead disk would
+// leave it -- long after its last snapshot. A new machine imports the
+// pool. Every file saved before the copy reads back right, and so does
+// every file the copy had finished: an upload is acknowledged only once it
+// is in the clouds. The import says how far it got: to within half a
+// minute of the loss. It runs after TestRecoveryFromTheClouds, on the
+// machine that scenario set up.
 func TestRecoveryLostMidCopy(t *testing.T) {
 	r := bench.Start(t, "recovery", "lost mid-copy", "a new machine")
 	ctx := r.Ctx
@@ -1160,8 +1159,8 @@ func TestRecoveryLostMidCopy(t *testing.T) {
 		r.Errorf("the import brought %s; want batches of changes after the snapshot, all applied", describe(rep))
 	} else {
 		r.Record(runner.Measure{What: fmt.Sprintf("the import got to %s before the loss", lost.Sub(c.Through).Round(time.Second))})
-		if c.Through.Before(lost.Add(-2 * time.Minute)) {
-			r.Errorf("the import got to %v, %s before the loss; want within two minutes", c.Through, lost.Sub(c.Through).Round(time.Second))
+		if c.Through.Before(lost.Add(-30 * time.Second)) {
+			r.Errorf("the import got to %v, %s before the loss; want within half a minute", c.Through, lost.Sub(c.Through).Round(time.Second))
 		}
 	}
 
@@ -1177,14 +1176,9 @@ func TestRecoveryLostMidCopy(t *testing.T) {
 	if len(o.Wrong) > 0 {
 		r.Errorf("files the copy had finished came back WRONG: %s", o)
 	}
-	for name, err := range o.Failed {
-		if !strings.HasPrefix(err, "404") {
-			r.Errorf("%s, finished before the loss, is back but does not read: %s", name, err)
-		}
-	}
 	for _, a := range acks {
-		if _, gone := o.Failed[a.file.Name]; gone && a.at.Before(lost.Add(-2*time.Minute)) {
-			r.Errorf("%s, finished %s before the loss, is not back", a.file.Name, lost.Sub(a.at).Round(time.Second))
+		if err, failed := o.Failed[a.file.Name]; failed {
+			r.Errorf("%s, finished %s before the loss, is not back: %s", a.file.Name, lost.Sub(a.at).Round(time.Millisecond), err)
 		}
 	}
 	if _, _, err := r.B.WaitHealthy(ctx, 20*time.Minute); err != nil {

@@ -10,7 +10,7 @@ calls. **3b** (`adapter/...`) serves volumes to clients as file shares.
 | --- | --- | --- |
 | L3-R1 | **Volumes** on the pool: each with a name, a durability profile and an optional quota; usage tracked; free space reported from the quota and the pool's free space for the profile. The profile and the name change after it's made, and a volume can be made private (ADR-0052). | Volume / shared folder |
 | L3-R2 | **Directories, files, symbolic links (L3-R12) and hard links (L3-R14)** with POSIX-like semantics: create, list, stat, mkdir, remove, recursive remove, atomic rename (replacing a file or empty directory), chmod, chtimes, truncate. | Filesystem |
-| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks, and what a sync stores waits on the cache's disk a few seconds, so a block is stored once, not once per sync (ADR-0035). With the cache, a sync of small writes within a file appends them to a write log, and they are merged into the file's blocks a second later, many at once; every handle reads them meanwhile, and a crash loses none (ADR-0054). Readers see a consistent committed version. | File I/O |
+| L3-R3 | **File handles** with random-access read and write, append, seek, truncate and sync. Writes are buffered per block and committed copy-on-write, so a 32 KiB client write does not re-encrypt a 4 MiB block; a full buffer commits only complete blocks. A sync, flush or close returns once what it saved is in the accounts (ADR-0067). On a volume with faster saves, what a sync stores waits on the cache's disk a few seconds instead, so a block is stored once, not once per sync (ADR-0035), and with the cache a sync of small writes within a file appends them to a write log, merged into the file's blocks a second later, many at once; every handle reads them meanwhile, and a crash loses none (ADR-0054). Readers see a consistent committed version. | File I/O |
 | L3-R4 | **Block lifetime** (ADR-0009, ADR-0013): pin before `Put`, publish after; reference counts per block; released blocks deleted after a grace period; reconciliation deletes blocks nothing knows. | Space reclamation |
 | L3-R5 | **Quotas** enforced at commit: a write that would exceed a volume's quota fails with "no space" and changes nothing. | Quota |
 | L3-R6 | **Metadata durability**: the namespace database is sealed by Layer 2 and attached to every pool snapshot, and its changes reach the accounts within seconds between snapshots (ADR-0066), so importing the pool restores every volume and file, to within seconds of the loss. | Pool import |
@@ -100,9 +100,36 @@ buffered for a retry. A handle whose file was deleted commits nowhere.
 
 Handles on one file commit whole blocks; the last commit of a block wins.
 
+### Saves (ADR-0067)
+
+A **save** -- `SyncContext`, `FlushContext`, `CloseContext` of a handle
+that wrote, `SyncRangeContext` for NFS -- returns once what it saved is in
+the accounts. It commits without waiting for the cache to upload, stores
+what earlier syncs left on the node (`storeLeft`), then takes a ticket from
+the pool (`blockstore.Saver`, `Volume.saver`) with the ids of the blocks
+the handle committed since its last save that returned. The wait runs
+after the handle's lock is let go, bounded by `Options.SaveWait` (30 s);
+then it fails with `ErrNotSaved`, and the handle's next save waits for
+the same blocks again. Commit generations (`commits`, `saved`) keep a
+save on one handle from clearing what another's commit still needs.
+`Volume.Save` (a folder's fsync) waits for the records only.
+
+`CommitContext` commits without waiting: the mount's commit when a writer
+pauses, and a disk's new piece. Renames, deletes and new folders go with
+the next batch. A file written aside and put in place -- a web app or S3
+upload -- closes with `CloseUnsaved`, which is not a save; `FinishUpload`,
+and S3 once it has placed an object, then save it whole with
+`Volume.SaveFile`: its blocks and its new name, in one wait.
+
+A volume with **faster saves** (`meta.Volume.FastSaves`,
+`FS.SetFastSaves`) keeps the earlier promise: a save returns once durable
+on the node (ADR-0035, ADR-0054). So do snapshot views, and pools that
+are not a `Saver`. `VolumeInfo.Saves` counts each volume's waits.
+
 ### Small synced writes (ADR-0054)
 
-With `Options.WriteLog` (the server sets it with the cache), a write to
+On volumes with faster saves, with `Options.WriteLog` (the server sets it
+with the cache), a write to
 part of a block within the file's committed size is kept as a *patch*: the
 bytes written, the block not loaded. A sync whose changes are patches
 alone, of a volume that isn't private, does not commit. It seals each
@@ -500,6 +527,7 @@ storage backend:
 | The write log (ADR-0054): records read back after a reopen unless merged, a torn tail dropped, segments deleted once merged, waiters sharing an fsync, a broken log refusing; a record opening only for its file and place | `writelog.TestReopenReturnsWhatIsNotMerged`, `TestTornTailIsDropped`, `TestSegmentsGoOnceMerged`, `TestWaitersShareAnFsync`, `TestBrokenLogRefuses`, `crypto.TestRecordsOpenOnlyForTheirFileAndPlace` |
 | Logged writes (ADR-0054): read by every handle at once; back after a crash, and not over a later commit; held by a snapshot; a time set after them kept; of a deleted file, before and after a crash, going nowhere; patches loading nothing; truncation; many writers on one handle; the cap; a lost block's writes dropped. Every vfs test runs again with the log (`make test-writelog`) | `vfs.TestLoggedSyncIsReadEverywhere`, `TestLoggedWritesSurviveACrash`, `TestCommitAfterLoggedWriteWins`, `TestSnapshotHoldsLoggedWrites`, `TestTimeSetAfterLoggedWriteStays`, `TestLoggedWritesOfADeletedFileGoNowhere`, `TestLoggedWritesOfAFileDeletedBeforeACrash`, `TestPatchesLoadNothing`, `TestTruncateAfterLoggedWrites`, `TestManyWritersShareAHandle`, `TestLogTakesNothingPastItsCap`, `TestMergeDropsWhatALostBlockHad` |
 | Synced 4 KiB writes by four handles on one file, committed and logged | `vfs.BenchmarkSyncedSmallWrites` |
+| Saves (ADR-0067): a sync, flush and close wait for the pool, with the file free meanwhile; nothing new or a read-only handle waits for nothing; faster saves per volume, kept in the namespace; a save giving up after `SaveWait`, the next waiting again; a commit that is not a save; saves on a shared handle; a folder's sync; an upload put in place waits for its name | `vfs.TestSavesWaitForTheClouds`, `TestFastSaves`, `TestSaveGivesUp`, `TestCommitIsNoSave`, `TestSharedHandleSaves`, `TestFolderSave`, `TestUploadWaitsForItsName`, `metatest` SetFastSaves |
 | WebDAV: auth, read-write and read-only shares, range GET, MOVE/COPY/LOCK, confinement | `webdav.TestAuthenticationAndShares`, `TestReadWriteShare`, `TestReadOnlyShare`, `TestShareIsConfinedToItsFolder`, `TestFileSystemDirect` |
 | SFTP: sign-in, share listing, every operation, read-only, confinement, revocation, quota errors, shutdown | `sftp.TestSignIn`, `TestTopDirectoryListsShares`, `TestFileOperations`, `TestReadOnlyShareAndConfinement`, `TestQuotaErrorReachesClient`, `TestServerLifecycle` |
 | The whole system through WebDAV and SFTP across a restart | `tritond.TestNASEndToEnd` |

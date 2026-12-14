@@ -88,6 +88,9 @@ type Volume struct {
 	// Description is a note for administrators about what the volume
 	// holds; empty for none.
 	Description string
+	// FastSaves: a save on the volume returns once it is on the node's
+	// disk, not in the clouds (ADR-0067).
+	FastSaves bool
 }
 
 // Policy is a volume's snapshot schedule: how many automatic snapshots to
@@ -313,6 +316,8 @@ type Store interface {
 	SetPolicy(ctx context.Context, id int64, p Policy) error
 	// SetDescription changes a volume's description ("" removes it).
 	SetDescription(ctx context.Context, id int64, text string) error
+	// SetFastSaves turns a volume's faster saves on or off (ADR-0067).
+	SetFastSaves(ctx context.Context, id int64, on bool) error
 	// SetVolumeKey names the key a volume's new file keys are wrapped by:
 	// a private volume's new key, or empty for the master key (ADR-0045).
 	SetVolumeKey(ctx context.Context, id int64, key string) error

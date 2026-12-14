@@ -229,6 +229,7 @@ type Server struct {
 	tang    tangState     // Tang servers' answers (ADR-0048)
 	sec     securityState // the security level, and unlocking (ADR-0049)
 	alerts  alertsRun     // alerts to administrators (ADR-0050)
+	journal journalOff    // the journal not running while it should (ADR-0067)
 	moves   volumeMoves   // volumes' protection changes (ADR-0052)
 	disks   diskState     // disks' users (ADR-0056)
 	signins signIns       // sign-in protection (ADR-0057)

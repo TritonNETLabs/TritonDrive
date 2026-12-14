@@ -183,7 +183,8 @@ func (v *Volume) WriteUpload(ctx context.Context, id string, off int64, r io.Rea
 			err = ErrUploadSize
 		}
 	}
-	if cerr := f.Close(); cerr != nil { // keeps what came, cut short or not
+	// Not a save: FinishUpload saves the whole file once it is in place.
+	if cerr := f.CloseUnsaved(sys); cerr != nil { // keeps what came, cut short or not
 		err = errors.Join(err, cerr)
 		n = 0
 		if got, gerr := v.Upload(ctx, id); gerr == nil {
@@ -197,7 +198,10 @@ func (v *Volume) WriteUpload(ctx context.Context, id string, off int64, r io.Rea
 // FinishUpload puts a whole upload where it goes, as ctx's actor made it
 // there, and returns its path: with ExistsKeepBoth, beside a file already
 // there. by is who replaced a file the trash keeps. A folder where it
-// goes fails it with ErrIsDir.
+// goes fails it with ErrIsDir. Unless the volume has faster saves, it
+// returns once the file, its data and its new name, is in the clouds
+// (ADR-0067); if that takes too long, the file is in place but the error
+// is ErrNotSaved.
 func (v *Volume) FinishUpload(ctx context.Context, id string, exists Exists, by string) (string, error) {
 	_, u, err := v.upload(ctx, id)
 	if err != nil {
@@ -206,7 +210,14 @@ func (v *Volume) FinishUpload(ctx context.Context, id string, exists Exists, by 
 	if u.Have != u.Size {
 		return "", pathErr("upload", u.Path, ErrUploadIncomplete)
 	}
-	return v.put(ctx, "/"+id, u.Path, exists, by)
+	to, err := v.put(ctx, "/"+id, u.Path, exists, by)
+	if err != nil {
+		return "", err
+	}
+	if err := v.SaveFile(ctx, to); err != nil {
+		return "", pathErr("upload", to, err)
+	}
+	return to, nil
 }
 
 // put places the file at upload, in the upload area, at p, as exists says

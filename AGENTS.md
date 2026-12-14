@@ -105,7 +105,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   purging of retired packs run in maintenance; snapshots flush the cache
   first (rule 16). A repair that finds a pack lost moves its pieces that
   still read into a new pack (ADR-0063).
-- **Small synced writes are logged** (ADR-0054) in Layer 3: with the cache
+- **Small synced writes are logged** (ADR-0054) in Layer 3, on volumes
+  with faster saves (ADR-0067): with the cache
   and `TD_WRITE_LOG` (on by default), a write to part of a block is a
   patch, and a sync of patches alone appends them, sealed with the file's
   key, to `vfs/writelog` in the data directory's `writelog` folder; the
@@ -274,6 +275,20 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   journal once the namespace is open, shows `changes` and alerts after
   10 minutes waiting. Watched conformance runs (`watchtest.Check`) replay
   every suite row for row.
+- **A save returns once it is in the accounts** (ADR-0067): a sync,
+  flush or close in `vfs` commits without waiting, `storeLeft`, then
+  `startSave` takes a ticket from `blockstore.Saver` (`stack.Saving`, the
+  server's `switchStore.Saving` across stack swaps) and waits after
+  unlocking, at most `Options.SaveWait` (30 s, then `ErrNotSaved`). The
+  journal cuts at once for a ticket, no sooner than `Gap` (1 s) after the
+  last cut; saves share cuts. `CommitContext` is a commit that is not a
+  save (FUSE pause, disk pieces); `CloseUnsaved` a close that is not one,
+  for an upload written aside, which `FinishUpload` and S3's `placeOr`
+  then save whole with `Volume.SaveFile`. Volumes with `fast_saves` (namespace
+  migration 10) keep ADR-0035/0054's promise; `PATCH /api/volumes` with
+  `fast_saves`, audit `volume.saves`, the pool's `fast_saves`, metrics
+  `save_waits_total`, `volume_fast_saves`. The server's `journalOff`
+  shows a journal that should run and doesn't.
 - **Locks that last, NFS locks, changes told** (ADR-0030): adapters save
   the locks that should outlive a restart through `adapter.LockKeeper`
   (the server writes them behind into systemstore's `locks` table, schema

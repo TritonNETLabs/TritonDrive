@@ -37,6 +37,12 @@ import (
 // snapshot of the same epoch, so the journal asks for one at once, and
 // its batches go up once that snapshot is in the pool. Until then the
 // changes are in the epoch before, as far as it went.
+//
+// A save waits for the journal (ADR-0067). Cuts are numbered as they
+// begin; a save takes the number of the next (ticket), which is cut at
+// once -- at most one a Gap -- and waits until it has ended and every
+// batch up to it is in the accounts (wait). Saves made together share a
+// cut.
 
 // JournalSource is one of Layer 3's databases the journal keeps.
 type JournalSource struct {
@@ -58,12 +64,16 @@ type JournalOptions struct {
 	Profiles func(ctx context.Context) ([]string, error)
 	// Every is how often a batch is cut while changes are made. Default 5 s.
 	Every time.Duration
+	// Gap is the least time between cuts while saves wait for one: they
+	// share a batch rather than send one each. Default 1 s.
+	Gap time.Duration
 	// OnError, if set, is told why a cycle or an upload failed.
 	OnError func(error)
 }
 
 const (
 	defaultJournalEvery = 5 * time.Second
+	defaultJournalGap   = time.Second
 	// settleWait bounds how long a cycle waits for blocks to upload; one
 	// that cannot tries again next time, its changes kept.
 	settleWait = time.Minute
@@ -109,6 +119,12 @@ type journal struct {
 	// copies (snapCycle).
 	cutMu sync.Mutex
 
+	// soon wakes the cycles when a save waits, or a batch went up;
+	// stopped is closed when the journal stops.
+	soon     chan struct{}
+	stopped  chan struct{}
+	stopOnce sync.Once
+
 	mu        sync.Mutex
 	epoch     string
 	next      uint64 // the number of the next batch
@@ -118,7 +134,29 @@ type journal struct {
 	since     time.Time // the oldest change not yet in a batch
 	lastSaved time.Time
 	lastErr   error
+
+	// Saves (ADR-0067). Cuts are numbered from 1 as they begin. Every
+	// change made before cut saved began is in the accounts; ends are the
+	// cuts ended since, in order, waiting for their batches; wanted is the
+	// cut the latest save waits for. savedCh is closed when saved grows.
+	begun, saved, wanted uint64
+	ends                 []cutEnd
+	savedCh              chan struct{}
+	lastCut              time.Time
 }
+
+// cutEnd is a cut that has ended: every change made before it began is in
+// the epoch's batches below through -- or in its first snapshot, once the
+// epoch is active.
+type cutEnd struct {
+	n       uint64
+	epoch   string
+	through uint64
+}
+
+// errJournalStopped tells a save its journal stopped: the next one holds
+// its changes.
+var errJournalStopped = errors.New("layer 1: journal: stopped")
 
 type sealedBatch struct {
 	epoch string
@@ -170,9 +208,6 @@ func (s *Stack) JournalStatus() *JournalStatus {
 // placements and every source must be SQLite files opened since
 // sqlitedb.Watched named them.
 func (s *Stack) RunJournal(ctx context.Context, opts JournalOptions) error {
-	if opts.Every <= 0 {
-		opts.Every = defaultJournalEvery
-	}
 	j, err := s.startJournal(ctx, opts)
 	if err != nil {
 		return err
@@ -185,15 +220,26 @@ func (s *Stack) RunJournal(ctx context.Context, opts JournalOptions) error {
 		defer wg.Done()
 		j.upload(ctx)
 	}()
-	tick := time.NewTicker(opts.Every)
-	defer tick.Stop()
+	last := time.Now() // the last cycle
 	for {
+		// A cycle every Every; sooner, no less than a Gap after the last
+		// cut, when a save waits for one.
+		wait := j.opts.Every - time.Since(last)
+		if at, ok := j.cutWanted(); ok {
+			wait = min(wait, j.opts.Gap-time.Since(at))
+		}
+		timer := time.NewTimer(max(wait, 0))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			wg.Wait()
 			return ctx.Err()
-		case <-tick.C:
+		case <-j.soon:
+			timer.Stop()
+			continue
+		case <-timer.C:
 		}
+		last = time.Now()
 		j.profiles(ctx)
 		j.mu.Lock()
 		again := !j.active && time.Now().Sub(j.asked) >= snapshotAskAgain
@@ -212,9 +258,16 @@ func (s *Stack) startJournal(ctx context.Context, opts JournalOptions) (*journal
 	if opts.Seal == nil {
 		return nil, errors.New("layer 1: journal: no sealer")
 	}
+	if opts.Every <= 0 {
+		opts.Every = defaultJournalEvery
+	}
+	if opts.Gap <= 0 {
+		opts.Gap = defaultJournalGap
+	}
 	j := &journal{s: s, opts: opts, records: opts.Sources,
 		placed: JournalSource{Part: "placements", Watch: sqlitedb.Watched(s.cfg.PlacementDB)},
-		kick:   make(chan struct{}, 1)}
+		kick:   make(chan struct{}, 1), soon: make(chan struct{}, 1), stopped: make(chan struct{}),
+		savedCh: make(chan struct{})}
 	// Registered before the first epoch begins, so the snapshot it asks
 	// for finds it -- and waits for the epoch, on cutMu.
 	j.cutMu.Lock()
@@ -224,11 +277,11 @@ func (s *Stack) startJournal(ctx context.Context, opts JournalOptions) (*journal
 		s.jmu.Unlock()
 		return nil, errors.New("layer 1: journal: already running")
 	}
-	s.jr = j
+	s.setJournal(j)
 	s.jmu.Unlock()
 	if err := j.restart(ctx); err != nil {
 		s.jmu.Lock()
-		s.jr = nil
+		s.setJournal(nil)
 		s.jmu.Unlock()
 		for _, src := range j.all() {
 			src.Watch.Stop()
@@ -240,18 +293,26 @@ func (s *Stack) startJournal(ctx context.Context, opts JournalOptions) (*journal
 }
 
 // stop ends the journal: what it has not uploaded is left to the next
-// snapshot.
+// snapshot, and the saves waiting for it wait for the next journal.
 func (j *journal) stop() {
-	s := j.s
-	s.jmu.Lock()
-	s.jr = nil
-	s.jmu.Unlock()
-	j.cutMu.Lock() // a snapshot's cycle ends first
-	for _, src := range j.all() {
-		src.Watch.Stop()
-	}
-	j.cutMu.Unlock()
-	s.Redundancy.SetRecordProfiles(false, nil)
+	j.stopOnce.Do(func() {
+		s := j.s
+		s.jmu.Lock()
+		mine := s.jr == j
+		if mine {
+			s.setJournal(nil)
+		}
+		s.jmu.Unlock()
+		close(j.stopped)
+		j.cutMu.Lock() // a snapshot's cycle ends first
+		for _, src := range j.all() {
+			src.Watch.Stop()
+		}
+		j.cutMu.Unlock()
+		if mine {
+			s.Redundancy.SetRecordProfiles(false, nil)
+		}
+	})
 }
 
 // journalStep, when set by a test, is told of each step of a cycle as it
@@ -295,8 +356,10 @@ func (j *journal) restart(ctx context.Context) error {
 	}
 	j.mu.Lock()
 	j.epoch, j.next, j.active = pool.NewEpoch(), 0, false
-	// Nothing since is in the accounts until the epoch's first snapshot.
+	// Nothing since is in the accounts until the epoch's first snapshot,
+	// which holds every change before it: the saves waiting wait for it.
 	j.since = time.Now()
+	j.ends = nil
 	j.mu.Unlock()
 	j.askSnapshot()
 	return nil
@@ -361,14 +424,30 @@ func (j *journal) failed(ctx context.Context, parts []cutPart, err error) error 
 func (j *journal) cycle(ctx context.Context) error {
 	j.cutMu.Lock()
 	defer j.cutMu.Unlock()
+	// The cut is numbered before the changes are looked at: a save that
+	// took its number found its changes written already.
+	j.mu.Lock()
+	ready := j.active && len(j.queue) == 0
+	var n uint64
+	if ready {
+		j.begun++
+		n = j.begun
+	}
+	j.mu.Unlock()
 	pending := j.pending()
 	j.mu.Lock()
 	if pending && j.since.IsZero() {
 		j.since = time.Now()
 	}
-	ready := j.active && len(j.queue) == 0
+	if ready && pending {
+		j.lastCut = time.Now()
+	}
 	j.mu.Unlock()
-	if !ready || !pending {
+	if !ready {
+		return nil
+	}
+	if !pending {
+		j.ended(n) // every change is in a batch already
 		return nil
 	}
 	// The records read may name blocks waiting after a sync; none of them
@@ -405,6 +484,7 @@ func (j *journal) cycle(ctx context.Context) error {
 	if err := j.queueBatch(ctx, parts); err != nil {
 		return err
 	}
+	j.ended(n)
 	return step("batch queued")
 }
 
@@ -499,7 +579,96 @@ func (j *journal) uploadHead(ctx context.Context) (sent bool, err error) {
 		j.queue = j.queue[1:]
 	}
 	j.lastSaved, j.lastErr = time.Now(), nil
+	j.settleEnds()
+	j.wake() // a save may wait for the next cut
 	return true, nil
+}
+
+// ---- Saves ---------------------------------------------------------------------
+
+// ticket returns the number of the next cut, which a save made now waits
+// for, and has it cut soon.
+func (j *journal) ticket() uint64 {
+	j.mu.Lock()
+	n := j.begun + 1
+	j.wanted = max(j.wanted, n)
+	j.mu.Unlock()
+	j.wake()
+	return n
+}
+
+// wait returns once cut n has ended and its batches are in the accounts.
+func (j *journal) wait(ctx context.Context, n uint64) error {
+	for {
+		j.mu.Lock()
+		done, ch := j.saved >= n, j.savedCh
+		j.mu.Unlock()
+		if done {
+			return nil
+		}
+		select {
+		case <-ch:
+		case <-j.stopped:
+			return errJournalStopped
+		case <-ctx.Done():
+			return fmt.Errorf("layer 1: saving: the changes are not in the accounts yet: %w", ctx.Err())
+		}
+	}
+}
+
+func (j *journal) wake() {
+	select {
+	case j.soon <- struct{}{}:
+	default:
+	}
+}
+
+// cutWanted reports whether a save waits for a cut the journal can begin
+// now, and when the last cut was.
+func (j *journal) cutWanted() (last time.Time, ok bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.lastCut, j.wanted > j.begun && j.active && len(j.queue) == 0
+}
+
+// ended records that cut n has ended, its changes in the batches queued.
+// The caller holds cutMu.
+func (j *journal) ended(n uint64) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.ends = append(j.ends, cutEnd{n: n, epoch: j.epoch, through: j.next})
+	j.settleEnds()
+}
+
+// settleEnds moves saved past every cut ended whose batches are in the
+// accounts. The caller holds mu.
+func (j *journal) settleEnds() {
+	moved := false
+	for len(j.ends) > 0 && j.active {
+		e := j.ends[0]
+		if e.epoch == j.epoch && j.waitingBelow(e.through) {
+			break
+		}
+		if e.epoch == j.epoch { // another epoch's never ends; restart drops them
+			j.saved, moved = max(j.saved, e.n), true
+		}
+		j.ends = j.ends[1:]
+	}
+	if moved {
+		close(j.savedCh)
+		j.savedCh = make(chan struct{})
+	}
+}
+
+// waitingBelow reports whether a batch of the epoch numbered below through
+// waits to go up. The caller holds mu.
+func (j *journal) waitingBelow(through uint64) bool {
+	for _, b := range j.queue {
+		if b.epoch == j.epoch && b.seq < through {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- Snapshots ----------------------------------------------------------------
@@ -511,6 +680,7 @@ func (j *journal) uploadHead(ctx context.Context) (sent bool, err error) {
 // JournalRef on.
 type snapCycle struct {
 	j      *journal
+	n      uint64 // the cut's number
 	parts  []cutPart
 	failed bool // a cut failed: its changes go in the next batch
 	broken bool // a watch broke after the copies began: a new epoch follows
@@ -519,7 +689,10 @@ type snapCycle struct {
 // beginSnapshot starts a snapshot's cycle; finish or abort ends it.
 func (j *journal) beginSnapshot(ctx context.Context) *snapCycle {
 	j.cutMu.Lock()
-	sc := &snapCycle{j: j}
+	j.mu.Lock()
+	j.begun++
+	sc := &snapCycle{j: j, n: j.begun}
+	j.mu.Unlock()
 	parts, err := j.cut(ctx, j.records...)
 	switch {
 	case errors.Is(err, sqlitedb.ErrBroken):
@@ -573,12 +746,21 @@ func (sc *snapCycle) finish(ctx context.Context) *pool.JournalRef {
 	active := j.active
 	j.mu.Unlock()
 	if active && !sc.failed {
-		if err := j.queueBatch(ctx, sc.parts); err != nil && j.opts.OnError != nil {
-			j.opts.OnError(err)
+		if err := j.queueBatch(ctx, sc.parts); err != nil {
+			if j.opts.OnError != nil {
+				j.opts.OnError(err)
+			}
+		} else {
+			j.ended(sc.n)
 		}
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
+	if !active && !sc.failed {
+		// The copies hold the changes cut: they are in the accounts once
+		// the snapshot is, and the epoch active.
+		j.ends = append(j.ends, cutEnd{n: sc.n, epoch: j.epoch, through: j.next})
+	}
 	return &pool.JournalRef{Epoch: j.epoch, From: j.next}
 }
 
@@ -605,6 +787,8 @@ func (j *journal) committed(ref pool.JournalRef) {
 		}
 	}
 	j.queue = keep
+	j.settleEnds()
+	j.wake()
 }
 
 // ---- Batches ------------------------------------------------------------------

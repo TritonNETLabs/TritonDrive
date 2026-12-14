@@ -154,6 +154,10 @@ type Options struct {
 	// time.Local.
 	TimeZone *time.Location
 
+	// SaveWait is how long a save waits for the clouds before it fails
+	// with ErrNotSaved (ADR-0067). Default 30 s.
+	SaveWait time.Duration
+
 	// Now replaces time.Now, for tests.
 	Now func() time.Time
 }
@@ -179,6 +183,7 @@ type FS struct {
 	feed      feed      // who hears of changes
 	guards    guards    // who hears of them first (ADR-0043)
 	writes    writeCounters
+	saves     saveStats // how long saves waited, by volume (ADR-0067)
 
 	// The write log (ADR-0054); wlog nil without one.
 	wlog                            *writelog.Log
@@ -216,6 +221,9 @@ func Open(ctx context.Context, opts Options) (*FS, error) {
 	}
 	if opts.TimeZone == nil {
 		opts.TimeZone = time.Local
+	}
+	if opts.SaveWait <= 0 {
+		opts.SaveWait = defaultSaveWait
 	}
 	f := &FS{opts: opts, blocks: opts.Blocks, thumbs: make(chan struct{}, thumbSlots)}
 	f.filelocks.now = opts.Now
@@ -326,6 +334,10 @@ type VolumeInfo struct {
 	Private, Locked bool
 	// Description is a note for administrators; empty for none.
 	Description string
+	// FastSaves: a save returns once on the node's disk, not once in the
+	// clouds (ADR-0067). Saves is how long saves waited for the clouds.
+	FastSaves bool
+	Saves     SaveWaits
 }
 
 func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
@@ -340,7 +352,8 @@ func (f *FS) info(ctx context.Context, v meta.Volume) VolumeInfo {
 	}
 	locked := f.unlocked(v.ID) != nil
 	return VolumeInfo{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: free, Created: v.Created, Policy: v.Policy,
-		Private: f.keyOf(v.ID) != "", Locked: locked, Description: v.Description}
+		Private: f.keyOf(v.ID) != "", Locked: locked, Description: v.Description,
+		FastSaves: f.changes.fastSaves(v), Saves: f.saves.of(v.ID)}
 }
 
 // CreateVolume creates a volume. A quota of 0 means none.

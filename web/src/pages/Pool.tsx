@@ -21,6 +21,7 @@ import {
   Trash2,
   Undo2,
   Wrench,
+  Zap,
 } from "lucide-react";
 import {
   api,
@@ -109,6 +110,23 @@ export function ChangesLine({ changes, now = Date.now() }: { changes: ChangesSta
     >
       <Icon size={14} aria-hidden />
       <span>{text}</span>
+    </p>
+  );
+}
+
+/** FastSavesLine names the volumes with faster saves: their saves finish before they reach the accounts (ADR-0067). */
+export function FastSavesLine({ volumes }: { volumes: string[] }) {
+  const one = volumes.length === 1;
+  return (
+    <p
+      className="small row"
+      style={{ gap: 6, margin: 0, flexWrap: "wrap", color: "var(--warn-text)" }}
+      title="Their saves finish once on this machine's disk, and reach your accounts within seconds. Change it under Volumes, How it saves."
+    >
+      <Zap size={14} aria-hidden />
+      <span>
+        Faster saves on {one ? "volume" : "volumes"} {volumes.join(", ")}: {one ? "its" : "their"} last few seconds of saves are only on this machine
+      </span>
     </p>
   );
 }
@@ -225,10 +243,11 @@ export function Pool({ onChange }: { onChange: () => void }) {
         <Stat icon={ShieldCheck} label="Last check" value={formatAgo(p.last_light_scrub)} hint={`Deep check ${agoInSentence(p.last_deep_scrub)}`} tone="neutral" />
         <Stat icon={Clock} label="Metadata snapshot" value={formatAgo(p.last_snapshot)} hint="lets the pool be imported elsewhere" tone="neutral" />
       </div>
-      {(p.packs?.on || p.changes) && (
+      {(p.packs?.on || p.changes || (p.fast_saves?.length ?? 0) > 0) && (
         <div style={{ display: "grid", gap: 4, margin: "-4px 0 18px" }}>
           {p.packs?.on && <PackLine packs={p.packs} />}
           {p.changes && <ChangesLine changes={p.changes} />}
+          {p.fast_saves && p.fast_saves.length > 0 && <FastSavesLine volumes={p.fast_saves} />}
         </div>
       )}
 

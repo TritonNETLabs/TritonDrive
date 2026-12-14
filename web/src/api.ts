@@ -449,6 +449,8 @@ export interface PoolStatus {
   blocked?: BlockedProfile[];
   /** The pool's journal: changes reach the accounts within seconds (ADR-0066). */
   changes?: ChangesStatus;
+  /** fast_saves names the volumes whose saves finish before they reach the accounts (ADR-0067). */
+  fast_saves?: string[];
 }
 
 /** ChangesStatus says whether the latest changes are in the accounts yet (ADR-0066). */
@@ -743,6 +745,22 @@ export interface Volume {
   /** description: a note for administrators about what it holds; "" for
    * none. */
   description?: string;
+  /** fast_saves: saves return once on the node's disk, before they reach
+   * the accounts (ADR-0067). */
+  fast_saves?: boolean;
+  /** saves: how long saves waited for the accounts; left out until one
+   * has since the node started. */
+  saves?: SaveWaits;
+}
+
+/** SaveWaits is how long a volume's saves waited for the accounts: since
+ * the node started, how many did and how many gave up; of the last
+ * hundred, the average and the longest wait. */
+export interface SaveWaits {
+  count: number;
+  failed: number;
+  average_seconds: number;
+  longest_seconds: number;
 }
 
 /** VolumeMoving is a volume's files moving to another protection after a
@@ -1144,6 +1162,7 @@ export const api = {
   setVolumeProfile: (name: string, profile: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { profile }),
   renameVolume: (name: string, to: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { name: to }),
   setVolumeDescription: (name: string, description: string) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { description }),
+  setVolumeFastSaves: (name: string, fast_saves: boolean) => request<void>("PATCH", `/api/volumes/${enc(name)}`, { fast_saves }),
   makeVolumePrivate: (name: string) => request<Volume>("POST", `/api/volumes/${enc(name)}/private`),
   deleteVolume: (name: string) => request<void>("DELETE", `/api/volumes/${enc(name)}`),
   snapshots: (volume: string, held = false) => request<SnapshotList>("GET", `/api/volumes/${enc(volume)}/snapshots${held ? "?held=true" : ""}`),

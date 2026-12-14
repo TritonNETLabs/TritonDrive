@@ -84,6 +84,11 @@ type Config struct {
 	// OpenRecords opens the journal's sealed batches (JournalOptions.Seal)
 	// on Import. Nil: Import restores the snapshot alone (ADR-0066).
 	OpenRecords func(ctx context.Context, sealed []byte) ([]byte, error)
+
+	// Journal says a journal will keep the pool's records (RunJournal): a
+	// save waits for one to run, and for its batches (ADR-0067). Without
+	// it, a save waits for its blocks alone.
+	Journal bool
 }
 
 // snapshotFlushWait bounds how long a snapshot waits for the cache's
@@ -118,9 +123,13 @@ type Stack struct {
 	snapMu     sync.Mutex
 
 	// The journal while it runs (ADR-0066), and its asks for a snapshot,
-	// which maintenance takes.
+	// which maintenance takes. jnew is closed when jr changes; closed,
+	// when the stack closes.
 	jmu        sync.Mutex
 	jr         *journal
+	jnew       chan struct{}
+	closed     chan struct{}
+	closeOnce  sync.Once
 	snapWanted chan struct{}
 }
 
@@ -420,7 +429,7 @@ func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl re
 	s := &Stack{
 		BlockStore: red, PoolID: poolID, Name: name, Backends: backends, Redundancy: red,
 		Vault: pool.NewVault(poolID, backends), cfg: cfg, profiles: profiles, defaultPr: def, placements: pl,
-		snapWanted: make(chan struct{}, 1),
+		snapWanted: make(chan struct{}, 1), jnew: make(chan struct{}), closed: make(chan struct{}),
 	}
 	if cfg.Cache != nil {
 		c, err := cache.New(*cfg.Cache, red)
@@ -792,6 +801,74 @@ func (s *Stack) HoldCancels() (release func()) {
 	return func() {}
 }
 
+// ErrClosed ends the saves waiting when the stack closes.
+var ErrClosed = errors.New("layer 1: the pool closed")
+
+// Saving implements blockstore.Saver (ADR-0067). Its wait uploads the
+// blocks ids still in the cache at once -- small ones in a pack of their
+// own if none is due -- then waits for the journal: the first cut begun
+// after Saving was called, and every batch up to it, in the accounts.
+// Without a journal (Config.Journal), the blocks are all it waits for; if
+// the journal stops meanwhile, it waits for the next, whose first snapshot
+// holds every change made before it.
+func (s *Stack) Saving(ids []blockstore.BlockID) func(ctx context.Context) error {
+	j := s.journal()
+	var n uint64
+	if j != nil {
+		n = j.ticket()
+	}
+	return func(ctx context.Context) error {
+		if s.Cache != nil && len(ids) > 0 {
+			if err := s.Cache.Settle(ctx, ids); err != nil {
+				return fmt.Errorf("layer 1: saving: %w", err)
+			}
+		}
+		for {
+			if j != nil {
+				err := j.wait(ctx, n)
+				if !errors.Is(err, errJournalStopped) {
+					return err
+				}
+			}
+			if !s.cfg.Journal {
+				return nil
+			}
+			var err error
+			if j, err = s.nextJournal(ctx, j); err != nil {
+				return err
+			}
+			n = j.ticket()
+		}
+	}
+}
+
+// nextJournal waits for a journal other than old to run.
+func (s *Stack) nextJournal(ctx context.Context, old *journal) (*journal, error) {
+	for {
+		s.jmu.Lock()
+		j, changed := s.jr, s.jnew
+		s.jmu.Unlock()
+		if j != nil && j != old {
+			return j, nil
+		}
+		select {
+		case <-changed:
+		case <-s.closed:
+			return nil, ErrClosed
+		case <-ctx.Done():
+			return nil, fmt.Errorf("layer 1: saving: waiting for the journal: %w", ctx.Err())
+		}
+	}
+}
+
+// setJournal makes j the running journal, or none, and tells the saves
+// waiting for one. The caller holds jmu.
+func (s *Stack) setJournal(j *journal) {
+	s.jr = j
+	close(s.jnew)
+	s.jnew = make(chan struct{})
+}
+
 // ListBlocks pages through every block id in the pool. Layer 3 reconciles
 // with it after an import (ADR-0009).
 func (s *Stack) ListBlocks(ctx context.Context, after blockstore.BlockID, limit int) ([]blockstore.BlockID, error) {
@@ -802,6 +879,7 @@ func (s *Stack) ListBlocks(ctx context.Context, after blockstore.BlockID, limit 
 // on disk), then the placement database. Take a Snapshot first for a clean
 // shutdown.
 func (s *Stack) Close() error {
+	s.closeOnce.Do(func() { close(s.closed) })
 	var errs []error
 	if s.Cache != nil {
 		errs = append(errs, s.Cache.Close())

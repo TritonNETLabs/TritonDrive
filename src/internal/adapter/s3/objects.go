@@ -81,7 +81,8 @@ func (b *Backend) write(g adapter.Grant, body io.Reader) (name string, size int6
 		area.Remove(sctx, name)
 		return "", 0, nil, err
 	}
-	if err := f.Close(); err != nil {
+	// Not a save: place saves the object once it is where it goes.
+	if err := f.CloseUnsaved(sctx); err != nil {
 		area.Remove(sctx, name)
 		return "", 0, nil, toS3(err)
 	}
@@ -104,7 +105,7 @@ func (b *Backend) shared(g adapter.Grant, src *vfs.File) (name string, ok bool, 
 	}
 	_, ok, err = f.Adopt(sctx, src)
 	if err == nil && ok {
-		err = f.Close()
+		err = f.CloseUnsaved(sctx) // place saves it
 	} else {
 		f.Abort()
 	}
@@ -154,7 +155,6 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 		}
 	}
 	unlock := b.paths.Lock(fmt.Sprint(g.Volume.ID()) + ":" + vp)
-	defer unlock()
 	if cond.ifMatch != nil || cond.ifNoneMatch != nil {
 		cur, err := g.Volume.Stat(uctx, vp)
 		exists := err == nil && !cur.IsDir
@@ -163,15 +163,22 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 			tag = describe(uctx, g.Volume, vp, cur).ETag
 		}
 		if err := backend.EvaluateObjectPutPreconditions(tag, cond.ifMatch, cond.ifNoneMatch, exists); err != nil {
+			unlock()
 			return fail(err)
 		}
 	}
 	err = g.Volume.Place(uctx, name, vp, cond.ifNoneMatch != nil)
+	unlock()
 	if errors.Is(err, fs.ErrExist) {
 		return fail(s3err.GetPreconditionFailedErr(s3err.ConditionIfNoneMatch))
 	}
 	if err != nil {
 		return fail(toS3(err))
+	}
+	// The object, its data and its name, is in the clouds before the
+	// request returns (ADR-0067).
+	if err := g.Volume.SaveFile(uctx, vp); err != nil {
+		return stored{}, toS3(err)
 	}
 	return stored{etag: etag, size: e.Size, entry: e}, nil
 }

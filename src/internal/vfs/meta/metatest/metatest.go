@@ -246,6 +246,25 @@ func (x *suite) volumes(t *testing.T) {
 	if err := s.SetDescription(ctx, 99, "x"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("SetDescription on missing volume: %v", err)
 	}
+	// Faster saves are off until turned on (ADR-0067).
+	if v.FastSaves {
+		t.Fatal("a new volume has faster saves")
+	}
+	if err := s.SetFastSaves(ctx, v.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.VolumeByID(ctx, v.ID); !got.FastSaves {
+		t.Fatal("faster saves did not turn on")
+	}
+	if err := s.SetFastSaves(ctx, v.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Volume(ctx, v.Name); got.FastSaves {
+		t.Fatal("faster saves did not turn off")
+	}
+	if err := s.SetFastSaves(ctx, 99, true); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("SetFastSaves on missing volume: %v", err)
+	}
 
 	// Changing a volume after it is made (ADR-0052): its profile, and its
 	// name, which another volume's or a taken one is not.
@@ -695,6 +714,7 @@ func (x *suite) closed(t *testing.T) {
 	_, checks["Released"] = s.Released(ctx, time.Now(), 1)
 	checks["SetQuota"] = s.SetQuota(ctx, v.ID, 1)
 	checks["SetDescription"] = s.SetDescription(ctx, v.ID, "x")
+	checks["SetFastSaves"] = s.SetFastSaves(ctx, v.ID, true)
 	checks["SetAttr"] = s.SetAttr(ctx, v.Root, 0, time.Now())
 	_, checks["Symlink"] = s.Symlink(ctx, v.ID, v.Root, "l", "t")
 	_, checks["Link"] = s.Link(ctx, v.ID, v.Root, v.Root, "l")

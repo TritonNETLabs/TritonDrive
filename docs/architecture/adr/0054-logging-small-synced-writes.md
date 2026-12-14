@@ -1,7 +1,8 @@
 # ADR-0054: Logging small synced writes
 
 **Status:** Accepted — 2026-12-07. Amends ADR-0035 (a sync of a few bytes
-no longer stores their block) and Layer 3's writes (`vfs.File`).
+no longer stores their block) and Layer 3's writes (`vfs.File`). Amended
+by ADR-0067: small writes are logged only on volumes with faster saves.
 
 ## Context
 

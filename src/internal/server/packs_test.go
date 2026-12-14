@@ -27,16 +27,19 @@ func slowMemory() Provider {
 // the writes took, how long until everything was on the providers, and
 // how many blocks the pool stored.
 //
-// What it checks is counted, not timed, so a busy machine cannot fail it:
-// with packing, the writes make no requests to the providers -- a small
-// file is acknowledged once journalled -- and the pool stores far fewer
-// blocks. Times are only held to packing not being slower.
+// Packing helps a volume with faster saves (ADR-0067), and what it checks
+// there is counted, not timed, so a busy machine cannot fail it: with
+// packing, the writes make no requests to the providers -- a small file is
+// acknowledged once journalled -- and the pool stores far fewer blocks.
+// Times are only held to packing not being slower. On a volume whose saves
+// wait for the accounts, each file goes up before its write returns: the
+// test reports what that costs, and checks only that it went up.
 func TestSmallFilesOverASlowProvider(t *testing.T) {
 	if testing.Short() {
 		t.Skip("measures time")
 	}
 	const files, size = 40, 20 << 10
-	run := func(pack bool) (writes, stored time.Duration, requests, blocks int64) {
+	run := func(pack, fast bool) (writes, stored time.Duration, requests, blocks int64) {
 		c := &clock{t: time.Now().UTC()}
 		cfg := testConfig(t, vfstest.Keys(t), t.TempDir(), c)
 		cfg.Crypto = crypto.Options{} // the real geometry
@@ -58,6 +61,9 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.CreateVolume(ctx, "v", "parity", 0)
+		if err := s.SetVolumeFastSaves(ctx, "v", fast); err != nil {
+			t.Fatal(err)
+		}
 		v, _ := s.Volume(ctx, "v")
 		// The accounts' requests so far; the clock stands still, so one
 		// window holds them all.
@@ -84,10 +90,16 @@ func TestSmallFilesOverASlowProvider(t *testing.T) {
 		ps, _ := s.PoolStatus(ctx)
 		return writes, stored, requests, ps.Blocks
 	}
-	offW, offS, offR, offB := run(false)
-	onW, onS, onR, onB := run(true)
-	t.Logf("%d files of %d KiB, 50 ms a request: packing off %v to write (%d requests meanwhile), %v stored, %d blocks; on %v to write (%d requests), %v stored, %d blocks",
+	offW, offS, offR, offB := run(false, true)
+	onW, onS, onR, onB := run(true, true)
+	t.Logf("%d files of %d KiB, 50 ms a request, faster saves: packing off %v to write (%d requests meanwhile), %v stored, %d blocks; on %v to write (%d requests), %v stored, %d blocks",
 		files, size>>10, offW.Round(time.Millisecond), offR, offS.Round(time.Millisecond), offB, onW.Round(time.Millisecond), onR, onS.Round(time.Millisecond), onB)
+	waitW, waitS, waitR, waitB := run(true, false)
+	t.Logf("saves waiting for the accounts, packing on: %v to write (%d requests meanwhile), %v stored, %d blocks",
+		waitW.Round(time.Millisecond), waitR, waitS.Round(time.Millisecond), waitB)
+	if waitR < files {
+		t.Errorf("saves waiting for the accounts made %d requests for %d files", waitR, files)
+	}
 	if offR < files || onR*4 > offR {
 		t.Errorf("the writes waited for the providers: %d requests with packing against %d without", onR, offR)
 	}

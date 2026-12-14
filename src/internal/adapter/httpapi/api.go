@@ -413,6 +413,8 @@ func status(err error) (int, string) {
 		return http.StatusConflict, "conflict"
 	case errors.Is(err, server.ErrUnavailable):
 		return http.StatusBadGateway, "unavailable"
+	case errors.Is(err, vfs.ErrNotSaved):
+		return http.StatusServiceUnavailable, "not_saved"
 	}
 	return http.StatusInternalServerError, "internal"
 }
@@ -1414,6 +1416,21 @@ type volumeJSON struct {
 	Moving *server.Moving `json:"moving,omitempty"`
 	// Description is a note for administrators; "" for none.
 	Description string `json:"description"`
+	// FastSaves: saves return once on the node's disk, before they are in
+	// the accounts (ADR-0067). Saves is how long saves waited for the
+	// accounts; left out until one has since the node started.
+	FastSaves bool           `json:"fast_saves"`
+	Saves     *saveWaitsJSON `json:"saves,omitempty"`
+}
+
+// saveWaitsJSON is how long a volume's saves waited for the accounts:
+// since the node started, how many did and how many gave up; and of the
+// last hundred, the average and the longest wait.
+type saveWaitsJSON struct {
+	Count          uint64  `json:"count"`
+	Failed         uint64  `json:"failed"`
+	AverageSeconds float64 `json:"average_seconds"`
+	LongestSeconds float64 `json:"longest_seconds"`
 }
 
 // policyJSON is a volume's snapshot schedule.
@@ -1427,9 +1444,13 @@ type policyJSON struct {
 
 func volumeOut(v vfs.VolumeInfo) volumeJSON {
 	p := v.Policy
-	return volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created,
+	out := volumeJSON{Name: v.Name, Profile: v.Profile, Quota: v.Quota, Used: v.Used, Free: v.Free, Created: v.Created,
 		Snapshots: policyJSON{Hourly: p.Hourly, Daily: p.Daily, Weekly: p.Weekly, Monthly: p.Monthly, LockDays: p.LockDays},
-		Private:   v.Private, Locked: v.Locked, Description: v.Description}
+		Private:   v.Private, Locked: v.Locked, Description: v.Description, FastSaves: v.FastSaves}
+	if s := v.Saves; s.Saves > 0 {
+		out.Saves = &saveWaitsJSON{Count: s.Saves, Failed: s.Failed, AverageSeconds: s.Average.Seconds(), LongestSeconds: s.Longest.Seconds()}
+	}
+	return out
 }
 
 func (a *API) volumes(w http.ResponseWriter, r *http.Request) {
@@ -1517,8 +1538,9 @@ func (a *API) lockVolume(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, http.StatusOK, volumeOut(v), err)
 }
 
-// patchVolume changes the quota, the snapshot schedule, the protection
-// and the name; a field left out stays as it is. The name changes last.
+// patchVolume changes the quota, the snapshot schedule, the protection,
+// the description, faster saves and the name; a field left out stays as
+// it is. The name changes last.
 func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Quota     *int64      `json:"quota"`
@@ -1527,6 +1549,8 @@ func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 		Name      *string     `json:"name"`
 		// Description is set before a new name, which it then goes with.
 		Description *string `json:"description"`
+		// FastSaves turns faster saves on or off (ADR-0067).
+		FastSaves *bool `json:"fast_saves"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -1548,6 +1572,9 @@ func (a *API) patchVolume(w http.ResponseWriter, r *http.Request) {
 	}
 	if err == nil && body.Description != nil {
 		err = a.S.SetVolumeDescription(r.Context(), name, *body.Description)
+	}
+	if err == nil && body.FastSaves != nil {
+		err = a.S.SetVolumeFastSaves(r.Context(), name, *body.FastSaves)
 	}
 	if err == nil && body.Name != nil {
 		err = a.S.RenameVolume(r.Context(), name, *body.Name)

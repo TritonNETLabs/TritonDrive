@@ -52,7 +52,7 @@ everything else is set up in the web application and kept in the
 | `TD_TANG` | none | Tang servers for `network`: `http://tang.lan#<thumbprint>`, comma-separated |
 | `TD_CACHE_SIZE` | `2GiB` | Local block cache; `0` disables |
 | `TD_PACK` | `on` | Pack small files together ([below](#small-files)); needs the cache |
-| `TD_WRITE_LOG` | `on` | Keep small synced writes in a log on this node's disk, and put them into the file's blocks a second later ([below](#small-files)); needs the cache |
+| `TD_WRITE_LOG` | `on` | On volumes with faster saves, keep small synced writes in a log on this node's disk, and put them into the file's blocks a second later ([below](#small-files)); needs the cache |
 | `TD_TLS_CERT`, `TD_TLS_KEY` | none | Serve HTTPS directly |
 | `TD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `TD_DATABASE` | `sqlite` | Database driver for the system records, the namespace and the placements (ADR-0016); SQLite keeps one file each in the data directory |
@@ -653,7 +653,10 @@ seconds, and holds the machine's reads and writes until it does. After
 10 minutes it gives up and the file system on the disk sees errors;
 `nvme connect --ctrl-loss-tmo=-1` makes it wait for good. Writes the
 machine had flushed are kept. A crash loses only what it hadn't flushed,
-as a power cut does to a real disk. Connect from the machine itself, not
+as a power cut does to a real disk. A flush returns once it is in your
+accounts, unless the disk's volume has *Faster saves* ([How it
+saves](#how-it-saves)). Turn them on for a disk that holds a database or
+a busy file system. Connect from the machine itself, not
 from inside a container: Linux reconnects from the machine's own
 network, so a container's connection doesn't come back by itself.
 
@@ -862,6 +865,33 @@ hover over it to read the rest. Leave it empty to remove it.
 The API is `PATCH /api/volumes/{name}` with `description` (`""` removes
 it), or `description` in `POST /api/volumes`. Too long is 400 `invalid`.
 
+### How it saves
+
+A save -- a program's sync, a closed file, a finished upload -- returns
+once it is in your accounts ([When a save is done](#when-a-save-is-done)).
+*How it saves* on the card's menu changes that for one volume:
+
+- **Wait for your accounts** (the default): nothing a save has finished
+  is lost with this machine.
+- **Faster saves**: a save returns once it is on this machine's disk, and
+  reaches the accounts a few seconds later. If this machine or its disk
+  is lost, those last few seconds of saves are lost with it.
+
+Faster saves are for databases, virtual machine disks and Kubernetes
+volumes: programs that sync after every write, which waiting for the
+accounts would slow to a few writes a second.
+
+- The card shows *Faster saves*, and *Storage pool* names every volume
+  with them.
+- The card says how long saves waited for the accounts, on average over
+  the last 100, and how many took too long and failed.
+- Each change is in the activity log.
+- It goes with the volume to a new machine that imports the pool.
+
+The API is `PATCH /api/volumes/{name}` with `fast_saves`. `GET
+/api/volumes` gives `fast_saves`, and `saves` with `count`, `failed`,
+`average_seconds` and `longest_seconds`.
+
 ### Make private
 
 *Make private* gives a normal volume a key of its own, as if it had been
@@ -1058,15 +1088,19 @@ copied one at a time would mean thousands of slow uploads. With `TD_PACK=on`
 (the default, with the cache on) files under 1 MiB -- and the last, partial
 block of bigger ones -- are instead:
 
-1. **saved on this node's disk** (flushed to disk and recorded) before the
-   write returns, so copying is fast;
+1. **saved on this node's disk** (flushed to disk and recorded) first;
 2. **uploaded together** in packs of about 4 MiB, as soon as 4 MiB have
-   gathered or after 5 seconds, so providers get one object for many files
-   and see neither how many small files there are nor their sizes.
+   gathered, after 5 seconds, or at once when a save needs them, so
+   providers get one object for many files and see neither how many small
+   files there are nor their sizes.
 
-**What it costs.** Until its pack is up -- seconds, or longer while the
-providers are unreachable (the files wait and keep retrying) -- a small file
-exists only on this node's disk. If that disk fails in the meantime, those
+A file's close waits for its pack to go up ([When a save is
+done](#when-a-save-is-done)), but files copied together share packs.
+
+**What it costs, with faster saves.** On a volume with *Faster saves*, a
+close returns once the file is on this node's disk. Until its pack is up
+-- seconds, or longer while the providers are unreachable (the files wait
+and keep retrying) -- a small file exists only on this node's disk. If that disk fails in the meantime, those
 files are lost. The *Storage pool* page says how many are waiting
 (`tritondrive_cache_bytes{state="waiting_for_pack"}` in Prometheus). Metadata
 snapshots, and the changes that go up every 5 seconds, wait for waiting
@@ -1080,21 +1114,23 @@ data was all on what is left. The next check moves them into a new pack,
 fully protected again, and the *Storage pool* page lists only the files
 that really can't be read (ADR-0063).
 
-**Syncs.** A program that syncs a file it is still writing -- an NFS
-client's COMMIT, an fsync, an S3 multipart part -- gets the same promise
-for the blocks it may change again: the block still being filled, and one a
-random write changed. They are saved on this node's disk when the sync
-returns and go up 10 seconds later, unless a later sync replaced them
-first; those never go up (ADR-0035). Closing the file uploads what is
-left before the close returns, as before. Until then, those seconds of
-synced writes exist only on this node's disk
-(`tritondrive_cache_bytes{state="dirty"}`).
+**Syncs, with faster saves.** On a volume with *Faster saves*, a program
+that syncs a file it is still writing -- an NFS client's COMMIT, an
+fsync, an S3 multipart part -- gets the same promise for the blocks it may
+change again: the block still being filled, and one a random write
+changed. They are saved on this node's disk when the sync returns and go
+up 10 seconds later, unless a later sync replaced them first; those never
+go up (ADR-0035). Closing the file uploads what is left before the close
+returns, as before. Until then, those seconds of synced writes exist only
+on this node's disk (`tritondrive_cache_bytes{state="dirty"}`). On other
+volumes, every sync uploads its blocks before it returns.
 
-**Small synced writes.** Databases, virtual machine disks and mail stores
-write a few KiB at a time, all over a file, and sync after each write.
-Each of those syncs used to re-encrypt a whole 4 MiB block: about 30 a
-second for one file. With `TD_WRITE_LOG=on` (the default, with the cache
-on), a sync of such writes adds them, encrypted with the file's own key,
+**Small synced writes, with faster saves.** Databases, virtual machine
+disks and mail stores write a few KiB at a time, all over a file, and sync
+after each write. Each of those syncs used to re-encrypt a whole 4 MiB
+block: about 30 a second for one file. On a volume with *Faster saves* and
+`TD_WRITE_LOG=on` (the default, with the cache on), a sync of such writes
+adds them, encrypted with the file's own key,
 to a log in the `writelog` folder of the data directory, and returns once
 the log is on disk. Syncs that arrive together share one flush to disk.
 Every client reads the writes at once, whatever the protocol. They are put
@@ -1382,6 +1418,11 @@ signing in, and pods carry on: their reads and writes wait meanwhile.
    (`url`, its public URL) and the share's name. Pods on any nodes may use
    the claim at once (`ReadWriteMany`).
 
+Every NFS commit waits for the accounts ([When a save is
+done](#when-a-save-is-done)). For a volume that holds databases or other
+pods that sync after each write, turn on *Faster saves* ([How it
+saves](#how-it-saves)).
+
 Use `https` for `url`: the token is sent at every call. If TritonDrive's
 certificate is from your own authority, put the authority's certificate in
 the Secret as `ca.crt`. The nodes need the kernel's NFS client; the image
@@ -1531,6 +1572,46 @@ minutes an urgent alert says so too.
 So that changes can always follow the files, a volume can only save new
 files while as many accounts take uploads as a batch goes to. With Parity
 on one volume, a Single volume also needs two (see below).
+
+### When a save is done
+
+A save returns once what it saved is in your accounts, with its volume's
+protection, together with every change made before it (ADR-0067). A
+save is:
+
+- a program's sync (fsync), and closing a file it wrote, over SMB, SFTP,
+  WebDAV, NFS and the mount;
+- an NFS commit, and an NFS write that asks to be safe at once;
+- an S3 upload, and each part of a multipart one;
+- an upload in the web app (its file is in place, under its name, in your
+  accounts);
+- a flush, or a write that asks to go straight to disk, on an NVMe/TCP
+  disk.
+
+Renames, deletes and new folders alone don't wait: they go with the next
+batch, within 5 seconds. A save made after them carries them too.
+
+- **How long it takes.** A save sends its data at once, then waits for a
+  batch of changes cut after it. Batches go at most once a second, and
+  saves made together share one. A program that copies files one at a
+  time waits about a second for each; copying several at once is faster.
+- **If the accounts don't answer,** a save waits up to 30 seconds, then
+  fails with an I/O error, so the program knows it isn't safe yet (the
+  web app and the API say *503 not_saved*). What it saved is on this
+  machine and keeps going up.
+- **After a restart,** saves wait for the first full copy of the records,
+  which TritonDrive takes at once.
+- **With the system records in a database server** (`TD_DATABASE` other
+  than SQLite), a save waits for its data only: the records are as safe as
+  that database.
+
+A volume can have *Faster saves* instead ([How it
+saves](#how-it-saves)).
+
+**Upgrading from a version before this.** Every volume now waits for the
+accounts, existing ones included. Before upgrading, decide which volumes
+hold databases, virtual machine disks or Kubernetes volumes, and turn on
+*Faster saves* for them straight after.
 
 ### When too few accounts take uploads
 
@@ -1821,6 +1902,8 @@ start with `tritondrive_`:
 | `write_log_lost_blocks_total` | | Blocks a merge couldn't read, lost from the pool; the writes logged to them are dropped |
 | `write_log_broken` | | 1 if the log failed and takes no more writes |
 | `volume_used_bytes`, `volume_quota_bytes` | `volume`, `profile` | Volumes |
+| `save_waits_total`, `save_wait_seconds_total` | `volume`, `outcome` | Saves that waited for the accounts since start-up, saved or failed after 30 seconds, and the time they waited (ADR-0067) |
+| `volume_fast_saves` | `volume` | 1 for a volume with faster saves: its saves return before they are in the accounts |
 | `node_locked` | | 1 while TritonDrive waits to be unlocked (ADR-0049) |
 | `pool_lost_blocks` | | Blocks that can't be rebuilt, which a file or snapshot still uses (ADR-0040) |
 | `account_problem` | `account`, `kind` (refused, unreachable) | 1 while an account refuses its sign-in or doesn't answer (ADR-0041) |
