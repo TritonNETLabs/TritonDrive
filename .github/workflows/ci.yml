@@ -244,6 +244,10 @@ jobs:
           curl -fsS http://localhost:8080/ | grep -q '<div id="root">'
           # SFTP answers with an SSH banner.
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 20 <&3' | grep -q '^SSH-2.0-TritonDrive'
+          # It trusts the public CAs: without them every HTTPS call fails --
+          # the clouds, the identity provider, alerts.
+          docker cp -L smoke:/etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/ca.crt"
+          test "$(grep -c 'BEGIN CERTIFICATE' "$RUNNER_TEMP/ca.crt")" -gt 100
 
       - name: Smoke-test the image with Samba
         if: matrix.target == 'runtime-smb'
@@ -265,6 +269,10 @@ jobs:
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/4445'
           timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2049'
           docker exec smoke sh -c 'grep -q " fuse.tritondrive " /proc/mounts'
+          # It trusts the public CAs: without them every HTTPS call fails --
+          # the clouds, the identity provider, alerts.
+          docker cp -L smoke:/etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/ca.crt"
+          test "$(grep -c 'BEGIN CERTIFICATE' "$RUNNER_TEMP/ca.crt")" -gt 100
 
       - name: Show the container's logs
         if: failure()

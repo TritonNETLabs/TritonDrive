@@ -86,9 +86,12 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
 # the VFS modules the shares use -- shadow_copy2 shows volume snapshots as
 # Windows' Previous Versions (ADR-0021) -- but glusterfs_fuse, which finds
 # names in another case (ADR-0033), is in samba-vfs-glusterfs.
+# ca-certificates is the public CAs, which distroless has and Debian slim
+# hasn't: without them every HTTPS call fails -- the clouds, the identity
+# provider, alerts.
 FROM debian:trixie-slim AS runtime-smb
 RUN apt-get update \
- && apt-get install -y --no-install-recommends samba samba-vfs-glusterfs tini \
+ && apt-get install -y --no-install-recommends ca-certificates samba samba-vfs-glusterfs tini \
  && rm -rf /var/lib/apt/lists/* /etc/samba/smb.conf
 COPY --from=build /out/tritond /out/tritonctl /usr/local/bin/
 COPY --from=build /out/data /var/lib/tritondrive
