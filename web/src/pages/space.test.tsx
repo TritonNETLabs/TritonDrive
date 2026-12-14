@@ -40,7 +40,7 @@ describe("space", () => {
     expect(utcTime("2026-11-30T16:05:00Z", now)).toBe("16:05 UTC");
     expect(utcTime("2026-12-01T00:00:00Z", now)).toMatch(/Dec 1, 00:00 UTC|1 Dec, 00:00 UTC/);
     expect(restText({ reason: "refusing", until: "2026-11-30T16:05:00Z" })).toMatch(/^Refusing uploads: tried again at/);
-    expect(restText({ reason: "daily-limit", until: "2026-12-01T00:00:00Z" })).toMatch(/^Daily upload limit reached: new data goes to the other accounts until/);
+    expect(restText({ reason: "daily-limit", until: "2026-12-01T00:00:00Z" })).toMatch(/^Daily upload limit reached: it takes no new data until .+\. New data goes to the other accounts, if there are enough of them$/);
     expect(gainOf(-1, -1)).toBe(0);
     expect(gainOf(10, 5)).toBe(0);
     expect(gainOf(10, 15)).toBe(5);

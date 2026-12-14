@@ -624,22 +624,38 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 			}
 			add(alertCond{key: "account-refused:" + a.Name, kind: "account-refused", subject: a.Name, urgent: true, page: "accounts",
 				title: fmt.Sprintf("Account %s refuses its sign-in", a.Name),
-				text:  how + " Until then, the pool works without it.",
+				text:  how + " Until then, the pool works without it, if enough other accounts take uploads.",
 				fixed: fmt.Sprintf("Account %s works again", a.Name)})
 		case a.Problem != nil:
 			accountTrouble = true
 			add(alertCond{key: "account-unreachable:" + a.Name, kind: "account-unreachable", subject: a.Name, wait: 15 * time.Minute, page: "accounts",
 				title: fmt.Sprintf("Account %s isn't answering", a.Name),
-				text:  "It has failed or not answered for 15 minutes. The pool works without it meanwhile. The last error: " + clip(a.Problem.Message, 300),
+				text:  "It has failed or not answered for 15 minutes. The pool works without it meanwhile, if enough other accounts take uploads. The last error: " + clip(a.Problem.Message, 300),
 				fixed: fmt.Sprintf("Account %s answers again", a.Name)})
 		}
 		if a.Full {
 			accountTrouble = true
 			add(alertCond{key: "account-full:" + a.Name, kind: "account-full", subject: a.Name, page: "accounts",
 				title: fmt.Sprintf("Account %s is full", a.Name),
-				text:  "New data goes to the other accounts. To give the pool more room, add an account, or give this one more on the Accounts page.",
+				text:  "New data goes to the other accounts, if there are enough of them. To give the pool more room, add an account, or give this one more on the Accounts page.",
 				fixed: fmt.Sprintf("Account %s has room again", a.Name)})
 		}
+	}
+	// Volumes whose new files can't be saved (ADR-0065): told even when an
+	// account's trouble is why, as copies to them fail meanwhile. Tasks
+	// that fail meanwhile are its doing.
+	for _, b := range ps.Blocked {
+		accountTrouble = true
+		what := "volume " + b.Volumes[0]
+		if len(b.Volumes) > 1 {
+			what = "volumes " + list(b.Volumes)
+		}
+		add(alertCond{key: "saving-blocked:" + b.Profile, kind: "saving-blocked", subject: b.Profile, wait: 10 * time.Minute, page: "pool",
+			title: "New files can't be saved to " + what,
+			text: fmt.Sprintf("Their protection, %s, needs %s that take uploads, and %d do now. "+
+				"Copies to them fail until another account takes uploads again. The Pool page says which accounts don't, and why. "+
+				"Adding an account to the pool lets them carry on.", b.Label, count(b.Needs, "account", "accounts"), b.Taking),
+			fixed: "New files can be saved to " + what + " again"})
 	}
 	oneDrive := slices.ContainsFunc(ps.Accounts, func(a Account) bool { return a.Provider == onedrive.Provider })
 	if c, ok := s.microsoftSecretAlert(ctx, now, oneDrive); ok {

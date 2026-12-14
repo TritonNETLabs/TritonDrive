@@ -87,6 +87,25 @@ type ProfileStatus struct {
 	// FreeData is how many more bytes of data the profile can store; -1
 	// when no limit is known.
 	FreeData int64
+	// WriteQuorum is how many failure domains a write needs, Taking how
+	// many take new shards now. While Taking is less, writes under the
+	// profile fail (ADR-0065).
+	WriteQuorum, Taking int
+}
+
+// taking counts the failure domains, at p's granularity, with a backend
+// that takes new shards now: not resting, refusing its credentials,
+// failing, draining or full.
+func (s *Store) taking(p Profile) int {
+	keys := map[string]bool{}
+	for _, b := range s.backends {
+		name := b.Name()
+		if _, r := s.uploadRest(name); r || s.health.problem(name) != nil || s.available(name) == 0 {
+			continue
+		}
+		keys[p.domainKey(b.Domain())] = true
+	}
+	return len(keys)
 }
 
 // Status reports the pool's state.
@@ -144,7 +163,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			Name: p.Name, Scheme: p.Scheme,
 			Data: p.RequiredShards(), Parity: p.TotalShards() - p.RequiredShards(),
 			Blocks: sum.Profiles[p.Name].Blocks, Bytes: sum.Profiles[p.Name].Bytes,
-			FreeData: s.freeSpace(p),
+			FreeData: s.freeSpace(p), WriteQuorum: p.WriteQuorum(), Taking: s.taking(p),
 		})
 	}
 	sort.Slice(st.Profiles, func(i, j int) bool { return st.Profiles[i].Name < st.Profiles[j].Name })

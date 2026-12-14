@@ -445,6 +445,17 @@ export interface PoolStatus {
   jobs?: Job[];
   packs?: PackStatus;
   space?: Space;
+  /** Profiles volumes use whose new files can't be saved now: too few accounts take uploads (ADR-0065). */
+  blocked?: BlockedProfile[];
+}
+
+/** BlockedProfile is a profile too few accounts take uploads for: writes to its volumes fail until more do (ADR-0065). */
+export interface BlockedProfile {
+  profile: string;
+  label: string;
+  needs: number;
+  taking: number;
+  volumes: string[];
 }
 
 /** LostFile is a file a lost block leaves unreadable (ADR-0040). */

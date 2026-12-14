@@ -25,7 +25,7 @@ export function utcTime(iso: string, now = new Date()): string {
 /** restText says why an account takes no new data for now. */
 export function restText(rest: AccountRest): string {
   return rest.reason === "daily-limit"
-    ? `Daily upload limit reached: new data goes to the other accounts until ${utcTime(rest.until)}`
+    ? `Daily upload limit reached: it takes no new data until ${utcTime(rest.until)}. New data goes to the other accounts, if there are enough of them`
     : `Refusing uploads: tried again at ${utcTime(rest.until)}`;
 }
 
@@ -263,8 +263,8 @@ export function SpaceCard({ pool, onChanged }: { pool: PoolStatus; onChanged: ()
           ) : (
             <>Tick accounts to let TritonDrive rebalance them on its own: as soon as you tick them and every hour after, when it would add room, within a quarter of their daily limits.</>
           )}{" "}
-          When an account reaches its daily upload limit, new data goes to the other accounts until the next UTC day; a block with nowhere else to go is
-          stored without that account's piece, and completed once the account takes data again.
+          When an account reaches its daily upload limit, new data goes to the other accounts until the next UTC day. If there aren't enough of them for
+          a volume's protection, new files to it can't be saved until then: nothing is ever saved with fewer copies.
         </Alert>
       </div>
     </Card>

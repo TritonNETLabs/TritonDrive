@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,40 +146,53 @@ func TestHungBackendLeftBehind(t *testing.T) {
 	}
 }
 
-// TestRefusedCredentials (ADR-0041): a backend whose provider refuses its
-// credentials is unhealthy, says so, and takes no new shards -- however
-// long ago -- until a request to it succeeds. With three backends and three
-// shards a block, healthy ones first is not enough to keep it out: a block
-// goes without that shard, as for a resting backend.
+// TestRefusedCredentials (ADR-0041, ADR-0065): a backend whose provider
+// refuses its credentials is unhealthy, says so, and takes no new shards --
+// however long ago -- until a request to it succeeds. With three backends
+// and three shards a block, there is nowhere else for its shard: writes
+// fail, saying why and asking no backend, rather than store blocks without
+// it.
 func TestRefusedCredentials(t *testing.T) {
 	f := newFixture(t, mems(3), []Profile{rs21})
 	refusing := f.mems[2]
-	refusing.FailNext(memory.OpPut, 1000, fmt.Errorf("%w: InvalidAccessKeyId", backend.ErrCredentials))
+	refusing.FailNext(memory.OpPut, 1, fmt.Errorf("%w: InvalidAccessKeyId", backend.ErrCredentials))
 	// The first write asks it, and fails: no other backend can take that
 	// shard, and the refusal is known only once it is asked.
 	id, data := blockstoretest.NewBlock(1, 100)
 	if err := f.store.Put(ctx, id, data); !errors.Is(err, backend.ErrCredentials) {
 		t.Fatalf("the first write, refused: %v", err)
 	}
-	seed := uint64(1)
-	tried := refusing.Calls(memory.OpPut)
-	for range 50 {
-		seed++
-		f.put(seed, 100)
+	var before [3]int
+	for i, m := range f.mems {
+		before[i] = m.Calls(memory.OpPut)
 	}
-	if n := refusing.Calls(memory.OpPut); n != tried {
-		t.Errorf("%d more shards tried on a backend refusing its credentials", n-tried)
+	for seed := uint64(2); seed < 52; seed++ {
+		id, data := blockstoretest.NewBlock(seed, 100)
+		err := f.store.Put(ctx, id, data)
+		if !errors.Is(err, blockstore.ErrUnavailable) || !strings.Contains(err.Error(), refusing.Name()+" refuses its credentials") {
+			t.Fatalf("a write with nowhere but a refusing backend for a shard: %v; want it refused, saying why", err)
+		}
+	}
+	for i, m := range f.mems {
+		if n := m.Calls(memory.OpPut); n != before[i] {
+			t.Errorf("%s asked for %d shards of writes bound to fail", m.Name(), n-before[i])
+		}
 	}
 	healthy, p := problemOf(t, f, refusing.Name())
 	if healthy || p == nil || p.Kind != ProblemRefused {
 		t.Fatalf("refusing: healthy %v, problem %+v; want refused", healthy, p)
 	}
-	// Signed in again: the usage refresh succeeds, and it is healthy.
+	// Signed in again: the usage refresh succeeds, it is healthy, and
+	// writes store every shard.
 	if err := f.store.RefreshUsage(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if healthy, p := problemOf(t, f, refusing.Name()); !healthy || p != nil {
 		t.Fatalf("signed in again: healthy %v, problem %+v", healthy, p)
+	}
+	id, _ = f.put(100, 100)
+	if p := f.placement(id); p.MissingShards() != 0 {
+		t.Fatalf("signed in again: placement %+v", p)
 	}
 }
 

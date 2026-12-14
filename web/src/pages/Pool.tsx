@@ -20,7 +20,7 @@ import {
   Undo2,
   Wrench,
 } from "lucide-react";
-import { api, type Account, type FoundPool, type ImportReport, type Job, type PackStatus, type PoolStatus, type Profile } from "../api";
+import { api, type Account, type BlockedProfile, type FoundPool, type ImportReport, type Job, type PackStatus, type PoolStatus, type Profile } from "../api";
 import {
   Alert,
   Badge,
@@ -156,6 +156,9 @@ export function Pool({ onChange }: { onChange: () => void }) {
       />
       <ErrorBanner error={act.error ?? pool.error} />
       <HealthBanner pool={p} />
+      {(p.blocked ?? []).map((b) => (
+        <SavingBlocked key={b.profile} blocked={b} />
+      ))}
 
       <div className="stats">
         <Stat icon={Database} label="Data" value={formatBytes(p.logical_bytes)} hint={`${p.blocks.toLocaleString()} blocks`} />
@@ -350,10 +353,21 @@ function RenamePool({ name, onClose, onRenamed }: { name: string; onClose: () =>
   );
 }
 
+/** SavingBlocked says which volumes can't take new files: too few accounts take uploads for their protection (ADR-0065). */
+function SavingBlocked({ blocked: b }: { blocked: BlockedProfile }) {
+  const one = b.volumes.length === 1;
+  return (
+    <Alert tone="bad" title={`New files can't be saved to ${one ? "volume" : "volumes"} ${b.volumes.join(", ")}.`}>
+      {b.label} needs {b.needs} accounts that take uploads, and {b.taking} {b.taking === 1 ? "does" : "do"} now. Copies to {one ? "it" : "them"} fail until another account takes uploads again. The accounts on this page say why.
+      Adding an account to the pool lets {one ? "it" : "them"} carry on.
+    </Alert>
+  );
+}
+
 const healthHint: Record<string, string> = {
   healthy: "Losing an account now loses nothing your volumes' redundancy covers.",
   degraded: "Repairs run in the background.",
-  attention: "New data goes to the other accounts until it recovers; its card under Cloud accounts says more.",
+  attention: "New data goes to the other accounts, if there are enough of them, until it recovers; its card under Cloud accounts says more.",
   lost: "Too few copies are left to rebuild them. Restore the files listed below from elsewhere, or delete them. If the missing copies come back, the next check finds them.",
 };
 

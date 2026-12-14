@@ -406,7 +406,9 @@ Each phase ends with something that runs.
    in 2 of 6 runs: a shard refused for rate through its retries rests its
    account (ADR-0037), and with several resting it had nowhere to go. Such
    a shard is now left for repair, as a resting account's is; no write
-   failed in the 4 runs after. Those runs reached the storm's reads, and
+   failed in the 4 runs after. (ADR-0065, 2026-12-14, ends that: the
+   write now waits for the first such rest to end, up to 45 s, and stores
+   the block whole, or fails.) Those runs reached the storm's reads, and
    in 2 of them 1 of 322 files was cut short: a block's read gave up when
    two of its three shards stayed throttled through their four tries
    each. A read held up only by refusals for rate now waits and asks

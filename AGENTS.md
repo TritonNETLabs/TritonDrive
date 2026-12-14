@@ -252,6 +252,14 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `PROPFIND` with `Depth: infinity`, answer 403. The mux answers `/dav`, not
   only `/dav/`, with no redirect. The web app shows it as *All shares in
   one place*.
+- **Never fewer pieces** (ADR-0065): `storeAs` stores a block with its
+  profile's write quorum or fails; rests and refused credentials no longer
+  lower it. With too few domains taking shards it fails before uploading,
+  naming the accounts (`restNote`); a rate refusal with nowhere else to go
+  waits out the account's first rest, within `writeRateBudget` (45 s).
+  `ProfileStatus` gives `WriteQuorum` and `Taking`; the pool status lists
+  `blocked` profiles a volume uses, health "attention", a pool page banner
+  and a `saving-blocked` warning after 10 minutes.
 - **Locks that last, NFS locks, changes told** (ADR-0030): adapters save
   the locks that should outlive a restart through `adapter.LockKeeper`
   (the server writes them behind into systemstore's `locks` table, schema
@@ -291,9 +299,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   20 s is `ErrNoAnswer`, which `WithRetry` leaves to Layer 1. Refused
   credentials are `ErrCredentials`; health keeps an account so until a
   request to it succeeds, and placement leaves it out. A shard refused for
-  rate with nowhere else to go is left for repair, as a resting account's
-  is, instead of failing the write; a read held up only by shards refused
-  for rate waits and asks again, for up to 30 s. Accounts show `full` and
+  rate with nowhere else to go waits out its account's first rest, up to
+  45 s, then fails the write (ADR-0065); a read held up only by shards
+  refused for rate waits and asks again, for up to 30 s. Accounts show `full` and
   `problem`. The bench's `losses` and `recovery` suites
   (PLAN.md, phase 4) check them.
 - **New credentials** (ADR-0042): a Drive account signs in again

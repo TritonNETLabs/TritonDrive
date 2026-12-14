@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -466,10 +467,12 @@ func TestManualRebalanceTakesOver(t *testing.T) {
 	}
 }
 
-// TestDailyUploadLimitRestsABackend: a backend that moved its daily upload
-// limit takes no new shards; a block whose stripe has nowhere else to go is
-// stored without that shard, and repaired when the backend takes shards
-// again.
+// TestDailyUploadLimitRestsABackend (ADR-0037, ADR-0065): a backend that
+// moved its daily upload limit rests until the next UTC day, and placement
+// leaves it out. With no other failure domain for its shard, a write fails,
+// saying why and uploading nothing, rather than store the block with less
+// protection; once the backend takes shards again, writes store every
+// shard. With a spare, the spare takes it.
 func TestDailyUploadLimitRestsABackend(t *testing.T) {
 	tr := newTraffic()
 	f := newFixture(t, mems(3), []Profile{rs21}, withTraffic(tr), withLimits(map[string]Limits{"b2": {Upload: 3000}}))
@@ -479,48 +482,73 @@ func TestDailyUploadLimitRestsABackend(t *testing.T) {
 	if up, _, _, _ := tr.TodayBytes("b2"); up != 3000 {
 		t.Fatalf("test setup: b2 took %d", up)
 	}
-	before := f.mems[2].Calls(memory.OpPut)
-	id, data := f.put(99, 2000)
-	if f.mems[2].Calls(memory.OpPut) != before {
-		t.Fatal("a resting backend was asked to take a shard")
+	var before [3]int
+	for i, m := range f.mems {
+		before[i] = m.Calls(memory.OpPut)
 	}
-	if p := f.placement(id); p.MissingShards() != 1 || f.store.Stats().DegradedWrites != 1 {
-		t.Fatalf("placement = %+v", p)
+	id, data := blockstoretest.NewBlock(99, 2000)
+	err := f.store.Put(ctx, id, data)
+	if !errors.Is(err, blockstore.ErrUnavailable) || !strings.Contains(err.Error(), "b2 rests until") {
+		t.Fatalf("a shard with only a resting backend to go to: %v; want the write refused, saying why", err)
+	}
+	for i, m := range f.mems {
+		if n := m.Calls(memory.OpPut); n != before[i] {
+			t.Errorf("%s asked for %d shards of a write bound to fail", m.Name(), n-before[i])
+		}
+	}
+	if _, err := f.store.Stat(ctx, id); !errors.Is(err, blockstore.ErrNotFound) {
+		t.Fatalf("the refused write left a placement: %v", err)
 	}
 	st, _ := f.store.Status(ctx)
 	if r := st.Backends[2].Rest; r == nil || r.Reason != RestDailyLimit || !r.Until.Equal(nextUTCDay(time.Now())) || st.Backends[2].Up != 3000 {
 		t.Fatalf("status = %+v", st.Backends[2])
 	}
-	if err := f.store.WakeRested(ctx); err != nil {
-		t.Fatal(err)
+	if p := st.Profiles[0]; p.WriteQuorum != 3 || p.Taking != 2 {
+		t.Fatalf("profile status with b2 resting = %+v; want 2 of 3 taking shards", p)
 	}
+
 	f.store.SetLimits("b2", Limits{Upload: 10_000})
-	if err := f.store.WakeRested(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.DrainRepairs(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if p := f.placement(id); p.MissingShards() != 0 {
-		t.Fatalf("not repaired once b2 took shards again: %+v", p)
+	id, data = f.put(99, 2000)
+	if p := f.placement(id); p.MissingShards() != 0 || f.store.Stats().DegradedWrites != 0 {
+		t.Fatalf("once b2 takes shards again: placement %+v, %d degraded writes", p, f.store.Stats().DegradedWrites)
 	}
 	if got := mustGet(t, f.store, id); string(got) != string(data) {
 		t.Fatal("wrong bytes")
 	}
-
-	// A mirror of two copies keeps one while the other rests; it never
-	// stores fewer than a block needs to be read.
-	f = newFixture(t, mems(2), []Profile{{Name: "m", Scheme: SchemeReplica, Copies: 2}}, withLimits(map[string]Limits{"b0": {Upload: 1}}),
-		withTraffic(newTraffic()))
-	f.put(1, 100)
-	id, _ = f.put(2, 100)
-	if p := f.placement(id); p.MissingShards() != 1 {
-		t.Fatalf("mirror with a copy resting = %+v", p)
+	if st, _ := f.store.Status(ctx); st.Profiles[0].Taking != 3 {
+		t.Fatalf("profile status = %+v; want 3 taking shards", st.Profiles[0])
 	}
-	f.store.SetLimits("b1", Limits{Upload: 1})
-	id, data = blockstoretest.NewBlock(3, 100)
-	if err := f.store.Put(ctx, id, data); err == nil {
-		t.Fatal("stored a block on no backend")
+
+	// A mirror of two copies refuses a write while one rests: it never
+	// stores a single copy.
+	mirror := Profile{Name: "m", Scheme: SchemeReplica, Copies: 2}
+	f = newFixture(t, mems(2), []Profile{mirror}, withLimits(map[string]Limits{"b0": {Upload: 1}}), withTraffic(newTraffic()))
+	f.put(1, 100)
+	id, data = blockstoretest.NewBlock(2, 100)
+	if err := f.store.Put(ctx, id, data); !errors.Is(err, blockstore.ErrUnavailable) {
+		t.Fatalf("mirror with a copy resting: %v; want the write refused", err)
+	}
+
+	// With a third backend, the spare takes the resting one's copy.
+	tr = newTraffic()
+	f = newFixture(t, mems(3), []Profile{mirror}, withLimits(map[string]Limits{"b0": {Upload: 1}}), withTraffic(tr))
+	seed := uint64(0)
+	for up, _, _, _ := tr.TodayBytes("b0"); up == 0; up, _, _, _ = tr.TodayBytes("b0") {
+		if seed++; seed > 100 {
+			t.Fatal("test setup: b0 never chosen")
+		}
+		f.put(seed, 100)
+	}
+	asked := f.mems[0].Calls(memory.OpPut)
+	for range 10 {
+		seed++
+		id, _ := f.put(seed, 100)
+		if p := f.placement(id); p.MissingShards() != 0 {
+			t.Fatalf("a spare could take the resting copy: placement %+v", p)
+		}
+	}
+	if n := f.mems[0].Calls(memory.OpPut); n != asked || f.store.Stats().DegradedWrites != 0 {
+		t.Fatalf("b0 resting asked for %d copies; %d degraded writes", n-asked, f.store.Stats().DegradedWrites)
 	}
 }
 
@@ -566,53 +594,68 @@ func TestRefusedUploadsRestABackend(t *testing.T) {
 	}
 }
 
-// TestRefusedForRateWithNowhereElse (ADR-0041, amending ADR-0037): a shard
-// refused for rate with no other failure domain to go to is left for repair,
-// as a resting domain's shard is -- its account rests from the refusal on --
-// and the write succeeds with the shards needed to read the block. Once the
-// rest ends it is written. With too few shards left to read the block, the
-// write fails.
+// TestRefusedForRateWithNowhereElse (ADR-0041, ADR-0065): a shard refused
+// for rate with no other failure domain to go to waits for its account's
+// rest to end -- 30 seconds -- and is written then: the block is stored
+// whole, never with less protection. Refused again, the rest is longer than
+// a write waits, and the write fails, leaving nothing stored. An account
+// down, not refusing, fails the write at once.
 func TestRefusedForRateWithNowhereElse(t *testing.T) {
 	clk := &testClock{t: time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)}
 	f := newFixture(t, mems(3), []Profile{rs21}, withClock(clk))
+	var waits []time.Duration
+	f.store.sleep = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		clk.advance(d)
+		return nil
+	}
 	refused := fmt.Errorf("User rate limit exceeded: %w", backend.ErrThrottled)
 	f.mems[2].FailNext(memory.OpPut, 1, refused)
 	id, data := f.put(1, 2000)
-	if p := f.placement(id); p.MissingShards() != 1 || f.store.Stats().DegradedWrites != 1 {
-		t.Fatalf("a shard refused for rate, nowhere else to go: placement %+v", p)
+	p := f.placement(id)
+	if p.MissingShards() != 0 || f.store.Stats().DegradedWrites != 0 {
+		t.Fatalf("a shard refused for rate, nowhere else to go: placement %+v, %d degraded writes", p, f.store.Stats().DegradedWrites)
 	}
-	if r, ok := f.store.uploadRest("b2"); !ok || r.Reason != RestRefusing {
-		t.Fatalf("b2 refused for rate: rest %+v %v", r, ok)
+	if p.shardOn("b2") < 0 {
+		t.Fatalf("the refused shard went elsewhere: %+v", p)
+	}
+	if len(waits) != 1 || waits[0] != 30*time.Second {
+		t.Fatalf("waits = %v; want one, of 30s", waits)
 	}
 	if got := mustGet(t, f.store, id); string(got) != string(data) {
 		t.Fatal("wrong bytes")
 	}
 
-	clk.advance(31 * time.Second)
-	if err := f.store.WakeRested(ctx); err != nil {
-		t.Fatal(err)
+	// Refused twice in a row: the second rest, a minute, is longer than a
+	// write waits.
+	waits = nil
+	f.mems[2].FailNext(memory.OpPut, 2, refused)
+	id, data = blockstoretest.NewBlock(2, 2000)
+	err := f.store.Put(ctx, id, data)
+	if !errors.Is(err, blockstore.ErrUnavailable) || !errors.Is(err, backend.ErrThrottled) {
+		t.Fatalf("refused again after the wait: %v; want the write refused", err)
 	}
-	if err := f.store.DrainRepairs(ctx); err != nil {
-		t.Fatal(err)
+	if len(waits) != 1 {
+		t.Fatalf("waits = %v; want one", waits)
 	}
-	if p := f.placement(id); p.MissingShards() != 0 {
-		t.Fatalf("not repaired once b2's rest ended: %+v", p)
+	if _, err := f.store.Stat(ctx, id); !errors.Is(err, blockstore.ErrNotFound) {
+		t.Fatalf("the refused write left a placement: %v", err)
+	}
+	if n := f.store.Stats().DegradedWrites; n != 0 {
+		t.Fatalf("%d degraded writes", n)
 	}
 
-	// Two of three refused: one shard cannot be read.
-	f.mems[1].FailNext(memory.OpPut, 1, refused)
-	f.mems[2].FailNext(memory.OpPut, 1, refused)
-	id, data = blockstoretest.NewBlock(2, 2000)
-	if err := f.store.Put(ctx, id, data); !errors.Is(err, blockstore.ErrUnavailable) {
-		t.Fatalf("two of three shards refused: %v; want the write refused", err)
-	}
-	// An account that fails otherwise does not rest: the profile's quorum
-	// stands, as before.
+	// An account that fails otherwise does not rest: no wait, and the
+	// write fails.
 	clk.advance(time.Hour)
+	waits = nil
 	f.mems[2].FailNext(memory.OpPut, 1, fmt.Errorf("down: %w", backend.ErrUnavailable))
 	id, data = blockstoretest.NewBlock(3, 2000)
 	if err := f.store.Put(ctx, id, data); !errors.Is(err, blockstore.ErrUnavailable) {
 		t.Fatalf("a shard's account down, nowhere else to go: %v; want the write refused", err)
+	}
+	if len(waits) != 0 {
+		t.Fatalf("waited %v for an account that is down", waits)
 	}
 }
 

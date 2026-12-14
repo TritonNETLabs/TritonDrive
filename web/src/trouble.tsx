@@ -41,20 +41,20 @@ export function troubleText(a: Account): string | null {
   if (p?.kind === "refused") {
     const when = `first refused ${agoInSentence(p.since)}`;
     if (a.provider === "gdrive")
-      return `Google refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Sign in again as the same Google account to give TritonDrive access back.`;
+      return `Google refuses this account's sign-in (${when})${said}. New data goes to the other accounts, if there are enough of them. Sign in again as the same Google account to give TritonDrive access back.`;
     if (secretRefused(a))
-      return `Microsoft refuses the app's client secret (${when}): it has expired, or was replaced. New data goes to the other accounts. Enter a new secret in Settings, under OneDrive sign-in. The account needs no new sign-in.`;
+      return `Microsoft refuses the app's client secret (${when}): it has expired, or was replaced. New data goes to the other accounts, if there are enough of them. Enter a new secret in Settings, under OneDrive sign-in. The account needs no new sign-in.`;
     if (a.provider === "onedrive")
-      return `Microsoft refuses this account's sign-in (${when})${said}. New data goes to the other accounts. Sign in again as the same Microsoft account to give TritonDrive access back.`;
+      return `Microsoft refuses this account's sign-in (${when})${said}. New data goes to the other accounts, if there are enough of them. Sign in again as the same Microsoft account to give TritonDrive access back.`;
     if (a.provider === "s3")
-      return `The provider refuses this account's key (${when})${said}. New data goes to the other accounts. If the key was replaced or deleted, give TritonDrive the new one; otherwise check that it is active and may use the bucket.`;
-    return `The provider refuses this account's credentials (${when})${said}. New data goes to the other accounts. Give TritonDrive new ones if they changed.`;
+      return `The provider refuses this account's key (${when})${said}. New data goes to the other accounts, if there are enough of them. If the key was replaced or deleted, give TritonDrive the new one; otherwise check that it is active and may use the bucket.`;
+    return `The provider refuses this account's credentials (${when})${said}. New data goes to the other accounts, if there are enough of them. Give TritonDrive new ones if they changed.`;
   }
   if (!a.healthy) {
     const when = p ? ` (first failed ${agoInSentence(p.since)})` : "";
-    return `Not answering${when}${said}. New data goes to the other accounts, and reads use the other copies, until it answers again.`;
+    return `Not answering${when}${said}. New data goes to the other accounts, if there are enough of them, and reads use the other copies, until it answers again.`;
   }
-  if (a.full) return "Full: the provider refused a write for lack of space. New data goes to the other accounts until it has room again.";
+  if (a.full) return "Full: the provider refused a write for lack of space. New data goes to the other accounts, if there are enough of them, until it has room again.";
   return null;
 }
 
@@ -91,5 +91,6 @@ export function healthTitle(pool: PoolStatus): string {
   });
   if (troubled.length === 1) return `An account needs attention: ${troubled[0]}`;
   if (troubled.length > 1) return `${troubled.length} accounts need attention: ${troubled.join(", ")}`;
+  if ((pool.blocked ?? []).length > 0) return "Too few accounts take uploads for some volumes";
   return "An account in the pool is unreachable or full";
 }

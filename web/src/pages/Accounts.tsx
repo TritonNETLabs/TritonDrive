@@ -397,8 +397,8 @@ function LimitsDialog({ account, provider, onClose, onSaved }: { account: Accoun
           <TextField label="Daily upload limit" value={up} onChange={setUp} placeholder="No limit" help={defaults} />
           <TextField label="Daily download limit" value={down} onChange={setDown} placeholder="No limit" />
           <p className="muted small" style={{ margin: 0 }}>
-            Days run midnight to midnight UTC. When the account reaches its upload limit, new data goes to the other accounts until the next day. Rebalancing
-            stops at 90% of a limit, keeping the rest for your files; automatic rebalancing at 25%.
+            Days run midnight to midnight UTC. When the account reaches its upload limit, new data goes to the other accounts until the next day, if there are
+            enough of them. Rebalancing stops at 90% of a limit, keeping the rest for your files; automatic rebalancing at 25%.
           </p>
           <ErrorBanner error={act.error} />
         </div>

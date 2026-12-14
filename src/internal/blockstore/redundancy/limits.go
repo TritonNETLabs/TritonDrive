@@ -17,12 +17,14 @@ import (
 //
 //   - a backend that moved its daily upload limit today rests until the
 //     next UTC day: placement leaves it out, so writes do not wait on its
-//     refusals, and a block whose stripe has no other failure domain to go
-//     to is stored without that shard and repaired once the rest ends;
+//     refusals. A block whose stripe has no other failure domain to go to
+//     is not stored: the write fails rather than store it with less
+//     protection (ADR-0065);
 //   - a backend that keeps refusing uploads for rate rests the same way,
 //     for 30 seconds after the first refusal, doubling with each refusal in
 //     a row up to an hour: uploads the account's owner made elsewhere count
-//     against the provider's limit too, unseen;
+//     against the provider's limit too, unseen. A write with nowhere else
+//     to go waits for the first such rest to end, within writeRateBudget;
 //   - a backend that moved its daily download limit today is read last;
 //   - rebalancing spends at most a share of each limit, and stops for the
 //     day when a share is spent.
@@ -63,6 +65,14 @@ const (
 	refuseBase = 30 * time.Second
 	refuseMax  = time.Hour
 )
+
+// writeRateBudget is how long after its start a write may wait for a
+// backend that refused its shard for rate to take shards again, when no
+// other failure domain can (ADR-0065). It covers the rest one refusal
+// starts, refuseBase, and the retries before it, so a client waits at most
+// about that long; a longer rest -- a second refusal in a row, a daily
+// limit -- fails the write instead.
+const writeRateBudget = 45 * time.Second
 
 // Why a backend rests.
 const (
@@ -225,8 +235,9 @@ func (s *Store) autoRebalance(name string) bool {
 }
 
 // WakeRested queues the pool's degraded blocks for repair when a backend
-// that rested takes shards again: blocks written meanwhile lack their shard
-// there. The daemon calls it every minute.
+// that rested takes shards again: repairs leave a resting backend out, so a
+// block that lost a shard meanwhile, with nowhere else to rebuild it, may
+// wait for it. The daemon calls it every minute.
 func (s *Store) WakeRested(ctx context.Context) error {
 	woke := false
 	for _, b := range s.backends {

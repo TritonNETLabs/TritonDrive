@@ -1457,13 +1457,14 @@ removed until no volume uses it.
 
 - **Health** is on *Storage pool*: *Healthy*, *Repairing* (some blocks lack
   a copy; the repair worker is restoring them) or *Needs attention* (an
-  account is unreachable, full or refuses its credentials; its card says
-  which).
+  account is unreachable, full or refuses its credentials, and its card
+  says which; or too few accounts take uploads for a volume's protection).
 - **An account refuses its credentials** -- *Sign-in refused*, *Key
   refused* or *App secret refused* on its card. TritonDrive goes on without
-  it: new data goes to the other accounts, and what it holds is read from
-  them. Google ends a sign-in when its user removes the app's access, and,
-  while the OAuth client's consent screen is in *Testing*, after 7 days
+  it: new data goes to the other accounts, if there are enough of them, and
+  what it holds is read from them. Google ends a sign-in when its user
+  removes the app's access, and, while the OAuth client's consent screen
+  is in *Testing*, after 7 days
   (publish it: see *Setting up the NAS*); Microsoft when its user removes
   the app's access; S3 refuses a key that was deactivated or replaced. Give
   the account new credentials from its card or its menu (ADR-0042):
@@ -1498,6 +1499,32 @@ removed until no volume uses it.
 - **The trash**: what is deleted in the web app is kept for 30 days and
   counts towards the volume's size until then. *Empty trash* frees it
   at once ([the file browser](#the-file-browser)).
+
+### When too few accounts take uploads
+
+Every block is saved with all the pieces its protection asks for, or not
+at all (ADR-0065). Parity saves three pieces, on three accounts, so any one
+account can be lost. TritonDrive never saves fewer to keep a copy going.
+
+So when an account stops taking uploads -- it reached its daily limit,
+refuses its sign-in, doesn't answer or is full -- new data goes to the
+other accounts. If there aren't enough of them, saving new files to the
+volumes with that protection fails:
+
+- The copy fails with an error. What was already saved is safe, and reads
+  go on as usual.
+- *Storage pool* shows *New files can't be saved to volume …*, with how
+  many accounts the protection needs and how many take uploads now.
+- After 10 minutes, a warning alert says so, and "Fixed: …" when it ends.
+- Work TritonDrive does on its own -- packing small files, changing a
+  volume's protection -- waits and tries again later.
+
+An account that only refuses for a moment, because it is sending too fast,
+doesn't do this: TritonDrive waits up to 45 seconds for it.
+
+To avoid it, keep one account more than your protection needs: four for
+Parity, three for Mirror. Then one account can rest for the day, or be
+signed in again, while files go on being saved with full protection.
 
 ## Activity log
 
@@ -1571,6 +1598,9 @@ Warnings go out once:
 - Someone is guessing passwords: an address is blocked, or an account
   refuses new places ([Wrong passwords](#wrong-passwords)).
 - An account hasn't answered for 15 minutes, or is full.
+- New files can't be saved to a volume: for 10 minutes, too few accounts
+  have taken uploads for its protection (see
+  [When too few accounts take uploads](#when-too-few-accounts-take-uploads)).
 - The pool, or a volume, is 90% full.
 - Some data has had fewer copies than it should for an hour.
 - A Tang server hasn't answered for 15 minutes, or its keys changed.
@@ -1617,7 +1647,7 @@ A webhook set to JSON gets each message as it is:
   "kind": "account-refused",
   "subject": "drive-2",
   "title": "Account drive-2 refuses its sign-in",
-  "text": "Google refuses TritonDrive's access to it. Sign in to it again on the Accounts page. Until then, the pool works without it.",
+  "text": "Google refuses TritonDrive's access to it. Sign in to it again on the Accounts page. Until then, the pool works without it, if enough other accounts take uploads.",
   "urgent": true,
   "fixed": false,
   "pool": "family",
@@ -1627,10 +1657,11 @@ A webhook set to JSON gets each message as it is:
 ```
 
 - `kind` is one of `locked`, `files-lost`, `records`, `account-refused`,
-  `account-unreachable`, `account-full`, `pool-full`, `volume-full`,
-  `unprotected`, `tang` and `task`. A test is `test`, and the last message
+  `account-unreachable`, `account-full`, `saving-blocked`, `pool-full`,
+  `volume-full`, `unprotected`, `tang` and `task`. A test is `test`, and the last message
   to a removed destination `channel-removed`.
-- `subject` is the account, volume, Tang server or task, if any.
+- `subject` is the account, volume, protection (for `saving-blocked`),
+  Tang server or task, if any.
 - A "Fixed:" message has the same `kind` and `subject`, and `fixed` true.
 
 In Home Assistant, make an automation with a *Webhook* trigger, and give
@@ -1665,11 +1696,12 @@ can use: every block needs room in several accounts at once.
 - **Daily limits** are set under *Cloud accounts*, *Limits*. Google Drive
   accounts start with Google's: 750 GB of uploads and about 10 TB of
   downloads a day. When an account reaches its upload limit, new data goes
-  to the others until midnight UTC; a block with nowhere else to go is
-  stored without that account's piece, and completed when the account
-  takes data again. An account that keeps refusing uploads -- its owner's
-  own uploads count against Google's limit too -- rests the same way, for
-  up to an hour at a time. OneDrive accounts start with no limits:
+  to the others until midnight UTC. If there aren't enough others for a
+  volume's protection, new files to that volume fail until then: see
+  [When too few accounts take uploads](#when-too-few-accounts-take-uploads).
+  An account that keeps refusing uploads -- its owner's own uploads count
+  against Google's limit too -- rests the same way, for up to an hour at a
+  time. OneDrive accounts start with no limits:
   Microsoft publishes none for personal accounts, and slows down one that
   sends too much, which TritonDrive waits out. Rebalancing stops at 90% of a limit, keeping the
   rest for your files, and goes on the next UTC day.

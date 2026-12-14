@@ -4,7 +4,8 @@
 ADR-0041 (account health), ADR-0048 (Tang servers) and ADR-0049
 (security levels). Adds Layer 4's alerts (L4-R18), and an exception to
 the rule that secrets are sealed before they are stored (AGENTS.md rule
-12): alert secrets are kept as they are, for the reason below.
+12): alert secrets are kept as they are, for the reason below. ADR-0065
+adds a warning: new files can't be saved to a volume, after 10 minutes.
 
 ## The problem
 

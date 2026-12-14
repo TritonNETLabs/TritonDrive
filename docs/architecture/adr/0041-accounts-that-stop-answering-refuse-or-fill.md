@@ -10,6 +10,10 @@ instead of failing the write; Layer 1's reads: a block that only accounts
 refusing for rate keep from being read is asked for again, for up to 30 s,
 instead of failing its reader; and the pool page (L4-R3): an account's card
 says it is full, refuses its credentials, or does not answer, since when.
+Amended by ADR-0065: a shard refused for rate with nowhere else to go is
+no longer left for repair; the write waits for the account's first rest,
+up to 45 s, asks again, and fails if it still has nowhere to go. A
+refusing account's shard no longer goes missing either.
 
 ## Context
 

@@ -189,11 +189,12 @@ has none.
 **Daily limits** (ADR-0037). A backend that moved its daily upload limit
 today, as the daemon counts it, rests until the next UTC day, and one that
 keeps refusing uploads for rate rests from 30 seconds to an hour: placement
-leaves it out. A stripe with no other failure domain is stored without that
-shard, never below the shards needed to read it, and repaired when the rest
-ends; so is a shard refused for rate by the last domain it could go to,
-whose backend rests from that refusal on (ADR-0041). A backend past its
-download limit is read last.
+leaves it out. A stripe with no other failure domain fails, before
+uploading anything, and says which backend rests (ADR-0065). A shard
+refused for rate by the last domain it could go to rests its backend from
+that refusal on; the write waits for that first rest, up to 45 s from its
+start, and asks again, and fails if the shard still has nowhere to go. A
+backend past its download limit is read last.
 
 **Placement** ranks failure-domain groups by weighted rendezvous hashing,
 weight = available bytes (unlimited groups weigh as much as the largest known

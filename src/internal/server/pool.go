@@ -1195,7 +1195,8 @@ type PoolStatus struct {
 	Created time.Time `json:"created,omitempty"`
 	// Health is "healthy", "degraded" (some blocks lack redundancy, being
 	// repaired), "attention" (an account is unreachable, full or refuses
-	// its credentials) or "lost" (some blocks cannot be rebuilt: the files
+	// its credentials, or too few take uploads for a volume's profile:
+	// Blocked) or "lost" (some blocks cannot be rebuilt: the files
 	// using them cannot be read, ADR-0040), the worst that applies.
 	Health         string    `json:"health,omitempty"`
 	Accounts       []Account `json:"accounts,omitempty"`
@@ -1215,6 +1216,61 @@ type PoolStatus struct {
 	Packs *PackStatus `json:"packs,omitempty"`
 	// Space is the room for data and what rebalancing would gain.
 	Space *Space `json:"space,omitempty"`
+	// Blocked lists the profiles volumes use whose new data can't be
+	// saved now: fewer accounts take uploads than they need (ADR-0065).
+	Blocked []BlockedProfile `json:"blocked,omitempty"`
+}
+
+// BlockedProfile is a profile that volumes use and too few accounts take
+// uploads for: writes to those volumes fail until more do (ADR-0065).
+type BlockedProfile struct {
+	Profile string `json:"profile"`
+	Label   string `json:"label"`
+	// Needs is how many accounts its writes need, Taking how many take
+	// uploads now.
+	Needs   int      `json:"needs"`
+	Taking  int      `json:"taking"`
+	Volumes []string `json:"volumes"`
+}
+
+// blockedProfiles lists the profiles among profiles that volumes use and
+// too few accounts take uploads for, with those volumes.
+func (s *Server) blockedProfiles(ctx context.Context, profiles []redundancy.ProfileStatus) ([]BlockedProfile, error) {
+	var short []redundancy.ProfileStatus
+	for _, p := range profiles {
+		if p.Taking < p.WriteQuorum {
+			short = append(short, p)
+		}
+	}
+	if len(short) == 0 {
+		return nil, nil
+	}
+	f, err := s.FS()
+	if err != nil {
+		return nil, nil // no file system yet: no volume to write to
+	}
+	vs, err := f.Volumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []BlockedProfile
+	for _, p := range short {
+		b := BlockedProfile{Profile: p.Name, Label: p.Name, Needs: p.WriteQuorum, Taking: p.Taking}
+		for _, c := range catalogue {
+			if c.p.Name == p.Name {
+				b.Label = c.label
+			}
+		}
+		for _, v := range vs {
+			if v.Profile == p.Name {
+				b.Volumes = append(b.Volumes, v.Name)
+			}
+		}
+		if len(b.Volumes) > 0 {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
 // PackStatus is how small blocks are packed (ADR-0022).
@@ -1279,6 +1335,12 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 		if !b.Healthy || b.Full {
 			ps.Health = "attention"
 		}
+	}
+	if ps.Blocked, err = s.blockedProfiles(ctx, full.Profiles); err != nil {
+		return PoolStatus{}, err
+	}
+	if len(ps.Blocked) > 0 {
+		ps.Health = "attention"
 	}
 	if ps.LostBlocks > 0 {
 		// Only those a file or a snapshot's version still uses count: a lost

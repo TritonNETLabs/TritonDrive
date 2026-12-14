@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -473,7 +474,9 @@ func TestLockedAlertWaitsForTang(t *testing.T) {
 
 // TestAlertRefusedAccount (ADR-0050): an account that refuses its key is
 // urgent. Given a new key, it is told fixed at once, not at the next
-// minute's check: a restart soon after would hold the fix back.
+// minute's check: a restart soon after would hold the fix back. With too
+// few other accounts for a volume's protection, the pool says new files
+// can't be saved to it, and after 10 minutes a warning does (ADR-0065).
 func TestAlertRefusedAccount(t *testing.T) {
 	x := newFixture(t, func(c *Config) { c.ExtraProviders = []Provider{keyedAccounts} })
 	x.admin()
@@ -491,8 +494,12 @@ func TestAlertRefusedAccount(t *testing.T) {
 	if _, err := x.s.CreateVolume(ctx, "v", "parity", 0); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := x.s.CreateVolume(ctx, "m", "mirror", 0); err != nil {
+		t.Fatal(err)
+	}
 	h := newAlertHook(t)
 	x.hookTo(h, "/phone", true)
+	x.hookTo(h, "/all", false)
 
 	setKey(dir, "k2")
 	// A write the account refuses; with no other account to go to, the
@@ -519,16 +526,42 @@ func TestAlertRefusedAccount(t *testing.T) {
 			t.Fatalf("keyed is not refused: %+v", ps.Accounts)
 		}
 	}
-	x.alertsGot(h, map[string][]string{"/phone": {"Account keyed refuses its sign-in"}})
+	x.alertsGot(h, map[string][]string{"/phone": {"Account keyed refuses its sign-in"}, "/all": {"Account keyed refuses its sign-in"}})
 	if m := h.last("/phone"); m.Subject != "keyed" || !m.Urgent || m.Link != "https://nas.example.com/#/accounts" ||
-		m.Text != "Its storage refuses TritonDrive's key. Enter a new one on the Accounts page. Until then, the pool works without it." {
+		m.Text != "Its storage refuses TritonDrive's key. Enter a new one on the Accounts page. Until then, the pool works without it, if enough other accounts take uploads." {
 		t.Errorf("refused: %+v", m)
+	}
+
+	// Parity needs all three accounts; the mirror's two are there.
+	ps, err := x.s.PoolStatus(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []BlockedProfile{{Profile: "parity", Label: "Parity", Needs: 3, Taking: 2, Volumes: []string{"v"}}}
+	if !reflect.DeepEqual(ps.Blocked, want) || ps.Health != "attention" {
+		t.Fatalf("blocked = %+v, health %q; want %+v, attention", ps.Blocked, ps.Health, want)
+	}
+	x.clock.advance(9 * time.Minute)
+	x.alertsGot(h, map[string][]string{"/phone": nil, "/all": nil})
+	x.clock.advance(2 * time.Minute)
+	x.alertsGot(h, map[string][]string{"/phone": nil, "/all": {"New files can't be saved to volume v"}})
+	if m := h.last("/all"); m.Kind != "saving-blocked" || m.Subject != "parity" || m.Urgent || m.Link != "https://nas.example.com/#/pool" ||
+		m.Text != "Their protection, Parity, needs 3 accounts that take uploads, and 2 do now. Copies to them fail until another account takes uploads again. "+
+			"The Pool page says which accounts don't, and why. Adding an account to the pool lets them carry on." {
+		t.Errorf("saving blocked: %+v", m)
 	}
 
 	if _, err := x.s.ChangeCredentials(ctx, "keyed", map[string]string{"key": "k2"}); err != nil {
 		t.Fatal(err)
 	}
 	h.await(t, "/phone", "Fixed: Account keyed works again")
+	x.alertsGot(h, map[string][]string{"/all": {"Fixed: Account keyed works again", "Fixed: New files can be saved to volume v again"}})
+	if ps, err := x.s.PoolStatus(ctx); err != nil || len(ps.Blocked) != 0 {
+		t.Fatalf("blocked = %+v, %v; want none", ps.Blocked, err)
+	}
+	if err := v.WriteFile(ctx, "b.bin", data[:200], 0o644); err != nil {
+		t.Fatalf("written once keyed takes uploads again: %v", err)
+	}
 }
 
 // TestImportKeepsAlertChannels (ADR-0050): the channels come with the

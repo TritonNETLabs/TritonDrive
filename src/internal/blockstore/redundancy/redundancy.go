@@ -306,12 +306,15 @@ func (s *Store) profileFor(ctx context.Context) (Profile, error) {
 // Shards are written in parallel, each to a different failure domain chosen
 // by free space. A shard whose backend fails is retried on the next unused
 // domain. The write is acknowledged once the profile's MinWrite shards are
-// stored; shards that could not be stored are recorded as missing and the
-// block is queued for repair. The placement record is written last, after the
-// shards it points to, so a crash leaves at worst unreferenced shards for the
-// sweeper -- never a record pointing at data that was not written.
+// stored -- every shard, unless the profile says otherwise: a block is never
+// stored with less protection because an account rests (ADR-0065). Shards
+// that could not be stored are recorded as missing and the block is queued
+// for repair. The placement record is written last, after the shards it
+// points to, so a crash leaves at worst unreferenced shards for the sweeper
+// -- never a record pointing at data that was not written.
 //
-// When too few failure domains have room, Put fails with ErrNoSpace.
+// When too few failure domains have room, Put fails with ErrNoSpace; when
+// too few take shards for another reason, with ErrUnavailable.
 func (s *Store) Put(ctx context.Context, id blockstore.BlockID, data []byte) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -373,29 +376,40 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 		Generation:   gen,
 		CreatedAt:    s.now().UTC(),
 	}
-	locs, errs, noSpace, resting := s.writeShards(ctx, prof, p, shards)
-	p.Shards = locs
-	stored := len(locs) - p.MissingShards()
+	// The profile's quorum, or the write fails: a block is never stored
+	// with less protection than its profile's because an account rests,
+	// refuses its credentials or does not answer (ADR-0065). A shard that an
+	// account refused for rate, with no other to go to, waits for that rest
+	// to end, within writeRateBudget of the write's start.
+	quorum := prof.WriteQuorum()
+	began := s.now()
+	var errs []error
+	var noSpace bool
+	for {
+		errs, noSpace = s.writeShards(ctx, prof, &p, shards, quorum)
+		if storedShards(p) >= quorum || ctx.Err() != nil {
+			break
+		}
+		until, ok := s.refusingEnds(prof, p)
+		if !ok || until.Sub(began) > writeRateBudget {
+			break
+		}
+		if s.sleep(ctx, until.Sub(s.now())) != nil {
+			break
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		s.discard(ctx, p)
 		return Placement{}, err
 	}
-	// A shard whose only failure domains rest -- for their daily limits, or
-	// refusing it for rate -- is left for repair once they take shards
-	// again (ADR-0037, ADR-0041); the block must still be readable from
-	// what is stored.
-	quorum := prof.WriteQuorum()
-	if resting > 0 {
-		quorum = max(prof.RequiredShards(), quorum-resting)
-	}
-	if stored < quorum {
+	if n := storedShards(p); n < quorum {
 		s.discard(ctx, p)
 		kind := blockstore.ErrUnavailable
 		if noSpace {
 			kind = blockstore.ErrNoSpace
 		}
 		return Placement{}, fmt.Errorf("%w: stored %d of %d shards, profile %q needs %d: %w",
-			kind, stored, len(shards), prof.Name, quorum, errors.Join(errs...))
+			kind, n, len(shards), prof.Name, quorum, errors.Join(errs...))
 	}
 	if err := save(ctx, p); err != nil {
 		s.discard(ctx, p)
@@ -404,25 +418,51 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 	return p, nil
 }
 
-// writeShards stores shards[i] as shard i of the block p describes, each in a
-// distinct failure domain. It returns one location per shard, Missing where
-// every attempt failed, the errors that caused it, whether lack of space
-// kept a shard from being placed, and how many shards are missing because
-// their failure domains rest (ADR-0037): not tried, as the domains left rest,
-// or refused for rate by the last domain tried, with no spare left -- that
-// account rests from the refusal on (ADR-0041).
-func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shards [][]byte) ([]ShardLocation, []error, bool, int) {
-	n := len(shards)
-	groups, noSpace, restingDomains := s.candidateGroups(prof, p.ID, p.ShardSize, nil)
-	var assigned, spares []domainGroup
-	resting := 0
-	if len(groups) >= n {
-		assigned, spares = groups[:n], groups[n:]
+// storedShards is how many of p's shards are stored.
+func storedShards(p Placement) int { return len(p.Shards) - p.MissingShards() }
+
+// writeShards stores the shards of the block p describes that p does not
+// hold yet -- every one, the first time -- each in a failure domain none of
+// its other shards uses, and records where in p.Shards: Missing where every
+// attempt failed. It returns why each missing shard is, and whether lack of
+// room kept one from being placed. A shard refused for rate by the last
+// domain it tried, with no spare left, stays missing: its account rests
+// from the refusal on (ADR-0041). When too few failure domains take shards
+// for p to reach quorum, it uploads nothing: a write bound to fail spends
+// no account's daily limit (ADR-0065).
+func (s *Store) writeShards(ctx context.Context, prof Profile, p *Placement, shards [][]byte, quorum int) ([]error, bool) {
+	if p.Shards == nil {
+		p.Shards = make([]ShardLocation, len(shards))
+		for i := range shards {
+			p.Shards[i] = ShardLocation{Index: i, ObjectID: s.objectName(nameOf(*p, i)), Checksum: sha256.Sum256(shards[i]), Missing: true}
+		}
+	}
+	var todo []int
+	for i, l := range p.Shards {
+		if l.Missing {
+			todo = append(todo, i)
+		}
+	}
+	errs := make([]error, len(shards))
+	groups, noSpace, rests := s.candidateGroups(prof, p.ID, p.ShardSize, s.usedDomains(prof, *p, -1))
+	assigned, spares := groups, []domainGroup(nil)
+	if len(groups) >= len(todo) {
+		assigned, spares = groups[:len(todo)], groups[len(todo):]
 	} else {
-		assigned = groups
-		resting = min(n-len(groups), restingDomains)
-		if n-len(groups) > resting {
-			noSpace = true
+		// The shards left over have no failure domain: for lack of room,
+		// unless rests and refused credentials explain them.
+		short := len(todo) - len(groups)
+		noSpace = noSpace || short > rests
+		kind := blockstore.ErrUnavailable
+		if noSpace {
+			kind = blockstore.ErrNoSpace
+		}
+		note := s.restNote()
+		for _, i := range todo[len(groups):] {
+			errs[i] = fmt.Errorf("shard %d: %w: no account can take it%s", i, kind, note)
+		}
+		if storedShards(*p)+len(groups) < quorum {
+			return errs, noSpace
 		}
 	}
 	var spareMu sync.Mutex
@@ -437,16 +477,9 @@ func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shar
 		return g, true
 	}
 
-	locs := make([]ShardLocation, n)
-	errs := make([]error, n)
+	locs := p.Shards
 	var wg sync.WaitGroup
-	for i := range shards {
-		obj := s.objectName(nameOf(p, i))
-		locs[i] = ShardLocation{Index: i, ObjectID: obj, Checksum: sha256.Sum256(shards[i]), Missing: true}
-		if i >= len(assigned) {
-			errs[i] = fmt.Errorf("shard %d: %w", i, blockstore.ErrNoSpace)
-			continue
-		}
+	for j, i := range todo[:len(assigned)] {
 		wg.Add(1)
 		go func(i int, g domainGroup) {
 			defer wg.Done()
@@ -474,15 +507,43 @@ func (s *Store) writeShards(ctx context.Context, prof Profile, p Placement, shar
 					return
 				}
 			}
-		}(i, assigned[i])
+		}(i, assigned[j])
 	}
 	wg.Wait()
-	for i := range assigned {
-		if locs[i].Missing && errors.Is(errs[i], backend.ErrThrottled) {
-			resting++
+	return errs, noSpace
+}
+
+// refusingEnds is when the first backend resting for refusing uploads for
+// rate (ADR-0041), in a failure domain p's stored shards leave free and with
+// room for a shard, takes shards again.
+func (s *Store) refusingEnds(prof Profile, p Placement) (time.Time, bool) {
+	used := s.usedDomains(prof, p, -1)
+	var first time.Time
+	for _, b := range s.backends {
+		name := b.Name()
+		if used[prof.domainKey(b.Domain())] || s.health.refused(name) || s.available(name) < p.ShardSize {
+			continue
+		}
+		if r, ok := s.uploadRest(name); ok && r.Reason == RestRefusing && (first.IsZero() || r.Until.Before(first)) {
+			first = r.Until
 		}
 	}
-	return locs, errs, noSpace, resting
+	return first, !first.IsZero()
+}
+
+// restNote says, for an error, which backends take no shards for now and
+// why: "; drive-2 rests until 2026-12-15T00:00:00Z (daily-limit)".
+func (s *Store) restNote() string {
+	var b strings.Builder
+	for _, be := range s.backends {
+		name := be.Name()
+		if r, ok := s.uploadRest(name); ok {
+			fmt.Fprintf(&b, "; %s rests until %s (%s)", name, r.Until.UTC().Format(time.RFC3339), r.Reason)
+		} else if s.health.refused(name) {
+			fmt.Fprintf(&b, "; %s refuses its credentials", name)
+		}
+	}
+	return b.String()
 }
 
 // discard removes shards written for a placement that is not going to be

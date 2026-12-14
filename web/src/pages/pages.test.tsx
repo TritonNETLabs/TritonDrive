@@ -315,7 +315,7 @@ describe("Accounts", () => {
     expect(within(key).getByText(/refuses this account's key .*InvalidAccessKeyId.*give TritonDrive the new one/)).toBeInTheDocument();
     const hung = screen.getByRole("article", { name: "s3-2" });
     expect(within(hung).getByText("Unreachable")).toBeInTheDocument();
-    expect(within(hung).getByText(/Not answering \(first failed 5 min ago\): no answer within 20s\. New data goes to the other accounts, and reads use the other copies/)).toBeInTheDocument();
+    expect(within(hung).getByText(/Not answering \(first failed 5 min ago\): no answer within 20s\. New data goes to the other accounts, if there are enough of them, and reads use the other copies/)).toBeInTheDocument();
     const full = screen.getByRole("article", { name: "disk1" });
     expect(within(full).getByText("Full")).toBeInTheDocument();
     expect(within(full).getByText(/the provider refused a write for lack of space/)).toBeInTheDocument();
@@ -587,6 +587,23 @@ describe("Pool", () => {
     expect(calls.find((c) => c.path === "/api/pool/accounts" && c.method === "POST")?.body).toEqual({ account: "c" });
     expect(calls.find((c) => c.path === "/api/pool/accounts/a/drain")?.body).toEqual({ draining: true });
     expect(calls.filter((c) => c.path === "/api/pool/scrub").map((c) => c.body)).toEqual([{ deep: false }, { deep: true }]);
+  });
+
+  it("says which volumes can't take new files while too few accounts take uploads (ADR-0065)", async () => {
+    fakeServer({
+      "GET /api/pool": {
+        exists: true, name: "home", id: "p1", health: "attention",
+        accounts: [account("a", { in_pool: true }), account("b", { in_pool: true }), account("c", { in_pool: true, rest: { reason: "daily-limit", until: "2026-12-15T00:00:00Z" } })],
+        blocks: 3, logical_bytes: GB, stored_bytes: 2 * GB, degraded_blocks: 0, repair_queue: 0,
+        blocked: [{ profile: "parity", label: "Parity", needs: 3, taking: 2, volumes: ["files", "photos"] }],
+      },
+      "GET /api/accounts": [account("a", { in_pool: true }), account("b", { in_pool: true }), account("c", { in_pool: true })],
+      "GET /api/profiles": [profile("parity", 3, true)],
+    });
+    render(<Pool onChange={() => {}} />);
+    expect(await screen.findByText("New files can't be saved to volumes files, photos.")).toBeInTheDocument();
+    expect(screen.getByText(/Parity needs 3 accounts that take uploads, and 2 do now\. Copies to them fail until another account takes uploads again\./)).toBeInTheDocument();
+    expect(screen.getByText("Too few accounts take uploads for some volumes")).toBeInTheDocument();
   });
 
   it("lists the files lost blocks leave unreadable (ADR-0040)", async () => {

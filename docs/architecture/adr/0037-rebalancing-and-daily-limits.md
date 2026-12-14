@@ -1,7 +1,9 @@
 # ADR-0037: Rebalancing, daily limits and daily traffic
 
 **Status:** Accepted — 2026-11-30. Replaces the fill-ratio rebalance of
-`docs/architecture/layer1.md` (R10), which nothing called.
+`docs/architecture/layer1.md` (R10), which nothing called. Amended by
+ADR-0065: a stripe with no other failure domain is no longer stored without
+a resting account's shard; the write fails, saying which account rests.
 
 ## Context
 
