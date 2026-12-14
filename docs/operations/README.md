@@ -1069,8 +1069,9 @@ providers are unreachable (the files wait and keep retrying) -- a small file
 exists only on this node's disk. If that disk fails in the meantime, those
 files are lost. The *Storage pool* page says how many are waiting
 (`tritondrive_cache_bytes{state="waiting_for_pack"}` in Prometheus). Metadata
-snapshots wait for waiting files to go up first, so moving the pool to new
-hardware never finds a file that never reached the cloud. Set `TD_PACK=off`
+snapshots, and the changes that go up every 5 seconds, wait for waiting
+files to go up first, so moving the pool to new hardware never finds a
+file that never reached the cloud. Set `TD_PACK=off`
 to upload every block before the write returns, at the old speed.
 
 **A pack beyond repair.** If accounts lose more of a pack than its
@@ -1442,8 +1443,12 @@ removed until no volume uses it.
 3. *Storage pool → Look for pools*, enter a recovery key or passphrase,
    then *Import*. The node restores the
    newest metadata snapshot (taken every 15 minutes and at shutdown):
-   volumes and their snapshots, files, shares and share users. Changes
-   after that snapshot are lost; blocks written after it are cleaned up.
+   volumes and their snapshots, files, shares and share users. Then it
+   applies the changes made after that snapshot, which reached the
+   accounts within seconds of being made ([Changes as they're
+   made](#changes-as-theyre-made)). The result says how far it got: at
+   most the last few seconds before the old machine was lost are missing.
+   Blocks nothing names any more are cleaned up.
 4. The new machine keeps its own [security
    level](#security-level-unlocking-after-a-restart). If the old machine
    used another one, a warning at the top of every page says which.
@@ -1500,6 +1505,33 @@ removed until no volume uses it.
   counts towards the volume's size until then. *Empty trash* frees it
   at once ([the file browser](#the-file-browser)).
 
+### Changes as they're made
+
+The pool's records -- volumes, folders and files, users, groups and
+shares, and where each block's pieces are -- live on this machine. If the
+machine is lost, a new one brings them back from the accounts. So every
+change goes to the accounts within seconds of being made (ADR-0066):
+
+- Every 5 seconds, what changed goes up as a small, sealed batch. The
+  files' data goes first: a batch never names data the accounts don't
+  have yet.
+- Each batch goes to as many accounts as your strongest protection can
+  lose, plus one: two for Mirror and Parity, three for Mirror ×3 and
+  Parity ×2, one if every volume uses Single.
+- Every 15 minutes, and at shutdown, a full copy of the records goes up
+  too, as before. The batches older than it are deleted.
+- After a restart, the batches start again once the first full copy is
+  in, which TritonDrive takes at once.
+
+*Storage pool* says how it stands, under the figures: *Recent changes:
+each goes to 2 accounts within seconds*. If changes can't get to the
+accounts, it says since when they are only on this machine, and after 10
+minutes an urgent alert says so too.
+
+So that changes can always follow the files, a volume can only save new
+files while as many accounts take uploads as a batch goes to. With Parity
+on one volume, a Single volume also needs two (see below).
+
 ### When too few accounts take uploads
 
 Every block is saved with all the pieces its protection asks for, or not
@@ -1518,6 +1550,11 @@ volumes with that protection fails:
 - After 10 minutes, a warning alert says so, and "Fixed: …" when it ends.
 - Work TritonDrive does on its own -- packing small files, changing a
   volume's protection -- waits and tries again later.
+
+The changes to the pool's records need accounts too: as many as your
+strongest protection can lose, plus one ([Changes as they're
+made](#changes-as-theyre-made)). A volume whose own protection needs
+fewer still needs that many to save new files.
 
 An account that only refuses for a moment, because it is sending too fast,
 doesn't do this: TritonDrive waits up to 45 seconds for it.
@@ -1592,6 +1629,9 @@ it noticing the problem, and again each day until fixed:
 - **The pool's records aren't being saved**: no metadata snapshot reached
   the accounts for 2 hours. Those records are what bring the pool back on
   a new machine.
+- **Recent changes are only on this machine**: changes to files, shares or
+  users haven't reached the accounts for 10 minutes. If the machine were
+  lost, they would be lost too.
 
 Warnings go out once:
 
@@ -1656,7 +1696,7 @@ A webhook set to JSON gets each message as it is:
 }
 ```
 
-- `kind` is one of `locked`, `files-lost`, `records`, `account-refused`,
+- `kind` is one of `locked`, `files-lost`, `records`, `changes`, `account-refused`,
   `account-unreachable`, `account-full`, `saving-blocked`, `pool-full`,
   `volume-full`, `unprotected`, `tang` and `task`. A test is `test`, and the last message
   to a removed destination `channel-removed`.

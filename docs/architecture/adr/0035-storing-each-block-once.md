@@ -2,7 +2,9 @@
 
 **Status:** Accepted — 2026-11-29. Amends ADR-0013 (released blocks) and
 the cache's write-through policy: a block a writer's sync stores may wait
-on local disk for a few seconds before it goes up.
+on local disk for a few seconds before it goes up. Amended by ADR-0066: a
+block a sync leaves waiting goes up within seconds, before the batch of
+changes naming it.
 
 ## Context
 

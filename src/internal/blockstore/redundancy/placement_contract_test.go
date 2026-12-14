@@ -7,6 +7,7 @@ import (
 
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy/placementtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb/watchtest"
 )
 
 func TestMemoryPlacementsContract(t *testing.T) {
@@ -19,6 +20,23 @@ func TestSQLitePlacementsContract(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { s.Close() })
+		return s
+	})
+}
+
+// TestSQLitePlacementsWatched runs the contract with every change watched
+// and cut all the while, as a pool's journal does (ADR-0066): the changes
+// must rebuild the placements row for row.
+func TestSQLitePlacementsWatched(t *testing.T) {
+	placementtest.RunDurable(t, func(t *testing.T) placementtest.Durable {
+		path := filepath.Join(t.TempDir(), "placements.db")
+		start := watchtest.Check(t, path)
+		s, err := redundancy.OpenSQLitePlacements(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start()
 		t.Cleanup(func() { s.Close() })
 		return s
 	})

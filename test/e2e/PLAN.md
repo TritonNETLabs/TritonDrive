@@ -385,7 +385,11 @@ Each phase ends with something that runs.
    the same window, every protocol failing the same 7 of 90 files, none
    wrong; and the recovery: imported from the clouds with the key, every
    file of the snapshot right, the ones after it gone and their blocks
-   deleted. It found, for TritonDrive (`20261201-111314-losses`):
+   deleted. (ADR-0066, 2026-12-14, brings those back: changes reach the
+   clouds within seconds, and the import applies them. The recovery suite
+   now expects them, and `TestRecoveryLostMidCopy` loses the machine in
+   the middle of a copy.) It found, for TritonDrive
+   (`20261201-111314-losses`):
    - **An account that stops answering stalled writes.** With `s3-2`
      taking requests and sending nothing back, 40 files of 1 MiB took 301
      s against 0.45, the slowest a minute each, and the pool page said

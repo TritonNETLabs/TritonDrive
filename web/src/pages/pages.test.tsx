@@ -459,7 +459,7 @@ describe("Pool", () => {
         return {};
       },
       "POST /api/pool/scan": [{ id: "old", name: "family", created: "", updated: "", accounts: ["a", "b"], keys: "slots", unlock: ["recovery"] }],
-      "POST /api/pool/import": { name: "family", id: "old", volumes: 2, shares: 1, users: 3, orphans_deleted: 0 },
+      "POST /api/pool/import": { name: "family", id: "old", volumes: 2, shares: 1, users: 3, orphans_deleted: 0, changes: { batches: 3, through: "2026-12-14T12:00:00Z" } },
     });
     const onChange = vi.fn();
     render(<Pool onChange={onChange} />);
@@ -472,7 +472,7 @@ describe("Pool", () => {
     expect(await screen.findByText("family")).toBeInTheDocument();
     await user.type(screen.getByLabelText("Recovery key"), " TDRK1-ABCD ");
     await user.click(screen.getByRole("button", { name: "Import" }));
-    expect(await screen.findByText(/2 volumes, 1 shares and 3 users restored/)).toBeInTheDocument();
+    expect(await screen.findByText(/2 volumes, 1 shares and 3 users restored\. Changes made after the last snapshot came back too/)).toBeInTheDocument();
     expect(calls.find((c) => c.path === "/api/pool/import")?.body).toEqual({ pool_id: "old", accounts: ["a", "b"], secret: "TDRK1-ABCD" });
     await user.click(screen.getByRole("button", { name: "Create pool" }));
     await waitFor(() => expect(onChange).toHaveBeenCalled());

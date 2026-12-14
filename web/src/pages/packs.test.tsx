@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
-import { PackLine } from "./Pool";
+import { ChangesLine, PackLine, importedChanges } from "./Pool";
 
 // Small blocks packed together (ADR-0022) on the pool page.
 
@@ -20,5 +20,39 @@ describe("PackLine", () => {
     const line = screen.getByText(/Small blocks/);
     expect(line).toHaveTextContent("5 in 1 pack · all uploaded");
     expect(line).not.toHaveTextContent("reclaim");
+  });
+});
+
+// Changes reaching the accounts as they are made (ADR-0066).
+
+describe("ChangesLine", () => {
+  const now = Date.parse("2026-12-14T12:00:00Z");
+  const ago = (min: number) => new Date(now - min * 60_000).toISOString();
+
+  it("says how many accounts each change goes to, and when it last did", () => {
+    render(<ChangesLine changes={{ saving: true, copies: 2, last_saved: ago(3) }} now={now} />);
+    expect(screen.getByText(/Recent changes/)).toHaveTextContent("Recent changes: each goes to 2 accounts within seconds · last sent 3 min ago");
+  });
+
+  it("says when changes are only on this node, and why", () => {
+    render(<ChangesLine changes={{ saving: true, copies: 2, since: ago(15), error: "b2: unavailable" }} now={now} />);
+    const line = screen.getByText(/Recent changes/);
+    expect(line).toHaveTextContent("some from 15 min ago are only on this node, the last try to send them failed");
+    expect(line.closest("p")).toHaveAttribute("title", "b2: unavailable");
+  });
+
+  it("says changes wait for a snapshot after a restart", () => {
+    render(<ChangesLine changes={{ saving: false, copies: 1 }} now={now} />);
+    expect(screen.getByText(/Recent changes/)).toHaveTextContent("go with the next snapshot");
+  });
+});
+
+describe("importedChanges", () => {
+  it("says how far an import got past its snapshot", () => {
+    expect(importedChanges({ batches: 4, through: "2026-12-14T12:00:00Z" })).toMatch(/^Changes made after the last snapshot came back too, up to .+\.$/);
+    expect(importedChanges({ batches: 4, through: "2026-12-14T12:00:00Z", stopped: "batch 5 unreadable" })).toMatch(/Later changes could not be read\.$/);
+    expect(importedChanges({ batches: 0, through: "2026-12-14T12:00:00Z", stopped: "no account answered" })).toMatch(/could not be read: the pool is as it was at/);
+    expect(importedChanges({ batches: 2, through: "2026-12-14T12:00:00Z", failed: ["system"] })).toMatch(/The changes to users and shares could not be applied/);
+    expect(importedChanges({ batches: 0, through: "2026-12-14T12:00:00Z" })).toBe("");
   });
 });

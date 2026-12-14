@@ -98,6 +98,7 @@ type Store struct {
 	profiles   map[string]Profile
 	defaultPr  string
 	placements PlacementStore
+	records    recordState // the journal's records (ADR-0066)
 	verifyAll  bool
 	now        func() time.Time
 	sleep      func(context.Context, time.Duration) error // waits for d or ctx; tests replace it
@@ -382,6 +383,14 @@ func (s *Store) storeAs(ctx context.Context, prof Profile, id blockstore.BlockID
 	// account refused for rate, with no other to go to, waits for that rest
 	// to end, within writeRateBudget of the write's start.
 	quorum := prof.WriteQuorum()
+	// And no change saved that its record cannot follow to the accounts
+	// (ADR-0066): with too few taking uploads, the write fails here.
+	if need := s.recordNeed(); need > quorum {
+		if n := s.taking(prof); n < need {
+			return Placement{}, fmt.Errorf("%w: the pool's records go to %d accounts, %d take uploads%s",
+				blockstore.ErrUnavailable, need, n, s.restNote())
+		}
+	}
 	began := s.now()
 	var errs []error
 	var noSpace bool

@@ -348,6 +348,13 @@ func (s *Store) Export(ctx context.Context, path string) error {
 	return nil
 }
 
+// MergedTables are the tables Merge takes from a snapshot: the ones whose
+// changes a pool's journal keeps with the pool (ADR-0066).
+var MergedTables = []string{
+	"users", "user_groups", "group_members", "shares", "share_access", "share_nfs",
+	"volume_keys", "disks", "disk_machines", "settings",
+}
+
 // Merge implements systemstore.Store. The snapshot is attached to the
 // writer connection, which is the only one, so the transaction sees it.
 func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err error) {

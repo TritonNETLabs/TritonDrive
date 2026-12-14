@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -972,13 +973,14 @@ func TestRecoveryLevels(t *testing.T) {
 // taken. A recovery key is added (ADR-0044), then the master key rotated:
 // every file key re-wrapped, fresh snapshots, the old key retired. The
 // level is raised to Administrator (ADR-0049). A few more files are
-// written. TritonDrive's data volume -- its databases,
-// cache, key slots and key file -- is destroyed, and it starts again with
-// nothing. An administrator registers the accounts under their old names,
-// looks for pools and imports this one with the recovery key made before
-// the rotation. Every file the snapshots saw reads back right;
-// those written after it are gone, as the guide says, and their blocks are
-// cleaned up in the clouds. The shares and their user came across; with a
+// written, and their changes reach the clouds within seconds (ADR-0066).
+// TritonDrive is killed -- no last snapshot -- and its data volume -- its
+// databases, cache, key slots and key file -- destroyed; it starts again
+// with nothing. An administrator registers the accounts under their old
+// names, looks for pools and imports this one with the recovery key made
+// before the rotation. Every file reads back right, those written after
+// the last snapshot too: the import applies the batches of changes that
+// follow it. The shares and their user came across; with a
 // new SMB password and S3 key the clients work. The new machine, set up
 // through the API, stays at Automatic and shows the old machine's level
 // until its administrator keeps its own.
@@ -1036,8 +1038,8 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	if rep.Volumes < 1 || rep.Shares < 2 || rep.Users < 1 || rep.Snapshot == nil {
 		r.Errorf("the import brought %s; want the volume, both shares and the share user, from a snapshot", describe(rep))
 	}
-	if rep.Orphans < 1 {
-		r.Errorf("the import deleted %d blocks; want those of the files written after the snapshot", rep.Orphans)
+	if c := rep.Changes; c == nil || c.Batches < 1 || c.Stopped != "" || len(c.Failed) > 0 {
+		r.Errorf("the import brought %s; want the changes after the snapshot, all of them", describe(rep))
 	}
 	sec, err := r.B.SecurityLevel(ctx)
 	if err != nil || sec.Level != "automatic" || sec.Imported == nil || sec.Imported.Level != "admin" {
@@ -1050,11 +1052,9 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	if len(o.Right) != len(set.Files) {
 		r.Errorf("of %d files the snapshot saw, %s", len(set.Files), o)
 	}
-	for _, f := range later.Files {
-		_, err := r.B.Download(ctx, r.B.Creds.Folder+"/recovery/later/"+f.Name)
-		if err == nil || !strings.HasPrefix(err.Error(), "404") {
-			r.Errorf("%s, written after the snapshot, after the import: %v; want not found", f.Name, err)
-		}
+	// Cold already: the cache was emptied for the files above.
+	if o, _ := r.B.ReadEach(ctx, later, "recovery/later"); len(o.Right) != len(later.Files) {
+		r.Errorf("of %d files written after the last snapshot, %s", len(later.Files), o)
 	}
 	// The clients, with the new SMB password and S3 key.
 	part := runner.Set{Files: set.Files[:10]}
@@ -1076,7 +1076,133 @@ func TestRecoveryFromTheClouds(t *testing.T) {
 	}
 }
 
+// TestRecoveryLostMidCopy (ADR-0066): the machine is lost in the middle
+// of a copy -- killed and its disk wiped, as a dead disk would leave it --
+// long after its last snapshot. A new machine imports the pool. Every file
+// saved before the copy reads back right. Of the files the copy had
+// finished, every one that is back reads right -- none names data the
+// clouds lack -- and every one finished two minutes before the loss is
+// back. The import says how far it got: to within two minutes of the
+// loss. It runs after TestRecoveryFromTheClouds, on the machine that
+// scenario set up.
+func TestRecoveryLostMidCopy(t *testing.T) {
+	r := bench.Start(t, "recovery", "lost mid-copy", "a new machine")
+	ctx := r.Ctx
+	before, err := writeSet(r, "midcopy/before", numbered("before", bench.Count(40), 256<<10))
+	if err != nil {
+		r.Fatalf("the files before the copy: %v", err)
+	}
+	if err := r.B.API(ctx, "POST", "/api/pool/snapshot", nil, nil); err != nil {
+		r.Fatalf("a metadata snapshot: %v", err)
+	}
+	key, err := r.B.AddRecoveryKey(ctx)
+	if err != nil {
+		r.Fatalf("a recovery key: %v", err)
+	}
+	h := health(r)
+
+	// The copy: small files, which go up in packs, and middling ones, one
+	// after another, each acknowledged before the next starts.
+	sizes := numbered("small", bench.Count(600), 20<<10)
+	for name, size := range numbered("middle", bench.Count(40), bench.Size(3<<20)) {
+		sizes[name] = size
+	}
+	set, err := runner.MakeSet(r.Dir("midcopy"), sizes)
+	if err != nil {
+		r.Fatalf("the files to copy: %v", err)
+	}
+	type acked struct {
+		file runner.File
+		at   time.Time
+	}
+	var mu sync.Mutex
+	var done []acked
+	copyCtx, stopCopy := context.WithCancel(ctx)
+	defer stopCopy()
+	copied := make(chan struct{})
+	app := r.B.WebApp()
+	go func() {
+		defer close(copied)
+		for _, f := range set.Files {
+			if _, err := app.Put(copyCtx, runner.Job{Local: set.Dir, Remote: "midcopy/copy", Names: []string{f.Name}}); err != nil {
+				return
+			}
+			mu.Lock()
+			done = append(done, acked{f, time.Now()})
+			mu.Unlock()
+		}
+	}()
+	finished := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(done)
+	}
+	waitFor(r, "a third of the copy acknowledged", 20*time.Minute, func() bool { return finished() >= len(set.Files)/3 })
+	lost := time.Now()
+	r.Measure("lose the machine in the middle of the copy", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.NewMachine(ctx)
+	})
+	stopCopy()
+	<-copied
+	mu.Lock()
+	acks := slices.Clone(done)
+	mu.Unlock()
+	r.Record(runner.Measure{What: fmt.Sprintf("the copy had finished %d of %d files", len(acks), len(set.Files))})
+
+	var rep runner.ImportReport
+	r.Measure("set up, look for pools and import with the recovery key", 0, 0, func() (runner.Ops, error) {
+		var err error
+		rep, err = r.B.BootstrapImport(ctx, h.ID, key)
+		return nil, err
+	})
+	r.Record(runner.Measure{What: "imported: " + describe(rep)})
+	if c := rep.Changes; c == nil || c.Batches < 1 || len(c.Failed) > 0 {
+		r.Errorf("the import brought %s; want batches of changes after the snapshot, all applied", describe(rep))
+	} else {
+		r.Record(runner.Measure{What: fmt.Sprintf("the import got to %s before the loss", lost.Sub(c.Through).Round(time.Second))})
+		if c.Through.Before(lost.Add(-2 * time.Minute)) {
+			r.Errorf("the import got to %v, %s before the loss; want within two minutes", c.Through, lost.Sub(c.Through).Round(time.Second))
+		}
+	}
+
+	if o := readCold(r, before, "midcopy/before", "read every file saved before the copy", true); len(o.Right) != len(before.Files) {
+		r.Errorf("of %d files saved before the copy, %s", len(before.Files), o)
+	}
+	finishedSet := runner.Set{Dir: set.Dir}
+	for _, a := range acks {
+		finishedSet.Files = append(finishedSet.Files, a.file)
+	}
+	o, _ := r.B.ReadEach(ctx, finishedSet, "midcopy/copy")
+	r.Record(runner.Measure{What: fmt.Sprintf("of the %d files the copy had finished: %s", len(acks), o)})
+	if len(o.Wrong) > 0 {
+		r.Errorf("files the copy had finished came back WRONG: %s", o)
+	}
+	for name, err := range o.Failed {
+		if !strings.HasPrefix(err, "404") {
+			r.Errorf("%s, finished before the loss, is back but does not read: %s", name, err)
+		}
+	}
+	for _, a := range acks {
+		if _, gone := o.Failed[a.file.Name]; gone && a.at.Before(lost.Add(-2*time.Minute)) {
+			r.Errorf("%s, finished %s before the loss, is not back", a.file.Name, lost.Sub(a.at).Round(time.Second))
+		}
+	}
+	if _, _, err := r.B.WaitHealthy(ctx, 20*time.Minute); err != nil {
+		r.Errorf("after the import: %v", err)
+	}
+}
+
 // describe says what an import brought.
 func describe(rep runner.ImportReport) string {
-	return fmt.Sprintf("%d volumes, %d shares, %d users, %d blocks deleted, snapshot %v", rep.Volumes, rep.Shares, rep.Users, rep.Orphans, rep.Snapshot)
+	s := fmt.Sprintf("%d volumes, %d shares, %d users, %d blocks deleted, snapshot %v", rep.Volumes, rep.Shares, rep.Users, rep.Orphans, rep.Snapshot)
+	if c := rep.Changes; c != nil {
+		s += fmt.Sprintf(", %d batches of changes after it, through %v", c.Batches, c.Through)
+		if c.Stopped != "" {
+			s += ", stopped: " + c.Stopped
+		}
+		if len(c.Failed) > 0 {
+			s += fmt.Sprintf(", not applied to %v", c.Failed)
+		}
+	}
+	return s
 }

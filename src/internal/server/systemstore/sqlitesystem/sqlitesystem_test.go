@@ -8,6 +8,7 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/sqlitesystem"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/systemtest"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb/watchtest"
 )
 
 func TestConformance(t *testing.T) {
@@ -16,6 +17,22 @@ func TestConformance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		return s
+	})
+}
+
+// TestConformanceWatched runs the suite with the tables a pool's journal
+// keeps watched and cut all the while (ADR-0066): their changes must
+// rebuild them.
+func TestConformanceWatched(t *testing.T) {
+	systemtest.Run(t, func(t *testing.T) systemstore.Store {
+		path := filepath.Join(t.TempDir(), "system.db")
+		start := watchtest.Check(t, path, sqlitesystem.MergedTables...)
+		s, err := sqlitesystem.Open(context.Background(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start()
 		return s
 	})
 }

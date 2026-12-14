@@ -1,6 +1,7 @@
 # ADR-0012: A control plane owns the layer stack; secrets are sealed by Layer 2
 
-**Status:** Accepted — 2026-11-26
+**Status:** Accepted — 2026-11-26. Amended by ADR-0066: the records reach
+the accounts within seconds of each change, not only with each snapshot.
 
 ## Context
 

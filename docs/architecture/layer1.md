@@ -48,6 +48,7 @@ Every object Layer 1 writes lives under `td/<pool-id>/`:
 td/<pool>/sb                                              superblock, on every backend
 td/<pool>/b/<block>_<gen>_<scheme>_<k>_<m>_<size>_<idx>   one shard
 td/<pool>/m/<snapshot-gen>/<part>/<chunk>                 metadata snapshot chunk
+td/<pool>/j/<epoch>/<number>                              a batch of changes (ADR-0066)
 ```
 
 - `<pool>` is a random 16-hex-digit id, fixed when the pool is created.
@@ -110,7 +111,8 @@ object of about 4 MiB instead of one per small file.
   intervals (ADR-0013) -- has passed.
 - **Snapshots** flush the cache first, waiting up to two minutes, so the
   placement copy has every block the attachments name; one that cannot is
-  not taken, and the previous one stands.
+  not taken, and the previous one stands. Batches of changes do the same
+  for the blocks waiting when they are cut (ADR-0066).
 - **Import** restores pieces with the placement snapshot. Packs are
   described only there; a pack written after the snapshot is found by the
   scan as an ordinary block that Layer 3 does not know, and reconciled away
@@ -166,6 +168,41 @@ skipped; shards on them are recorded missing and repaired elsewhere. A block fou
 reconstructing it and checking its id; the expected shards are re-encoded from
 the verified block, so every stored shard is classified good or bad exactly.
 The scan can also run alone (no snapshot), which downloads the whole pool.
+
+### Changes between snapshots (ADR-0066)
+
+Between snapshots, `Stack.RunJournal` sends the changes to the placements
+and to Layer 3's databases as they are made. `sqlitedb.Watched` names a
+database before it is opened; SQLite's pre-update hook then records the
+keys of the rows each write touches. Every 5 seconds, if something
+changed and no batch waits to go up, a cycle:
+
+1. cuts Layer 3's changes: the touched rows as they are now, or their
+   deletion;
+2. uploads every block still waiting in the cache, packs included
+   (`Cache.Settle`);
+3. cuts the placements' changes;
+4. seals the batch through Layer 2 and queues it, numbered.
+
+A batch goes whole to one more failure domain than the strongest profile
+in use survives losing (`Store.PutRecord`, `SetRecordProfiles`), and the
+queue's head is retried until every copy is stored. While the journal
+runs, `storeAs` refuses a block when fewer domains take uploads than a
+batch needs.
+
+Each start of the journal is a new **epoch**; it asks for a snapshot at
+once, and its batches go up only once one is committed. A snapshot taken
+with `SnapshotWith` holds the cuts while it copies, and adds a part named
+`journal` giving its epoch and the first batch after it. Once the
+superblock names it, older batches and other epochs are deleted
+(`Vault.PruneJournal`).
+
+**Import** reads that part, lists the epoch's batches, and opens them in
+order from the first after the snapshot, stopping at the first missing or
+unreadable one. It applies them to the placements before the scan, and
+`ImportReport.ApplyJournal` applies them to each of Layer 3's parts before
+Layer 3 installs it. `ImportReport.Journal` says how many, up to when, and
+why it stopped. A journal that can't be read never fails an import.
 
 ## Capacity (R8)
 
@@ -312,6 +349,7 @@ scrub resumes, and record their last result in the placement database.
 | Repair queue | continuous |
 | Usage refresh | 5 min |
 | Metadata snapshot | 15 min |
+| Batch of changes (`RunJournal`, alongside) | 5 s |
 | Drain (when a backend is draining) | 1 min |
 | Light scrub | 24 h |
 | Sweep (grace 1 h) | 24 h |
@@ -333,7 +371,10 @@ Recorded in ADR-0009:
    reference counts, deletes and reconciles work on pieces unchanged.
 3. **Range reads are verified by Layer 2** (ADR-0007).
 4. **Layer 3 snapshots its metadata through `Stack.Snapshot`**, so the namespace
-   and the placements are captured together.
+   and the placements are captured together; with the journal, through
+   `Stack.SnapshotWith`, which takes Layer 3's copies in step with the
+   batches, and Layer 3 applies `ImportReport.ApplyJournal` to its parts
+   before installing them (ADR-0066).
 5. **After an import, Layer 3 reconciles**: blocks Layer 1 knows but Layer 3
    does not reference are deleted (`Stack.ListBlocks`).
 

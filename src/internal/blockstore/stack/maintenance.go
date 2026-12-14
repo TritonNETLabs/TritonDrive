@@ -39,10 +39,11 @@ type MaintenanceOptions struct {
 	// interrupted one stopped.
 	Scrub redundancy.ScrubOptions
 
-	// Attachments, if set, is called before each scheduled snapshot to
-	// capture Layer 3's metadata. It returns files to include and a cleanup
-	// to run afterwards.
-	Attachments func(ctx context.Context) (files map[string]string, cleanup func(), err error)
+	// Attachments, if set, is called during each scheduled snapshot to
+	// capture Layer 3's metadata (SnapshotWith). It returns files to
+	// include and a cleanup to run afterwards. A snapshot also runs as soon
+	// as the journal asks for one (ADR-0066).
+	Attachments Attach
 
 	// OnError, if set, is told about every failed task run.
 	OnError func(task string, err error)
@@ -79,22 +80,11 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 	}{
 		{"usage-refresh", pick(opts.UsageRefresh, 5*time.Minute), s.Redundancy.RefreshUsage},
 		{"snapshot", pick(opts.Snapshot, 15*time.Minute), func(ctx context.Context) error {
-			// The attachments may name blocks waiting after a sync; none
-			// may be held back before Snapshot uploads them (ADR-0035).
-			release := s.HoldCancels()
-			defer release()
-			var files map[string]string
-			if opts.Attachments != nil {
-				var cleanup func()
-				var err error
-				if files, cleanup, err = opts.Attachments(ctx); err != nil {
-					return err
-				}
-				if cleanup != nil {
-					defer cleanup()
-				}
+			attach := opts.Attachments
+			if attach == nil {
+				attach = func(context.Context) (map[string]string, func(), error) { return nil, nil, nil }
 			}
-			_, err := s.Snapshot(ctx, files)
+			_, err := s.SnapshotWith(ctx, attach)
 			return err
 		}},
 		{"drain", pick(opts.Drain, time.Minute), s.drainAll},
@@ -131,6 +121,7 @@ func (s *Stack) RunMaintenance(ctx context.Context, opts MaintenanceOptions) err
 	// Tasks that also run when asked, before their time.
 	asked := map[string]<-chan struct{}{
 		"rebalance": s.Redundancy.AutoRebalanceChecks(), // an account ticked for it
+		"snapshot":  s.snapWanted,                       // a new journal epoch (ADR-0066)
 	}
 
 	var wg sync.WaitGroup

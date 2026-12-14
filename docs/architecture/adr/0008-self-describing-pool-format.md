@@ -1,6 +1,9 @@
 # ADR-0008: A self-describing pool format
 
-**Status:** Accepted — 2026-11-26. Supersedes the object naming in ADR-0005.
+**Status:** Accepted — 2026-11-26. Supersedes the object naming in
+ADR-0005. Amended by ADR-0066: a pool also holds batches of changes,
+`td/<pool>/j/<epoch>/<number>`, and a snapshot a part named `journal`
+saying which follow it.
 
 ## Context
 

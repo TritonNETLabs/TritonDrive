@@ -3,7 +3,9 @@
 **Status:** Accepted — 2026-12-14. Amends ADR-0037 (a stripe with no other
 failure domain is no longer stored without a resting account's shard) and
 ADR-0041 (a shard refused for rate with nowhere else to go no longer
-leaves the block short: the write waits for the rest, then fails).
+leaves the block short: the write waits for the rest, then fails). Amended
+by ADR-0066: while changes go up as they are made, a write also needs as
+many accounts taking uploads as each batch goes to.
 
 ## Context
 

@@ -29,7 +29,8 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/crypto/keys"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
-	_ "github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
+	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore/sqlitesystem" // the default system store driver
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
 
@@ -264,8 +265,15 @@ func Open(ctx context.Context, cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("server: %w", err)
 	}
-	sys, err := systemstore.Open(ctx, cfg.Database, Location(cfg.DataDir, cfg.DatabaseURL, "system"))
+	sysPath := Location(cfg.DataDir, cfg.DatabaseURL, "system")
+	if fileDatabases(cfg) {
+		// The pool's journal keeps the changes to what an import merges
+		// (ADR-0066).
+		sqlitedb.Watched(sysPath, sqlitesystem.MergedTables...)
+	}
+	sys, err := systemstore.Open(ctx, cfg.Database, sysPath)
 	if err != nil {
+		sqlitedb.Unwatch(sysPath)
 		return nil, fmt.Errorf("server: %w", err)
 	}
 	m := cfg.Metrics
@@ -345,7 +353,16 @@ func (s *Server) Close() error {
 	s.fsMu.Unlock()
 	s.access.changed()
 	errs = append(errs, s.sys.Close())
+	sqlitedb.Unwatch(s.location("metadata"))
+	sqlitedb.Unwatch(s.location("system"))
 	return errors.Join(errs...)
+}
+
+// fileDatabases reports whether the system store and namespace are SQLite
+// files in the data directory: only then does the pool's journal keep
+// their changes (ADR-0066).
+func fileDatabases(cfg Config) bool {
+	return (cfg.Database == "" || cfg.Database == "sqlite") && cfg.DatabaseURL == ""
 }
 
 // now is the configured clock.

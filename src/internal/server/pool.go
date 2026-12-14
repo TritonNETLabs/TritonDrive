@@ -22,6 +22,7 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/dbdriver"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/observability"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/server/systemstore"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 )
@@ -248,6 +249,7 @@ func (s *Server) stackConfig(ctx context.Context, name string, members []account
 		WrapPlacements: s.metrics.Placements,
 		Traffic:        s.metrics.Daily,
 		Reserve:        redundancy.DefaultReserve,
+		OpenRecords:    s.sealer.OpenBytes,
 	}
 	if s.cfg.CacheBytes > 0 {
 		cfg.Cache = &cache.Options{Dir: s.path("cache"), MaxBytes: s.cfg.CacheBytes}
@@ -306,6 +308,9 @@ func (s *Server) openFS(ctx context.Context) error {
 	var wlog *vfs.LogOptions
 	if s.cfg.WriteLog && s.cfg.CacheBytes > 0 {
 		wlog = &vfs.LogOptions{Dir: s.path("writelog")}
+	}
+	if fileDatabases(s.cfg) {
+		sqlitedb.Watched(s.location("metadata")) // for the pool's journal (ADR-0066)
 	}
 	f, err := vfs.Open(ctx, vfs.Options{
 		MetaPath:    s.location("metadata"),
@@ -546,10 +551,14 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 	go func() {
 		defer close(m.done)
 		var wg sync.WaitGroup
-		wg.Add(6)
+		wg.Add(7)
 		go func() {
 			defer wg.Done()
 			s.snapshotLoop(ctx)
+		}()
+		go func() {
+			defer wg.Done()
+			s.runJournal(ctx, st)
 		}()
 		go func() {
 			defer wg.Done()
@@ -582,6 +591,84 @@ func (s *Server) startMaintenance(st *stack.Stack) {
 		wg.Wait()
 	}()
 	s.maint = m
+}
+
+// journalEvery is how often the journal sends the changes made; zero is
+// Layer 1's default. A variable for the tests.
+var journalEvery time.Duration
+
+// runJournal keeps the pool's journal (ADR-0066) until ctx is done:
+// every change to the pool's records goes to the accounts within seconds.
+func (s *Server) runJournal(ctx context.Context, st *stack.Stack) {
+	if !fileDatabases(s.cfg) {
+		return
+	}
+	var mu sync.Mutex
+	var last string
+	var lastAt time.Time
+	warn := func(msg string, err error) {
+		// Once a minute while the same thing goes wrong.
+		mu.Lock()
+		defer mu.Unlock()
+		if e := err.Error(); e != last || s.now().Sub(lastAt) >= time.Minute {
+			last, lastAt = e, s.now()
+			s.log.Warn(msg, "err", err)
+		}
+	}
+	opts := stack.JournalOptions{
+		Every: journalEvery,
+		Sources: []stack.JournalSource{
+			{Part: "metadata", Watch: sqlitedb.Watched(s.location("metadata"))},
+			{Part: "system", Watch: sqlitedb.Watched(s.location("system"))},
+		},
+		Seal:     s.sealer.SealBytes,
+		Profiles: s.volumeProfiles,
+		OnError: func(err error) {
+			warn("keeping the pool's changes in its accounts failed", err)
+		},
+	}
+	// A new or imported pool's namespace opens after its maintenance
+	// starts: the journal starts once it is open, and again if it stops.
+	wait := 50 * time.Millisecond
+	for {
+		if _, err := s.FS(); err == nil {
+			err := st.RunJournal(ctx, opts)
+			if ctx.Err() != nil {
+				return
+			}
+			warn("the pool's changes reach its accounts only with each snapshot", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, 5*time.Second)
+	}
+}
+
+// volumeProfiles names the profiles the pool's volumes use: the journal's
+// batches outlast what the strongest of them does (ADR-0066).
+func (s *Server) volumeProfiles(ctx context.Context) ([]string, error) {
+	f, err := s.FS()
+	if err != nil {
+		return nil, err
+	}
+	vs, err := f.Volumes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range vs {
+		p := v.Profile
+		if p == "" {
+			p = defaultProfile
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) stopMaintenance() {
@@ -649,17 +736,9 @@ func (s *Server) snapshot(ctx context.Context) error {
 	if st == nil {
 		return ErrNoPool
 	}
-	// From the namespace's copy until Snapshot has uploaded every block
-	// waiting after a sync, no waiting block may be held back: the copy may
-	// name it (ADR-0035).
-	release := st.HoldCancels()
-	defer release()
-	files, cleanup, err := s.attachments(ctx)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if _, err = st.Snapshot(ctx, files); err != nil {
+	// The copies are taken inside the snapshot, in step with the pool's
+	// journal (ADR-0066), and no block they name is held back (ADR-0035).
+	if _, err := st.SnapshotWith(ctx, s.attachments); err != nil {
 		return err
 	}
 	// Key slot changes the pool's copy missed (ADR-0044).
@@ -1219,6 +1298,46 @@ type PoolStatus struct {
 	// Blocked lists the profiles volumes use whose new data can't be
 	// saved now: fewer accounts take uploads than they need (ADR-0065).
 	Blocked []BlockedProfile `json:"blocked,omitempty"`
+	// Changes is the journal: changes to the records reach the accounts
+	// as they are made (ADR-0066). Nil when it does not run.
+	Changes *ChangesStatus `json:"changes,omitempty"`
+}
+
+// ChangesStatus is the pool's journal at a glance (ADR-0066).
+type ChangesStatus struct {
+	// Saving: changes go to the accounts within seconds. False until the
+	// first snapshot after the node starts.
+	Saving bool `json:"saving"`
+	// Copies is how many accounts each change goes to.
+	Copies int `json:"copies"`
+	// Since is when the oldest change not yet in the accounts was made;
+	// omitted when every change is there.
+	Since *time.Time `json:"since,omitempty"`
+	// LastSaved is when changes last reached the accounts.
+	LastSaved *time.Time `json:"last_saved,omitempty"`
+	// Error says why the changes waiting have not gone up, once tried.
+	Error string `json:"error,omitempty"`
+}
+
+func changesStatus(j *stack.JournalStatus) *ChangesStatus {
+	if j == nil {
+		return nil
+	}
+	c := &ChangesStatus{Saving: j.Active, Copies: j.Copies, Error: j.Error}
+	switch {
+	case !j.Since.IsZero():
+		t := j.Since
+		c.Since = &t
+	case j.Pending:
+		// Made since the last cycle, which notices them within seconds.
+		t := time.Now()
+		c.Since = &t
+	}
+	if !j.LastSaved.IsZero() {
+		t := j.LastSaved
+		c.LastSaved = &t
+	}
+	return c
 }
 
 // BlockedProfile is a profile that volumes use and too few accounts take
@@ -1316,6 +1435,7 @@ func (s *Server) PoolStatus(ctx context.Context) (PoolStatus, error) {
 	}
 	ps.Blocks, ps.LogicalBytes, ps.DegradedBlocks, ps.LostBlocks = full.Blocks, full.LogicalBytes, full.DegradedBlocks, full.LostBlocks
 	ps.RepairQueue, ps.LastSnapshot = full.RepairQueueDepth, full.LastSnapshot
+	ps.Changes = changesStatus(full.Records)
 	ps.Space = spaceOf(full.Balance, full.Rebalance)
 	ps.Packs = &PackStatus{On: s.cfg.Pack && s.cfg.CacheBytes > 0, Packs: full.Packs, Pieces: full.Pieces,
 		Bytes: full.PackBytes, LiveBytes: full.PieceBytes}
@@ -1468,6 +1588,24 @@ type ImportReport struct {
 	Users    int        `json:"users"`
 	Orphans  int        `json:"orphans_deleted"`
 	Snapshot *time.Time `json:"snapshot,omitempty"`
+	// Changes are the changes made after the snapshot that came back
+	// from the pool's journal (ADR-0066); nil when it kept none.
+	Changes *ImportedChanges `json:"changes,omitempty"`
+}
+
+// ImportedChanges says how far the journal brought an import past its
+// snapshot.
+type ImportedChanges struct {
+	// Batches counts the batches of changes applied; Through is when the
+	// last was made: the pool is as it was then.
+	Batches int       `json:"batches"`
+	Through time.Time `json:"through"`
+	// Stopped says why later changes could not be brought back, if any
+	// were found.
+	Stopped string `json:"stopped,omitempty"`
+	// Failed names records left as the snapshot had them: "metadata"
+	// (volumes and files), "system" (users and shares).
+	Failed []string `json:"failed,omitempty"`
 }
 
 // ImportPool adopts an existing pool from the named accounts: its blocks,
@@ -1561,9 +1699,18 @@ func (s *Server) importPool(ctx context.Context, poolID string, accounts []strin
 		}
 		return dst, true, nil
 	}
+	// The changes made after the snapshot, as far as the journal kept
+	// them, go on each record before it is used (ADR-0066). One that
+	// cannot take them stays as the snapshot had it.
+	apply := func(part, path string) {
+		if err := ir.ApplyJournal(ctx, part, path); err != nil {
+			s.log.Warn("bringing back the changes made after the pool's last snapshot failed", "records", part, "err", err)
+		}
+	}
 	if snap, ok, err := restore("metadata"); err != nil {
 		return fail(err)
 	} else if ok {
+		apply("metadata", snap)
 		if err := nsDriver.Install(ctx, s.location("metadata"), snap); err != nil {
 			return fail(err)
 		}
@@ -1571,6 +1718,12 @@ func (s *Server) importPool(ctx context.Context, poolID string, accounts []strin
 	sysPath, gotSystem, err := restore("system")
 	if err != nil {
 		return fail(err)
+	}
+	if gotSystem {
+		apply("system", sysPath)
+	}
+	if j := ir.Journal; j != nil {
+		rep.Changes = &ImportedChanges{Batches: j.Batches, Through: j.Through, Stopped: j.Stopped, Failed: j.Failed}
 	}
 	if unlocked != nil {
 		if err := s.cfg.Keeper.Adopt(unlocked); err != nil {

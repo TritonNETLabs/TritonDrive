@@ -54,6 +54,9 @@ type DB struct {
 	base   string // DSN without the per-pool settings
 	w, r   *sql.DB
 	ws, rs *stmtCache
+	watch  *Watch // nil when not watched
+	// cutReader is the watch's own read connection (Watch.Cut).
+	cutReader *sql.DB
 }
 
 // stmtCache keeps prepared statements for one pool, so SQLite parses each
@@ -140,8 +143,11 @@ func Open(path string, opts ...Options) (*DB, error) {
 		"&_pragma=foreign_keys(ON)" +
 		"&_pragma=synchronous(" + o.Sync + ")"
 	// The writer opens first and switches the file to WAL; readers inherit
-	// the journal mode from the file.
-	w, err := sql.Open("sqlite", base+"&_pragma=journal_mode(WAL)&_txlock=immediate")
+	// the journal mode from the file. A watched database's writer
+	// connections report every change (Watch).
+	wdsn := base + "&_pragma=journal_mode(WAL)&_txlock=immediate"
+	watch := watchFor(path, wdsn)
+	w, err := sql.Open("sqlite", wdsn)
 	if err != nil {
 		return nil, fmt.Errorf("sqlitedb: open %s: %w", path, err)
 	}
@@ -165,7 +171,21 @@ func Open(path string, opts ...Options) (*DB, error) {
 		w.Close()
 		return nil, fmt.Errorf("sqlitedb: open %s: %w", path, err)
 	}
-	return &DB{path: path, base: base, w: w, r: r, ws: newStmtCache(w), rs: newStmtCache(r)}, nil
+	d := &DB{path: path, base: base, w: w, r: r, ws: newStmtCache(w), rs: newStmtCache(r), watch: watch}
+	if watch != nil {
+		cr, err := sql.Open("sqlite", base+"&_pragma=query_only(true)")
+		if err != nil {
+			r.Close()
+			w.Close()
+			return nil, fmt.Errorf("sqlitedb: open %s: %w", path, err)
+		}
+		cr.SetMaxOpenConns(1)
+		cr.SetMaxIdleConns(1)
+		cr.SetConnMaxIdleTime(0)
+		d.cutReader = cr
+		watch.attach(d, wdsn)
+	}
+	return d, nil
 }
 
 // Path returns the database file's path.
@@ -173,9 +193,14 @@ func (d *DB) Path() string { return d.path }
 
 // Close closes both pools.
 func (d *DB) Close() error {
+	var cerr error
+	if d.watch != nil {
+		d.watch.detach(d)
+		cerr = d.cutReader.Close()
+	}
 	d.rs.close()
 	d.ws.close()
-	return errors.Join(d.r.Close(), d.w.Close())
+	return errors.Join(d.r.Close(), d.w.Close(), cerr)
 }
 
 // Writer returns the writer pool, for statements that write and return

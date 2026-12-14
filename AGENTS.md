@@ -260,6 +260,20 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `ProfileStatus` gives `WriteQuorum` and `Taking`; the pool status lists
   `blocked` profiles a volume uses, health "attention", a pool page banner
   and a `saving-blocked` warning after 10 minutes.
+- **Changes as they are made** (ADR-0066): `sqlitedb.Watched` names a
+  database before it opens; a pre-update hook records the keys each write
+  touches, and `Watch.Cut` reads those rows as they are (`sqlitedb.Apply`
+  replays them). `stack.RunJournal`, every 5 s: cut Layer 3's databases,
+  `Cache.Settle` the waiting blocks, cut the placements, seal, upload to
+  `RecordCopies` failure domains (`Store.PutRecord`) as
+  `td/<pool>/j/<epoch>/<n>`. Epochs start with a snapshot
+  (`SnapshotWith`, its `journal` part); import applies the batches up to
+  the first gap (`ImportReport.Journal`, `ApplyJournal`). While it runs,
+  `storeAs` needs `recordNeed` domains taking uploads. The server watches
+  `system.db` (`sqlitesystem.MergedTables`) and `metadata.db`, starts the
+  journal once the namespace is open, shows `changes` and alerts after
+  10 minutes waiting. Watched conformance runs (`watchtest.Check`) replay
+  every suite row for row.
 - **Locks that last, NFS locks, changes told** (ADR-0030): adapters save
   the locks that should outlive a restart through `adapter.LockKeeper`
   (the server writes them behind into systemstore's `locks` table, schema

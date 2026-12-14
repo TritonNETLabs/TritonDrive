@@ -9,7 +9,8 @@
 //	                           checksummed, replicated to every backend
 //
 // Both are replicated to every backend, like the labels ZFS writes to every
-// disk: any surviving account is enough to find and restore the pool.
+// disk: any surviving account is enough to find and restore the pool. The
+// changes made since a snapshot follow it in the journal (journal.go).
 package pool
 
 import (

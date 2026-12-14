@@ -447,6 +447,21 @@ export interface PoolStatus {
   space?: Space;
   /** Profiles volumes use whose new files can't be saved now: too few accounts take uploads (ADR-0065). */
   blocked?: BlockedProfile[];
+  /** The pool's journal: changes reach the accounts within seconds (ADR-0066). */
+  changes?: ChangesStatus;
+}
+
+/** ChangesStatus says whether the latest changes are in the accounts yet (ADR-0066). */
+export interface ChangesStatus {
+  /** Changes go up as they are made; false until the first snapshot after the node starts. */
+  saving: boolean;
+  /** How many accounts each change goes to. */
+  copies: number;
+  /** When the oldest change still only on this node was made; unset when every change is in. */
+  since?: string;
+  last_saved?: string;
+  /** Why the waiting changes have not gone up, once tried. */
+  error?: string;
 }
 
 /** BlockedProfile is a profile too few accounts take uploads for: writes to its volumes fail until more do (ADR-0065). */
@@ -695,6 +710,19 @@ export interface ImportReport {
   users: number;
   orphans_deleted: number;
   snapshot?: string;
+  /** The changes made after the snapshot that came back (ADR-0066). */
+  changes?: ImportedChanges;
+}
+
+/** ImportedChanges says how far the journal brought an import past its snapshot (ADR-0066). */
+export interface ImportedChanges {
+  batches: number;
+  /** The pool is as it was then. */
+  through: string;
+  /** Why later changes could not be read, if any were found. */
+  stopped?: string;
+  /** Records left as the snapshot had them: "metadata" (volumes and files), "system" (users and shares). */
+  failed?: string[];
 }
 
 export interface Volume {

@@ -480,6 +480,17 @@ type ImportReport struct {
 	Users    int        `json:"users"`
 	Orphans  int        `json:"orphans_deleted"`
 	Snapshot *time.Time `json:"snapshot"`
+	// Changes is how far the batches of changes brought the import past
+	// its snapshot (ADR-0066).
+	Changes *ImportedChanges `json:"changes"`
+}
+
+// ImportedChanges is how far an import got past its snapshot.
+type ImportedChanges struct {
+	Batches int       `json:"batches"`
+	Through time.Time `json:"through"`
+	Stopped string    `json:"stopped"`
+	Failed  []string  `json:"failed"`
 }
 
 // BootstrapImport sets a new machine up as the operations guide has it

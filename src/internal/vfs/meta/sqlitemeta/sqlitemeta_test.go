@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb/watchtest"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/metatest"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs/meta/sqlitemeta"
@@ -21,6 +22,22 @@ func TestConformance(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		return s
+	})
+}
+
+// TestConformanceWatched runs the suite with every change watched and cut
+// all the while, as a pool's journal does (ADR-0066): the changes must
+// rebuild the namespace row for row.
+func TestConformanceWatched(t *testing.T) {
+	metatest.Run(t, func(t *testing.T, opts meta.Options) meta.Store {
+		path := filepath.Join(t.TempDir(), "meta.db")
+		start := watchtest.Check(t, path)
+		s, err := sqlitemeta.Open(ctx, path, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start()
 		return s
 	})
 }

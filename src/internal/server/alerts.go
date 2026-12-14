@@ -47,6 +47,10 @@ const (
 	alertSettle = 10 * time.Minute
 )
 
+// changesLate is how long changes may wait on this machine for the
+// accounts before it is urgent (ADR-0066); a variable for the tests.
+var changesLate = 10 * time.Minute
+
 // alertEvery is how often the alerts are checked.
 var alertEvery = time.Minute
 
@@ -606,6 +610,18 @@ func (s *Server) alertConditions(ctx context.Context, known map[string]*alertPro
 				"They're what brings the pool back on a new machine. Check the accounts on the Pool page.",
 				every(s.cfg.SnapshotEvery), lasted(now.Sub(last))),
 			fixed: "The pool's records are saved again"})
+	}
+	// Measured on the journal's own clock: how long changes have really
+	// waited (ADR-0066).
+	if c := ps.Changes; c != nil && c.Since != nil {
+		if waited := time.Since(*c.Since); waited >= changesLate {
+			add(alertCond{key: "changes", kind: "changes", urgent: true, page: "pool",
+				title: "Recent changes are only on this machine",
+				text: fmt.Sprintf("Changes to files, shares and users from the last %s haven't reached your accounts. "+
+					"If this machine were lost, they would be lost too. TritonDrive keeps trying. Check the accounts on the Pool page.",
+					lasted(waited)),
+				fixed: "Recent changes reach your accounts again"})
+		}
 	}
 
 	accountTrouble := false

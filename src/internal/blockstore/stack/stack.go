@@ -26,6 +26,7 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/cache"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/pool"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/redundancy"
+	"github.com/TritonNETLabs/TritonDrive/src/internal/sqlitedb"
 )
 
 // Config describes a pool.
@@ -79,6 +80,10 @@ type Config struct {
 	// in Backends.
 	Traffic redundancy.Traffic
 	Reserve func(total int64) int64
+
+	// OpenRecords opens the journal's sealed batches (JournalOptions.Seal)
+	// on Import. Nil: Import restores the snapshot alone (ADR-0066).
+	OpenRecords func(ctx context.Context, sealed []byte) ([]byte, error)
 }
 
 // snapshotFlushWait bounds how long a snapshot waits for the cache's
@@ -111,6 +116,21 @@ type Stack struct {
 	defaultPr  string
 	placements redundancy.DurablePlacementStore
 	snapMu     sync.Mutex
+
+	// The journal while it runs (ADR-0066), and its asks for a snapshot,
+	// which maintenance takes.
+	jmu        sync.Mutex
+	jr         *journal
+	snapWanted chan struct{}
+}
+
+// watchPlacements has the changes to the placement database watched, for
+// the journal (ADR-0066): it must be called before the database opens.
+// Only the SQLite driver keeps its placements in a file to watch.
+func watchPlacements(cfg Config) {
+	if cfg.PlacementDriver == "" || cfg.PlacementDriver == "sqlite" {
+		sqlitedb.Watched(cfg.PlacementDB)
+	}
 }
 
 // placementDriver returns the configured placement driver.
@@ -168,6 +188,7 @@ func Create(ctx context.Context, cfg Config, backends []backend.Backend) (*Stack
 	if err != nil {
 		return nil, err
 	}
+	watchPlacements(cfg)
 	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, fmt.Errorf("layer 1: %w", err)
@@ -215,6 +236,7 @@ func Open(ctx context.Context, cfg Config, backends []backend.Backend) (*Stack, 
 	if ok, err := drv.Exists(ctx, cfg.PlacementDB); err != nil || !ok {
 		return nil, fmt.Errorf("layer 1: no placement database at %s; use Create or Import (%v)", cfg.PlacementDB, err)
 	}
+	watchPlacements(cfg)
 	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, fmt.Errorf("layer 1: %w", err)
@@ -245,6 +267,12 @@ type ImportReport struct {
 	// Attachments names the snapshot parts other than the placement
 	// database, for Layer 3 to fetch with RestoreAttachment.
 	Attachments []string
+	// Journal is what Import made of the changes after the snapshot
+	// (ADR-0066): nil when the snapshot names no journal, or Config has no
+	// OpenRecords. Layer 3 applies its parts' with ApplyJournal.
+	Journal *JournalReport
+
+	batches []*batch
 }
 
 // Import brings an existing pool onto new hardware from the cloud alone:
@@ -289,16 +317,30 @@ func Import(ctx context.Context, cfg Config, backends []backend.Backend, poolID 
 		if err := vault.RestorePart(ctx, *sb.Snapshot, "placements", tmp); err != nil {
 			return nil, rep, fmt.Errorf("layer 1: import: %w", err)
 		}
+		// The changes made after the snapshot, as far as they reached the
+		// accounts (ADR-0066). Whatever goes wrong with them, the snapshot
+		// alone still imports.
+		if cfg.OpenRecords != nil {
+			rep.Journal, rep.batches = importJournal(ctx, vault, *sb.Snapshot, dir, cfg.OpenRecords)
+			if err := rep.ApplyJournal(ctx, "placements", tmp); err != nil {
+				// Then no part takes the changes: Layer 3's records would
+				// name blocks the placements lack. Blocks stored since are
+				// found by the scan below, and left to Layer 3.
+				rep.Journal.Stopped, rep.Journal.Batches, rep.Journal.Through = err.Error(), 0, sb.Snapshot.Taken
+				rep.batches = nil
+			}
+		}
 		if err := drv.Install(ctx, cfg.PlacementDB, tmp); err != nil {
 			return nil, rep, fmt.Errorf("layer 1: import: %w", err)
 		}
 		rep.Snapshot = sb.Snapshot
 		for _, p := range sb.Snapshot.Parts {
-			if p.Name != "placements" {
+			if p.Name != "placements" && p.Name != journalPart {
 				rep.Attachments = append(rep.Attachments, p.Name)
 			}
 		}
 	}
+	watchPlacements(cfg)
 	pl, err := drv.Open(ctx, cfg.PlacementDB)
 	if err != nil {
 		return nil, rep, fmt.Errorf("layer 1: %w", err)
@@ -378,6 +420,7 @@ func assemble(ctx context.Context, cfg Config, backends []backend.Backend, pl re
 	s := &Stack{
 		BlockStore: red, PoolID: poolID, Name: name, Backends: backends, Redundancy: red,
 		Vault: pool.NewVault(poolID, backends), cfg: cfg, profiles: profiles, defaultPr: def, placements: pl,
+		snapWanted: make(chan struct{}, 1),
 	}
 	if cfg.Cache != nil {
 		c, err := cache.New(*cfg.Cache, red)
@@ -507,17 +550,61 @@ func (s *Stack) ReadKeys(ctx context.Context) (gen uint64, raw []byte, err error
 
 // ---- Snapshots -------------------------------------------------------------
 
+// Attach captures Layer 3's databases for a snapshot: snapshot part name
+// to local file, and a cleanup for once the snapshot is done.
+type Attach func(ctx context.Context) (files map[string]string, cleanup func(), err error)
+
 // Snapshot takes a metadata snapshot: a consistent copy of the placement
 // database plus attachments -- name to local file, such as Layer 3's own
 // database -- compressed and replicated to every backend, then recorded in a
 // new superblock generation. Layer 3 must capture its attachments before
 // calling, so they never refer to a block the placement copy lacks.
-// Snapshots beyond KeepSnapshots are deleted.
+// Snapshots beyond KeepSnapshots are deleted. A snapshot taken so names no
+// journal (ADR-0066); SnapshotWith takes one that does.
 func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (pool.SnapshotRef, error) {
+	return s.snapshot(ctx, func(context.Context) (map[string]string, func(), error) { return attachments, nil, nil }, false)
+}
+
+// SnapshotWith takes a metadata snapshot as Snapshot does, with attach
+// capturing Layer 3's databases at the right moment: inside a cycle of
+// the journal, if one runs, so the snapshot names the batches that follow
+// it (ADR-0066). It holds back cancels from the copies until the blocks
+// they name are uploaded (ADR-0035).
+func (s *Stack) SnapshotWith(ctx context.Context, attach Attach) (pool.SnapshotRef, error) {
+	return s.snapshot(ctx, attach, true)
+}
+
+func (s *Stack) snapshot(ctx context.Context, attach Attach, journaled bool) (pool.SnapshotRef, error) {
 	s.snapMu.Lock()
 	defer s.snapMu.Unlock()
-	if _, clash := attachments["placements"]; clash {
-		return pool.SnapshotRef{}, fmt.Errorf("layer 1: attachment name %q is reserved", "placements")
+	// The copies may name blocks waiting after a sync; none may be held
+	// back before the snapshot uploads them (ADR-0035).
+	release := s.HoldCancels()
+	defer release()
+	var j *journal
+	var sc *snapCycle
+	if journaled {
+		if j = s.journal(); j != nil {
+			sc = j.beginSnapshot(ctx)
+		}
+	}
+	ended := false
+	defer func() {
+		if sc != nil && !ended {
+			sc.abort()
+		}
+	}()
+	files, cleanup, err := attach(ctx)
+	if err != nil {
+		return pool.SnapshotRef{}, err
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	for _, reserved := range []string{"placements", journalPart} {
+		if _, clash := files[reserved]; clash {
+			return pool.SnapshotRef{}, fmt.Errorf("layer 1: attachment name %q is reserved", reserved)
+		}
 	}
 	// Blocks the attachments name may still be journalled in the cache --
 	// small blocks waiting for a pack (ADR-0022). Upload them first, so the
@@ -531,6 +618,9 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 			return pool.SnapshotRef{}, fmt.Errorf("layer 1: snapshot: blocks waiting to upload: %w", err)
 		}
 	}
+	if sc != nil {
+		sc.afterFlush(ctx)
+	}
 	// What follows is the snapshot itself: upkeep (ADR-0037).
 	ctx = backend.WithUpkeep(ctx)
 	dir, err := os.MkdirTemp(s.cfg.workDir(), ".snapshot-")
@@ -543,8 +633,20 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 		return pool.SnapshotRef{}, err
 	}
 	parts := map[string]string{"placements": db}
-	for name, path := range attachments {
+	for name, path := range files {
 		parts[name] = path
+	}
+	var jref *pool.JournalRef
+	if sc != nil {
+		ended = true
+		if jref = sc.finish(ctx); jref != nil {
+			path := filepath.Join(dir, journalPart+".json")
+			raw, _ := json.Marshal(jref)
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				return pool.SnapshotRef{}, err
+			}
+			parts[journalPart] = path
+		}
 	}
 
 	gen := s.nextGeneration(ctx)
@@ -555,6 +657,17 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 	if err := s.writeSuperblock(ctx, &ref); err != nil {
 		s.Vault.DeleteSnapshot(context.WithoutCancel(ctx), ref)
 		return pool.SnapshotRef{}, fmt.Errorf("layer 1: snapshot: %w", err)
+	}
+	if jref != nil {
+		// The batches from jref on follow this snapshot; no earlier one,
+		// and no other epoch's, is needed any more. Best effort: those
+		// left are deleted after the next snapshot.
+		j.committed(*jref)
+		if _, err := s.Vault.PruneJournal(ctx, func(epoch string, seq uint64) bool {
+			return epoch == jref.Epoch && seq >= jref.From
+		}); err != nil && j.opts.OnError != nil {
+			j.opts.OnError(fmt.Errorf("journal: deleting old batches: %w", err))
+		}
 	}
 
 	keep := s.cfg.KeepSnapshots
@@ -571,6 +684,27 @@ func (s *Stack) Snapshot(ctx context.Context, attachments map[string]string) (po
 		return ref, err
 	}
 	return ref, nil
+}
+
+// snapshotJournal reads where the journal following snap begins, if snap
+// names one.
+func snapshotJournal(ctx context.Context, vault *pool.Vault, snap pool.SnapshotRef, dir string) (pool.JournalRef, bool, error) {
+	var ref pool.JournalRef
+	if _, ok := snap.Part(journalPart); !ok {
+		return ref, false, nil
+	}
+	path := filepath.Join(dir, journalPart+".json")
+	if err := vault.RestorePart(ctx, snap, journalPart, path); err != nil {
+		return ref, false, err
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ref, false, err
+	}
+	if err := json.Unmarshal(raw, &ref); err != nil {
+		return ref, false, fmt.Errorf("the snapshot's journal: %w", err)
+	}
+	return ref, true, nil
 }
 
 // LatestSnapshot returns the newest snapshot this pool recorded, or nil.
@@ -597,6 +731,8 @@ type Status struct {
 	Cache                *cache.Stats // nil without a cache
 	SuperblockGeneration uint64
 	LastSnapshot         *time.Time
+	// Records is the journal (ADR-0066); nil while none runs.
+	Records *JournalStatus
 }
 
 // Status reports the pool's state without contacting any provider.
@@ -617,6 +753,7 @@ func (s *Stack) Status(ctx context.Context) (Status, error) {
 		t := snap.Taken
 		st.LastSnapshot = &t
 	}
+	st.Records = s.JournalStatus()
 	return st, nil
 }
 
@@ -670,5 +807,6 @@ func (s *Stack) Close() error {
 		errs = append(errs, s.Cache.Close())
 	}
 	errs = append(errs, s.placements.Close())
+	sqlitedb.Unwatch(s.cfg.PlacementDB)
 	return errors.Join(errs...)
 }

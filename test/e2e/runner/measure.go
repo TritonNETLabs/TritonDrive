@@ -174,12 +174,26 @@ type poolState struct {
 		WaitingBlocks int   `json:"waiting_blocks"`
 		WaitingBytes  int64 `json:"waiting_bytes"`
 	} `json:"packs"`
+	// Changes is there while the records' changes go to the clouds as
+	// they are made (ADR-0066).
+	Changes *PoolChanges `json:"changes"`
+}
+
+// PoolChanges is whether the pool's latest changes are in the clouds yet
+// (ADR-0066).
+type PoolChanges struct {
+	Saving    bool       `json:"saving"`
+	Copies    int        `json:"copies"`
+	Since     *time.Time `json:"since"`
+	LastSaved *time.Time `json:"last_saved"`
+	Error     string     `json:"error"`
 }
 
 // Settle waits until nothing waits to go up to the clouds: no small block
-// waiting on TritonDrive's disk for its pack. Larger blocks go to the
-// clouds before a write is acknowledged (the cache writes through). It
-// returns how long that took.
+// waiting on TritonDrive's disk for its pack, and no change to the pool's
+// records only on its disk (ADR-0066). Larger blocks go to the clouds
+// before a write is acknowledged (the cache writes through). It returns
+// how long that took.
 func (b *Bench) Settle(ctx context.Context, within time.Duration) (time.Duration, error) {
 	start := time.Now()
 	for {
@@ -188,10 +202,12 @@ func (b *Bench) Settle(ctx context.Context, within time.Duration) (time.Duration
 		if err == nil {
 			if pool.Packs == nil {
 				err = fmt.Errorf("the pool is not open")
-			} else if pool.Packs.WaitingBlocks == 0 && pool.Packs.WaitingBytes == 0 {
-				return time.Since(start), nil
-			} else {
+			} else if pool.Packs.WaitingBlocks > 0 || pool.Packs.WaitingBytes > 0 {
 				err = fmt.Errorf("%d blocks, %d bytes, still only on TritonDrive's disk", pool.Packs.WaitingBlocks, pool.Packs.WaitingBytes)
+			} else if c := pool.Changes; c != nil && (!c.Saving || c.Since != nil) {
+				err = fmt.Errorf("changes to the records still only on TritonDrive's disk: %+v", *c)
+			} else {
+				return time.Since(start), nil
 			}
 		}
 		if time.Since(start) > within {

@@ -5,6 +5,8 @@ import {
   CircleCheck,
   CircleX,
   Clock,
+  CloudOff,
+  CloudUpload,
   Database,
   Gauge,
   Layers,
@@ -20,7 +22,19 @@ import {
   Undo2,
   Wrench,
 } from "lucide-react";
-import { api, type Account, type BlockedProfile, type FoundPool, type ImportReport, type Job, type PackStatus, type PoolStatus, type Profile } from "../api";
+import {
+  api,
+  type Account,
+  type BlockedProfile,
+  type ChangesStatus,
+  type FoundPool,
+  type ImportedChanges,
+  type ImportReport,
+  type Job,
+  type PackStatus,
+  type PoolStatus,
+  type Profile,
+} from "../api";
 import {
   Alert,
   Badge,
@@ -55,7 +69,7 @@ export function PackLine({ packs }: { packs: PackStatus }) {
   return (
     <p
       className="muted small row"
-      style={{ gap: 6, margin: "-4px 0 18px", flexWrap: "wrap" }}
+      style={{ gap: 6, margin: 0, flexWrap: "wrap" }}
       title="Files under 1 MB, and the ends of bigger ones, are stored together in packs of about 4 MB: fewer, larger uploads."
     >
       <Package size={14} aria-hidden />
@@ -68,6 +82,51 @@ export function PackLine({ packs }: { packs: PackStatus }) {
       </span>
     </p>
   );
+}
+
+/** changesLate is how long changes may wait on this node before it is a problem, as for the alert. */
+const changesLate = 10 * 60 * 1000;
+
+/** ChangesLine says whether the pool's latest changes are in its accounts yet (ADR-0066). */
+export function ChangesLine({ changes, now = Date.now() }: { changes: ChangesStatus; now?: number }) {
+  let text: string;
+  let late = false;
+  if (changes.since) {
+    late = now - new Date(changes.since).getTime() >= changesLate;
+    text = `Recent changes: some from ${agoInSentence(changes.since, now)} are only on this node, ${changes.error ? "the last try to send them failed" : "sending now"}`;
+  } else if (!changes.saving) {
+    text = "Recent changes: go with the next snapshot, then to your accounts within seconds";
+  } else {
+    text = `Recent changes: each goes to ${changes.copies} account${changes.copies === 1 ? "" : "s"} within seconds`;
+    if (changes.last_saved) text += ` · last sent ${agoInSentence(changes.last_saved, now)}`;
+  }
+  const Icon = late ? CloudOff : CloudUpload;
+  return (
+    <p
+      className={`small row ${late ? "" : "muted"}`}
+      style={{ gap: 6, margin: 0, flexWrap: "wrap", color: late ? "var(--warn-text)" : undefined }}
+      title={changes.error || "Changes to files, shares and users go to your accounts within seconds. A new machine can then bring the pool back as it was."}
+    >
+      <Icon size={14} aria-hidden />
+      <span>{text}</span>
+    </p>
+  );
+}
+
+/** importedChanges says how far an import got past its snapshot (ADR-0066). */
+export function importedChanges(c: ImportedChanges): string {
+  const parts: string[] = [];
+  if (c.batches > 0) parts.push(`Changes made after the last snapshot came back too, up to ${formatTime(c.through)}.`);
+  if (c.stopped) {
+    parts.push(
+      c.batches > 0
+        ? "Later changes could not be read."
+        : `Changes made after the last snapshot could not be read: the pool is as it was at ${formatTime(c.through)}.`,
+    );
+  }
+  const names: Record<string, string> = { metadata: "volumes and files", system: "users and shares" };
+  for (const f of c.failed ?? []) parts.push(`The changes to ${names[f] ?? f} could not be applied: they are as the snapshot had them.`);
+  return parts.join(" ");
 }
 
 /** Pool creates, imports and runs the storage pool. */
@@ -166,7 +225,12 @@ export function Pool({ onChange }: { onChange: () => void }) {
         <Stat icon={ShieldCheck} label="Last check" value={formatAgo(p.last_light_scrub)} hint={`Deep check ${agoInSentence(p.last_deep_scrub)}`} tone="neutral" />
         <Stat icon={Clock} label="Metadata snapshot" value={formatAgo(p.last_snapshot)} hint="lets the pool be imported elsewhere" tone="neutral" />
       </div>
-      {p.packs?.on && <PackLine packs={p.packs} />}
+      {(p.packs?.on || p.changes) && (
+        <div style={{ display: "grid", gap: 4, margin: "-4px 0 18px" }}>
+          {p.packs?.on && <PackLine packs={p.packs} />}
+          {p.changes && <ChangesLine changes={p.changes} />}
+        </div>
+      )}
 
       <div className="stack">
         {(p.lost_blocks ?? 0) > 0 && <LostFiles blocks={p.lost_blocks ?? 0} />}
@@ -557,6 +621,7 @@ function NoPool({ accounts, onCreated }: { accounts: Account[]; onCreated: () =>
       {report && (
         <Alert tone="ok" title={`Imported pool “${report.name}”.`} action={<Button size="sm" onClick={onCreated}>Continue</Button>}>
           {report.volumes} volumes, {report.shares} shares and {report.users} users restored.
+          {report.changes && ` ${importedChanges(report.changes)}`}
         </Alert>
       )}
       <ErrorBanner error={act.error} />
