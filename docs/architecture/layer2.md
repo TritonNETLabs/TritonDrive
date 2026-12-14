@@ -18,7 +18,7 @@ first sketch.
 | # | Requirement |
 | --- | --- |
 | L2-R1 | **Envelope encryption.** Each file gets a random 256-bit data key (DEK). The DEK is stored only wrapped by a key-encryption key (KEK), bound to its file key id. |
-| L2-R2 | **Framed AEAD.** File content is AES-256-GCM in 256 KiB wire frames (16-byte tag), a whole number of frames per block (16 → 4 MiB by default). Every frame is authenticated on its own, so any byte range can be read and verified without the rest of the file. |
+| L2-R2 | **Framed AEAD.** File content is AES-256-GCM in 256 KiB wire frames (16-byte tag), a whole number of frames per block (64 → 16 MiB by default; 16 → 4 MiB for small blocks and for files made before ADR-0071). Every frame is authenticated on its own, so any byte range can be read and verified without the rest of the file. |
 | L2-R3 | **Never reuse a nonce, even under copy-on-write.** Every block write uses a fresh key derived from the DEK and a random 256-bit salt; frame nonces are derived from the frame index and never stored. |
 | L2-R4 | **Detect every tampering a provider can do**: modified, truncated, extended, reordered or swapped frames; blocks moved between positions or files; and rollback to an older version of a block. |
 | L2-R5 | **Write** files streaming or in one call, into Layer 1, honouring the durability profile in the context and a hook that runs before every block is stored (Layer 3's pin, ADR-0009). |
@@ -42,9 +42,11 @@ frame(f)   = AES-256-GCM-Seal(K_b, nonce(f), plaintext_f, AAD(f))
 ```
 
 - **Geometry.** A frame is 256 KiB on the wire: 262,128 bytes of plaintext
-  plus a 16-byte tag. A block holds `BlockFrames` frames (default 16, so a full
-  block is exactly 4 MiB on the wire). Every block except a file's last holds
-  exactly `BlockFrames × 262,128` plaintext bytes, so offsets map to blocks and
+  plus a 16-byte tag. A block holds `BlockFrames` frames (default 64, so a full
+  block is exactly 16 MiB on the wire; small blocks 16, 4 MiB). Each file
+  records its own, so files of either size are read and written alike. Every
+  block except a file's last holds exactly `BlockFrames × 262,128` plaintext
+  bytes, so offsets map to blocks and
   frames by integer arithmetic. Only a block's last frame may be short.
 - **Why per-block keys.** Copy-on-write rewrites a block in place. With one
   key per file and nonces derived from the frame index, the rewrite would
@@ -66,7 +68,7 @@ frame(f)   = AES-256-GCM-Seal(K_b, nonce(f), plaintext_f, AAD(f))
 
 `FileMeta` is what Layer 3 stores per file version: format version, frame size,
 blocks-per-frame, plaintext size, the `FileKey` (key id, KEK id, wrapped DEK),
-and per block its id and salt (64 bytes per 4 MiB block). It has a compact,
+and per block its id and salt (64 bytes a block). It has a compact,
 versioned binary encoding with full validation. **It must be stored as
 trusted state**; it is integrity-critical but not secret (the DEK is wrapped).
 
@@ -82,6 +84,19 @@ under the call's. The version is returned once every block is stored; on
 a failure, the blocks stored, for the caller to release. `WriteAt` is
 `WriteBlocks` with one write, so a write over many blocks stores them at
 once too.
+
+## Block sizes (ADR-0071)
+
+A new file's blocks are 16 MiB (`Options.BlockFrames`, default 64 frames):
+a quarter of the requests, and on Google Drive a quarter of the files, of
+4 MiB blocks. Small blocks, 4 MiB (`Options.SmallBlockFrames`, default 16,
+or `BlockFrames` if fewer), are for files written in small scattered
+pieces or by several writers at once, where a big block would be stored
+again for each: `Engine.NewFile(ctx, block)` makes an empty file of either
+(`BlockPlainSize`, `SmallBlockPlainSize`), and Layer 3 chooses. A file
+keeps the blocks it was made with; those made before ADR-0071 have 4 MiB
+ones. Fetching ahead counts small blocks: `PrefetchBlocks` 4 is 16 MiB
+ahead, one block of a file of 16 MiB blocks.
 
 ## Reads and the ADR-0007 contract
 
@@ -168,6 +183,7 @@ mock providers.
 | `io.ReaderAt` semantics (EOF, offsets past the end) | `TestFileReadAtSemantics` |
 | Range reads fetch only the frames they need | `TestRangeReadFetchesOnlyNeededFrames` |
 | All-zero blocks become holes; holes read as zeros | `TestZeroBlocksBecomeHoles` |
+| Block sizes (ADR-0071): 16 MiB blocks by default, 4 MiB small ones; a new file of either, written, changed (one block of its size stored again) and read alike; sizes that are not whole frames, or too big, refused; fetching ahead as many bytes for either | `TestBlockSizesByDefault`, `TestNewFileBlockSizes`, `TestFetchAheadInBytes` |
 | Writes at once (ADR-0069): a write's blocks stored together, up to `ParallelPuts`; several writes the same as one after another, each block under its write's context; overlaps refused; a failure reports the blocks stored | `TestWriteBlocksStoresAtOnce`, `TestWriteBlocksAsOneAfterAnother`, `TestWriteBlocksRefusesOverlaps`, `TestWriteBlocksFailureReports` |
 | Any modified byte of a frame is detected | `TestTamperedFrameDetected` |
 | Frames bound to index, key id and block key | `TestFrameBinding` |
@@ -192,7 +208,7 @@ mock providers.
 | Format frozen by a known-answer test | `TestKnownAnswer` |
 | Metadata encoding round trip and rejection of malformed input | `TestFileMetaRoundTrip`, `TestFileMetaRejectsMalformed`, `FuzzDecodeFileMeta` |
 | Geometry arithmetic | `TestGeometry` |
-| Production geometry (256 KiB frames, 4 MiB blocks) | `TestProductionGeometry` |
+| Production geometry (256 KiB frames, 16 MiB blocks; 4 MiB small ones) | `TestProductionGeometry`, `TestGeometry` |
 | Concurrent reads and writes | `TestConcurrentReadsAndWrites` |
 | Cancelled contexts | `TestCancelledContext` |
 | Local KEK wrap/unwrap and tampering | `TestLocalWrapUnwrap` |

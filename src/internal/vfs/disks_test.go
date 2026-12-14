@@ -42,12 +42,12 @@ func randomBytes(r *rand.Rand, n int) []byte {
 	return b
 }
 
-// TestDiskPieceSize: a piece is a whole number of blocks and of sectors,
-// at least pieceBlocks blocks: 64 MiB pieces of 4 MiB blocks.
+// TestDiskPieceSize: a piece is a whole number of small blocks and of
+// sectors, at least pieceBlocks blocks: 64 MiB pieces of 4 MiB blocks.
 func TestDiskPieceSize(t *testing.T) {
 	x := newFixture(t)
 	v := x.volume("v", 0)
-	p, b := v.diskPieceSize(), x.fs.engine.BlockPlainSize()
+	p, b := v.diskPieceSize(), x.fs.engine.SmallBlockPlainSize()
 	if p%b != 0 || p%SectorSize != 0 || p/b < pieceBlocks {
 		t.Fatalf("piece %d bytes with %d-byte blocks", p, b)
 	}

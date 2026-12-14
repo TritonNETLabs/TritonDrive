@@ -123,7 +123,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   for requests at once on one file. `nfsv3.Server.Track` lets `Close`
   wait for them before committing open files.
 - **Disks over NVMe/TCP** (ADR-0056): `vfs/disks.go` keeps a disk as
-  pieces -- ordinary files of about 64 MiB -- in each volume's hidden
+  pieces -- ordinary files of about 64 MiB, of 4 MiB blocks
+  (`vfs.WithSmallBlocks`, ADR-0071) -- in each volume's hidden
   `.tritondrive-disks` area, reached only through `Volume.OpenDisk`;
   `adapter/nvme` is the NVMe/TCP target and discovery. It asks the
   control plane which disks a machine may use (`Server.HostDisks`,
@@ -332,7 +333,9 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   HTTP drivers watch their requests (`backend.Watch`): nothing moved for
   20 s is `ErrNoAnswer`, which `WithRetry` leaves to Layer 1. Inside the
   retries, `backend.LimitUploads` paces each account's uploads at once
-  (ADR-0069: 4, up to 16, halved by a refusal, retries first), and Drive
+  (ADR-0069: 4, up to 16, halved by a refusal, retries first) and, once it
+  refuses one, a second (ADR-0070: half what it took, at least one, a
+  provider's Retry-After holding them all), and Drive
   and OneDrive accounts have their own connections (`backend.Connections`,
   Drive's HTTP/1.1). A commit stores its blocks at once
   (`crypto.Engine.WriteBlocks`, `Options.ParallelPuts` 8). Refused

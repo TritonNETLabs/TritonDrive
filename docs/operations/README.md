@@ -1864,7 +1864,7 @@ restarts; speed tests are kept.
 **Reading over slow accounts.** A file read from start to end (a download,
 a copy, a video) has its next 16 MiB fetched into the cache in the
 background, so a slow account's response time is waited out once, not every
-4 MiB. Reads that jump around fetch only what they ask for. Folders of
+block. Reads that jump around fetch only what they ask for. Folders of
 small files are read a pack at a time ([Small files](#small-files)). Both
 need the cache. In Prometheus, `tritondrive_cache_events_total` with
 `event="ahead_used"` and `event="ahead_unused"` shows how much of what was
@@ -1872,15 +1872,21 @@ fetched ahead was read and how much was evicted unread. A high unused count
 means downloads are often stopped early, or the cache is too small for the
 number of files read at once.
 
-**Writing to slow accounts.** A file's blocks go up several at a time, up
-to 8, so a distant account's response time is waited out once for each
-32 MiB, not for each 4 MiB (ADR-0069). Each account takes so many uploads
+**Writing to slow accounts.** New files are stored in 16 MiB blocks, a
+quarter of the requests of the 4 MiB blocks of files made before
+(ADR-0071). Disks and S3 multipart uploads keep 4 MiB blocks, as they are
+written in small pieces. A file's blocks go up together, 32 MiB at a
+time, so a distant account's response time is waited out once for each
+32 MiB, not for each block (ADR-0069). Each account takes so many uploads
 at once: 4 at first, more while it takes them, to 16, and half as many
-when it says TritonDrive is sending too fast. `tritondrive_account_uploads_at_once`
-shows each account's. Google Drive takes about two new files a second per
-account; each piece of a block is one. On Drive, a big copy is therefore
-refused now and then, and saves of small files may slow to about a second
-meanwhile (see *How long it takes*, above).
+when it says TritonDrive is sending too fast. After that, its uploads are
+also kept to a pace a second, half what it took, growing again while it
+takes them (ADR-0070). `tritondrive_account_uploads_at_once` and
+`tritondrive_account_uploads_per_second` show each account's. Google
+Drive takes about two new files a second per account; each piece of a
+block is one. On Drive, a big copy is therefore refused now and then, and
+saves of small files may slow to about a second meanwhile (see *How long
+it takes*, above).
 
 ### Prometheus
 
@@ -1910,6 +1916,7 @@ start with `tritondrive_`:
 | `account_bytes_total` | `account`, `direction` | Bytes moved |
 | `account_stored_bytes`, `account_shards`, `account_available_bytes`, `account_healthy`, `account_draining` | `account` | The pool's use of each account |
 | `account_uploads_at_once` | `account` | How many uploads each account takes at once now: 4 to 16, halved when it refuses one for sending too fast (ADR-0069) |
+| `account_uploads_per_second` | `account` | How many uploads a second an account is kept to, after it refused some for sending too fast; absent while it is not (ADR-0070) |
 | `pool_up`, `pool_blocks`, `pool_logical_bytes`, `pool_degraded_blocks`, `pool_repair_queue_depth` | | Pool state |
 | `pool_last_snapshot_timestamp_seconds`, `pool_last_scrub_timestamp_seconds` | `kind` (light, deep) | Maintenance |
 | `pool_events_total` | `event` | Degraded writes, reconstructed reads, reads that waited for accounts refusing for rate (`throttled_read`, ADR-0041), corrupt shards, rebuilt and moved shards, unrecoverable blocks; packs written, purged and read whole (`pack_read_whole`), misses that took their piece from a whole read already running (`pack_read_shared`, ADR-0034), and pieces of a lost pack moved to a new one because they still read (`piece_rescued`, ADR-0063) |

@@ -20,7 +20,7 @@ func distantPool(t *testing.T, accounts int, settings map[string]string) (*Serve
 	t.Helper()
 	c := &clock{t: time.Now().UTC()}
 	cfg := testConfig(t, vfstest.Keys(t), t.TempDir(), c)
-	cfg.Crypto = crypto.Options{} // the real geometry: 4 MiB blocks
+	cfg.Crypto = crypto.Options{} // the real geometry: 16 MiB blocks
 	cfg.CacheBytes = 512 << 20
 	cfg.ExtraProviders = []Provider{slowMemory()}
 	s, err := Open(ctx, cfg)
@@ -50,9 +50,10 @@ func distantPool(t *testing.T, accounts int, settings map[string]string) (*Serve
 	return s, v, names
 }
 
-// TestBigFileGoesUpAtOnce: a 64 MiB file, 16 blocks, to accounts that take
-// half a second a request. One block after another, its blocks alone took
-// eight seconds; together, about two.
+// TestBigFileGoesUpAtOnce: a 64 MiB file to accounts that take half a
+// second a request. In 4 MiB blocks one after another, its blocks alone
+// took eight seconds; at once (ADR-0069), in 16 MiB blocks (ADR-0071),
+// about two.
 func TestBigFileGoesUpAtOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("measures time")
@@ -81,33 +82,61 @@ func TestBigFileGoesUpAtOnce(t *testing.T) {
 	}
 }
 
-// TestBigFileToBusyAccounts: accounts that take ten requests a second and
-// refuse the rest for rate. A big file's blocks rush them at first; each
-// account's uploads at once come down to what it takes, and a refused
-// upload's retry goes first, so the file saves and no account rests.
+// TestBigFileToBusyAccounts: accounts that take three requests a second,
+// about what Google Drive takes, and refuse the rest for rate. A big file's
+// blocks rush them at first; each account's uploads come down to what it
+// takes, at once (ADR-0069) and a second (ADR-0070), and a refused
+// upload's retry goes first, so the file saves and no account rests. With
+// uploads at once alone, accounts rested and most such files failed.
 func TestBigFileToBusyAccounts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes seconds")
 	}
-	s, v, _ := distantPool(t, 3, map[string]string{"latency": "200ms", "rate_limit": "10/1s"})
+	s, v, _ := distantPool(t, 3, map[string]string{"latency": "200ms", "rate_limit": "3/1s"})
 	data := make([]byte, 64<<20)
 	rand.Read(data)
+	rested := map[string]bool{}
+	stop, watched := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(100 * time.Millisecond):
+			}
+			accounts, _ := s.Accounts(ctx)
+			for _, a := range accounts {
+				if a.Rest != nil {
+					rested[a.Name] = true
+				}
+			}
+		}
+	}()
 	refusedBefore, start := s.metrics.UploadRefusals(), time.Now()
-	if err := v.WriteFile(ctx, "big", data, 0o644); err != nil {
-		t.Fatal(err)
+	err := v.WriteFile(ctx, "big", data, 0o644)
+	took := time.Since(start)
+	close(stop)
+	<-watched
+	if err != nil {
+		t.Fatalf("after %v: %v (rested: %v)", took, err, rested)
 	}
 	refused := s.metrics.UploadRefusals() - refusedBefore
-	t.Logf("64 MiB to accounts taking 10 requests a second: %v, %d uploads refused", time.Since(start).Round(time.Millisecond), refused)
+	t.Logf("64 MiB to accounts taking 3 requests a second: %v, %d uploads refused", took.Round(time.Millisecond), refused)
 	if refused == 0 {
 		t.Fatal("no upload was refused: the accounts never pushed back")
 	}
-	accounts, err := s.Accounts(ctx)
+	if len(rested) > 0 {
+		t.Errorf("accounts rested: %v", rested)
+	}
+	st, err := s.store.current().Status(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, a := range accounts {
-		if a.Rest != nil {
-			t.Errorf("account %s rests: %+v", a.Name, a.Rest)
+	for _, b := range st.Backends {
+		if b.UploadsPerSecond <= 0 || b.UploadsPerSecond > 32 {
+			t.Errorf("account %s is held to %v uploads a second", b.Name, b.UploadsPerSecond)
 		}
 	}
+	wantMetrics(t, scrape(t, s), `tritondrive_account_uploads_per_second{account="a-account"}`)
 }

@@ -168,8 +168,15 @@ func TestGeometry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if g.block != 16*FramePlaintextSize || g.cipherLen(g.block) != 4<<20 {
+	if g.block != 64*FramePlaintextSize || g.cipherLen(g.block) != 16<<20 {
 		t.Fatalf("default geometry: block %d plaintext, %d on the wire", g.block, g.cipherLen(g.block))
+	}
+	small, err := newGeometry(FrameSize, DefaultSmallBlockFrames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if small.block != 16*FramePlaintextSize || small.cipherLen(small.block) != 4<<20 {
+		t.Fatalf("small blocks: %d plaintext, %d on the wire", small.block, small.cipherLen(small.block))
 	}
 	if _, err := newGeometry(FrameSize, 256); err != nil {
 		t.Fatal("256 frames of 256 KiB is exactly the largest block")

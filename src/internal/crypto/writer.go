@@ -117,6 +117,27 @@ func (w *Writer) Abort() error {
 	return nil
 }
 
+// NewFile returns a new, empty file: its own data key, and blocks of block
+// bytes -- BlockPlainSize, SmallBlockPlainSize, or any whole number of
+// frames that fits a block. Its blocks are then written with WriteBlocks.
+func (e *Engine) NewFile(ctx context.Context, block int64) (FileMeta, error) {
+	frames := block / e.geom.plain
+	if block <= 0 || block%e.geom.plain != 0 {
+		return FileMeta{}, fmt.Errorf("crypto: blocks of %d bytes: not a whole number of %d-byte frames", block, e.geom.plain)
+	}
+	if _, err := newGeometry(e.frameSize, int(frames)); err != nil {
+		return FileMeta{}, fmt.Errorf("crypto: %w", err)
+	}
+	fk, dek, err := e.newFileKey(ctx)
+	if err != nil {
+		return FileMeta{}, err
+	}
+	clear(dek)
+	m := e.newMeta(fk)
+	m.BlockFrames = int(frames)
+	return m, m.Validate()
+}
+
 // Write encrypts and stores data as a new file in one call. On error the
 // blocks already stored are returned for the caller to release.
 func (e *Engine) Write(ctx context.Context, data []byte) (FileMeta, []blockstore.BlockID, error) {

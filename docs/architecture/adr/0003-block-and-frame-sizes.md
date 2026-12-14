@@ -1,6 +1,6 @@
 # ADR-0003: Two granularities — 256 KiB frames inside 4–8 MiB blocks
 
-**Status:** Accepted — 2026-09-18. The additional-data binding below is refined by ADR-0010: frames bind the file key id and frame index; per-block keys and trusted metadata replace binding the total frame count.
+**Status:** Accepted — 2026-09-18. The additional-data binding below is refined by ADR-0010: frames bind the file key id and frame index; per-block keys and trusted metadata replace binding the total frame count. Amended by ADR-0071: new files' blocks are 16 MiB; 4 MiB blocks stay for files made before it, disks and S3 uploads' staging files.
 
 ## Context
 

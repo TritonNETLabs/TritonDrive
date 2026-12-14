@@ -515,8 +515,8 @@ func TestProductionGeometry(t *testing.T) {
 		t.Fatalf("meta = %d/%d, %d blocks", m.FrameSize, m.BlockFrames, len(m.Blocks))
 	}
 	first, _ := store.Get(ctx, m.Blocks[0].ID, 0, -1)
-	if len(first) != 4<<20 {
-		t.Fatalf("a full block is %d bytes on the wire, want exactly 4 MiB", len(first))
+	if len(first) != 16<<20 {
+		t.Fatalf("a full block is %d bytes on the wire, want exactly 16 MiB", len(first))
 	}
 	for _, r := range [][2]int64{
 		{FramePlaintextSize - 10, 20}, // across a frame boundary

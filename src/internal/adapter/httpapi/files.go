@@ -153,7 +153,7 @@ func (a *API) emptyTrash(w http.ResponseWriter, r *http.Request, pl place) {
 // ---- Uploads ------------------------------------------------------------------------
 
 // pieceMax is the largest piece of an upload the node takes at once; the
-// web app sends 8 MiB.
+// web app sends 16 MiB, a block (ADR-0071).
 const pieceMax = 64 << 20
 
 type uploadJSON struct {

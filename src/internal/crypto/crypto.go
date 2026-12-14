@@ -24,8 +24,9 @@
 //
 // A frame is FrameSize (256 KiB) on the wire -- a multiple of Google's 256 KiB
 // resumable-upload chunk -- holding FramePlaintextSize bytes of plaintext and
-// a 16-byte tag. A block holds BlockFrames frames (16 by default: exactly
-// 4 MiB on the wire). Every block but a file's last is full, so offsets map to
+// a 16-byte tag. A block holds BlockFrames frames (64 by default: exactly
+// 16 MiB on the wire; 16, 4 MiB, in files made before ADR-0071 and in
+// files of small blocks). Every block but a file's last is full, so offsets map to
 // blocks and frames by integer arithmetic.
 package crypto
 
@@ -42,9 +43,15 @@ const (
 	// FramePlaintextSize is how much plaintext fits in one frame.
 	FramePlaintextSize = FrameSize - TagOverhead
 
-	// DefaultBlockFrames is how many frames make a block by default:
-	// 16 x 256 KiB = 4 MiB on the wire.
-	DefaultBlockFrames = 16
+	// DefaultBlockFrames is how many frames make a new file's block by
+	// default: 64 x 256 KiB = 16 MiB on the wire (ADR-0071). Files from
+	// before it keep the 4 MiB blocks they were made with.
+	DefaultBlockFrames = 64
+
+	// DefaultSmallBlockFrames is how many make a small block by default:
+	// 16 x 256 KiB = 4 MiB, for files written in small scattered pieces or
+	// by several writers at once (Options.SmallBlockFrames).
+	DefaultSmallBlockFrames = 16
 
 	// MinFrameSize is the smallest frame size the format accepts. Production
 	// always writes FrameSize; smaller frames exist so tests can exercise

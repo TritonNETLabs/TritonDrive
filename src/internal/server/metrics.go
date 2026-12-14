@@ -26,7 +26,8 @@ func (s *Server) Metrics() *observability.Metrics { return s.metrics }
 
 const (
 	// A speed test moves speedTestBlocks objects of speedTestBlock bytes
-	// each way: block-sized, like the pool's own traffic.
+	// each way: a small block's size (ADR-0071), like much of the pool's
+	// own traffic.
 	speedTestBlock  = 4 << 20
 	speedTestBlocks = 2
 	speedTestStats  = 5
@@ -278,6 +279,7 @@ var (
 	saveWaitsDesc         = desc("save_waits_total", "Saves that waited for the accounts since start-up (ADR-0067), by volume and outcome: saved, or failed (not there within the time a save waits).", "volume", "outcome")
 	saveWaitDesc          = desc("save_wait_seconds_total", "Time saves waited for the accounts since start-up, by volume.", "volume")
 	accountUploadsDesc    = desc("account_uploads_at_once", "How many uploads each account takes at once now (ADR-0069): from 4, one more after as many taken in a row, to 16; half when it refuses one for sending too fast.", "account")
+	accountPaceDesc       = desc("account_uploads_per_second", "How many uploads a second an account is held to, once it has refused some for sending too fast (ADR-0070): half what it took in the second before; a quarter more after a second's worth taken. Absent while it is not held.", "account")
 	journalGapDesc        = desc("journal_gap_seconds", "The least time between batches of the pool's changes now (ADR-0068): 0.1 s, longer while accounts refuse uploads for sending too fast.")
 	fastSavesDesc         = desc("volume_fast_saves", "1 if a volume has faster saves: they return before they are in the accounts (ADR-0067).", "volume")
 	fileCommitsDesc       = desc("file_commits_total", "Commits of files' buffered writes, by cause: close, sync, full (more blocks buffered than a handle may hold), merge (logged writes merged into blocks), and the protocols' syncs (nfs-commit, nfs-stable, flush, fsync, pause).", "cause")
@@ -299,7 +301,7 @@ func (c *poolCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{poolUpDesc, nodeLockedDesc, poolLostDesc, accountProblemDesc, alertsDesc, poolBlocksDesc, poolLogicalDesc, poolDegradedDesc, poolRepairDesc,
 		poolSnapshotDesc, poolScrubDesc, poolCountersDesc, accountStoredDesc, accountShardsDesc, accountAvailDesc,
 		accountHealthyDesc, accountDrainingDesc, cacheEventsDesc, cacheBytesDesc, cacheReadDesc, volumeUsedDesc, volumeQuotaDesc, saveWaitsDesc, saveWaitDesc, fastSavesDesc, journalGapDesc,
-		accountUploadsDesc, poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc,
+		accountUploadsDesc, accountPaceDesc, poolPacksDesc, poolPackBytesDesc, poolPiecesDesc, fileCommitsDesc, fileBlocksDesc, fileReadBackDesc,
 		writeLogSyncsDesc, writeLogBytesDesc, writeLogMergesDesc, writeLogFsyncsDesc, writeLogPendingDesc, writeLogDiskDesc, writeLogLostDesc, writeLogBrokenDesc,
 		writeLogRecoveredDesc, writeLogDroppedDesc} {
 		ch <- d
@@ -435,6 +437,9 @@ func (c *poolCollector) Collect(ch chan<- prometheus.Metric) {
 		g(accountDrainingDesc, boolf(b.Draining), b.Name)
 		if b.UploadsAtOnce > 0 {
 			g(accountUploadsDesc, float64(b.UploadsAtOnce), b.Name)
+		}
+		if b.UploadsPerSecond > 0 {
+			g(accountPaceDesc, b.UploadsPerSecond, b.Name)
 		}
 		for _, kind := range []string{redundancy.ProblemRefused, redundancy.ProblemUnreachable} {
 			g(accountProblemDesc, boolf(b.Problem != nil && b.Problem.Kind == kind), b.Name, kind)

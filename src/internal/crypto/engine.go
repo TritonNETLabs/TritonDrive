@@ -23,9 +23,16 @@ type Options struct {
 	// Keys holds the KEKs. Required.
 	Keys *keys.Ring
 
-	// BlockFrames is how many frames make a block. Default
-	// DefaultBlockFrames (4 MiB blocks).
+	// BlockFrames is how many frames make a new file's block. Default
+	// DefaultBlockFrames (16 MiB blocks, ADR-0071).
 	BlockFrames int
+
+	// SmallBlockFrames is how many make a small block: of files written in
+	// small scattered pieces, or by several writers at once, where a big
+	// block would be stored again for each piece -- a disk's, an S3
+	// upload's staging file (NewFile). Default DefaultSmallBlockFrames (4
+	// MiB blocks), or BlockFrames if that is fewer.
+	SmallBlockFrames int
 
 	// FrameSize defaults to FrameSize. Smaller values exist for tests and
 	// must not be used in production.
@@ -51,7 +58,9 @@ type Options struct {
 
 	// PrefetchBlocks is how many blocks ahead a file read from start to end
 	// asks the store to fetch in the background, when the store is a
-	// blockstore.Prefetcher (ADR-0023). Default 4; negative disables.
+	// blockstore.Prefetcher (ADR-0023), counted in small blocks: a file of
+	// bigger ones fetches as many bytes ahead, at least a block (ADR-0071).
+	// Default 4 (16 MiB); negative disables.
 	PrefetchBlocks int
 
 	// Rand and Now replace crypto/rand and time.Now, for tests.
@@ -63,7 +72,8 @@ type Options struct {
 type Engine struct {
 	store     blockstore.BlockStore
 	ring      *keys.Ring
-	geom      geometry
+	geom      geometry // a new file's
+	small     geometry // a new file's of small blocks
 	frameSize int
 	beforePut func(context.Context, blockstore.BlockID) error
 	rand      io.Reader
@@ -88,6 +98,13 @@ func New(opts Options) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("crypto: %w", err)
 	}
+	if opts.SmallBlockFrames == 0 {
+		opts.SmallBlockFrames = min(DefaultSmallBlockFrames, opts.BlockFrames)
+	}
+	small, err := newGeometry(opts.FrameSize, opts.SmallBlockFrames)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: small blocks: %w", err)
+	}
 	if opts.Rand == nil {
 		opts.Rand = rand.Reader
 	}
@@ -107,7 +124,7 @@ func New(opts Options) (*Engine, error) {
 		opts.ParallelPuts = defaultParallelPuts
 	}
 	e := &Engine{
-		store: opts.Store, ring: opts.Keys, geom: g, frameSize: opts.FrameSize,
+		store: opts.Store, ring: opts.Keys, geom: g, small: small, frameSize: opts.FrameSize,
 		beforePut: opts.BeforePut, rand: opts.Rand, parallel: opts.ParallelPuts,
 	}
 	if _, ok := opts.Store.(blockstore.Prefetcher); ok && opts.PrefetchBlocks > 0 {

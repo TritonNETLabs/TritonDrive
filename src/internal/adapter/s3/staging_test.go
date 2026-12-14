@@ -96,8 +96,13 @@ func TestMultipartInPlace(t *testing.T) {
 	if want := bytes.Join([][]byte{parts[0], parts[1], parts[3]}, nil); err != nil || body != string(want) {
 		t.Fatalf("copied: %d bytes, %v", len(body), err)
 	}
-	if inPlace >= copied {
-		t.Fatalf("completing in place stored %d blocks, by copy %d: no saving", inPlace, copied)
+	// In bytes: the staging file has small blocks, a copy the engine's
+	// (ADR-0071). In place stores at most a small block's bytes a block; a
+	// copy, every byte again.
+	small := int64(crypto.DefaultSmallBlockFrames * (crypto.FrameSize - crypto.TagOverhead))
+	copiedBytes := int64(len(parts[0]) + len(parts[1]) + len(parts[3]))
+	if int64(inPlace)*small >= copiedBytes || copied == 0 {
+		t.Fatalf("completing in place stored %d blocks of at most %d bytes, a copy %d blocks of %d bytes: no saving", inPlace, small, copied, copiedBytes)
 	}
 
 	// A part sent again, of the same size, replaces the first in place.
@@ -174,7 +179,7 @@ func TestMultipartPartsAtOnce(t *testing.T) {
 	if body, _, err := get(t, a, "docs", "many.bin"); err != nil || body != string(want) {
 		t.Fatalf("%d bytes, %v", len(body), err)
 	}
-	block := int64(crypto.DefaultBlockFrames * (crypto.FrameSize - crypto.TagOverhead))
+	block := int64(crypto.DefaultSmallBlockFrames * (crypto.FrameSize - crypto.TagOverhead)) // the staging file's
 	blocks := (int64(len(want)) + block - 1) / block
 	if stored > uint64(blocks)+parts {
 		t.Fatalf("%d blocks stored for an object of %d", stored, blocks)

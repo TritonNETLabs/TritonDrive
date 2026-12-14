@@ -163,7 +163,8 @@ func TestPerformanceAndPoolMetrics(t *testing.T) {
 	}
 	x.waitJobs()
 
-	wantMetrics(t, scrape(t, x.s),
+	text := scrape(t, x.s)
+	wantMetrics(t, text,
 		"tritondrive_pool_up 1",
 		"tritondrive_pool_blocks ",
 		"tritondrive_pool_degraded_blocks 0",
@@ -184,4 +185,7 @@ func TestPerformanceAndPoolMetrics(t *testing.T) {
 		"tritondrive_journal_gap_seconds 0.1",                  // ADR-0068: no account refused
 		`tritondrive_account_uploads_at_once{account="disk1"}`, // ADR-0069
 	)
+	if strings.Contains(text, "tritondrive_account_uploads_per_second") {
+		t.Error("an account's uploads are held to a pace, though none was refused") // ADR-0070
+	}
 }

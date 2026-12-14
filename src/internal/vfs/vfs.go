@@ -16,7 +16,7 @@
 // committed version, applies its blocks with Layer 2 (whole blocks, so
 // nothing is re-read), and publishes the new version, its block references
 // and the volume's usage in one metadata transaction. A 32 KiB client write
-// therefore costs a memory copy, not a 4 MiB re-encryption.
+// therefore costs a memory copy, not a block's re-encryption.
 //
 // With a write log (Options.WriteLog, ADR-0054), a write to part of a block
 // within the file is kept as a patch, the block not loaded, and a sync of
@@ -139,8 +139,10 @@ type Options struct {
 	// must exceed the metadata snapshot interval. Default 1h.
 	DeleteGrace time.Duration
 
-	// MaxDirtyBlocks is how many blocks a handle buffers before it commits.
-	// Default 8 (32 MiB with 4 MiB blocks).
+	// MaxDirtyBlocks is how much a handle buffers before it commits, in
+	// the engine's small blocks: a file of bigger ones buffers as many
+	// bytes, in fewer blocks, at least one (ADR-0071). Default 8 (32 MiB:
+	// 8 blocks of 4 MiB, 2 of 16 MiB).
 	MaxDirtyBlocks int
 
 	// WriteLog, if set, logs small synced writes rather than re-encrypt

@@ -286,9 +286,16 @@ taken in a row, to 16; half, at least one, when one is refused for rate --
 once for uploads begun before the last halving. A refused upload's retry
 goes ahead of uploads not yet tried. `backend.UploadsAtOnce` reports the
 limit, `BackendStatus.UploadsAtOnce` and the metric
-`account_uploads_at_once` show it. The Google Drive and OneDrive drivers
-have connections of their own per account (`backend.Connections`); Drive's
-are HTTP/1.1.
+`account_uploads_at_once` show it. Once a backend refuses one for rate,
+its uploads are paced a second too (ADR-0070): no faster than half what
+it took in the second before, at least one a second, a quarter more
+after a second's worth taken in a row, no pace past 32 a second. A
+refused upload's retry waits its turn in the pace, ahead of the rest; a
+provider's Retry-After holds every upload until it has passed.
+`backend.UploadPace`, `BackendStatus.UploadsPerSecond` and
+`account_uploads_per_second` show the pace. The Google Drive and OneDrive
+drivers have connections of their own per account (`backend.Connections`);
+Drive's are HTTP/1.1.
 
 **No answer** (ADR-0041). The HTTP drivers watch their requests
 (`backend.Watch`): one that moves nothing, either way, for 20 s fails with

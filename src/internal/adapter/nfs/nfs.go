@@ -18,8 +18,8 @@
 // Files stay open between requests (Config.IdleClose). READs share a
 // handle, so they read ahead across requests; unstable WRITEs gather in the
 // handle's block buffers until the client's COMMIT, so a file written in
-// 1 MiB pieces is encrypted and stored once per 4 MiB block, not four
-// times. The write verifier changes when the server restarts, so a client
+// 1 MiB pieces is encrypted and stored once per block (16 MiB, ADR-0071),
+// not once per piece. The write verifier changes when the server restarts, so a client
 // resends writes it had not committed.
 package nfs
 

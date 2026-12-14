@@ -32,7 +32,9 @@ const DiskArea = ".tritondrive-disks"
 const SectorSize = 4096
 
 // pieceBlocks is how many blocks a piece holds at least: 16 makes 64 MiB
-// pieces of 4 MiB blocks, whose lists of blocks take about 1 KB.
+// pieces of 4 MiB blocks, whose lists of blocks take about 1 KB. A disk's
+// pieces have small blocks (WithSmallBlocks): written a sector at a time,
+// a 16 MiB block would go up again for each write.
 const pieceBlocks = 16
 
 // maxOpenPieces is how many of a disk's pieces stay open; past it, the
@@ -53,14 +55,14 @@ var ErrNotDisk = errors.New("not a disk")
 // diskCtx is ctx acting in the disk area: the server's own area, used by
 // no one's grant.
 func diskCtx(ctx context.Context) context.Context {
-	return WithActor(ctx, Actor{System: true, Protocol: "nvme"})
+	return WithSmallBlocks(WithActor(ctx, Actor{System: true, Protocol: "nvme"}))
 }
 
 // diskPieceSize is the size of a new disk's pieces: the smallest number
 // of blocks, at least pieceBlocks, that is a whole number of sectors, so
 // no sector is split across two pieces.
 func (v *Volume) diskPieceSize() int64 {
-	b := v.fs.engine.BlockPlainSize()
+	b := v.fs.engine.SmallBlockPlainSize()
 	n := int64(pieceBlocks)
 	for n*b%SectorSize != 0 {
 		n++

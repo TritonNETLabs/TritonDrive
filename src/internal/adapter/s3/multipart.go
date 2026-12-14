@@ -434,7 +434,7 @@ func (b *Backend) completeInPlace(g adapter.Grant, area *vfs.Volume, rec uploadR
 	n := int32(len(asked))
 	last := byNum[n]
 	off := int64(n-1) * rec.PartSize
-	f, err := area.OpenFile(sctx, stageName(id), os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := area.OpenFile(vfs.WithSmallBlocks(sctx), stageName(id), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return stored{}, toS3(err)
 	}

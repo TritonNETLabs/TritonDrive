@@ -8,8 +8,9 @@ import (
 	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore"
 )
 
-// defaultParallelPuts is Options.ParallelPuts' default: as many blocks as a
-// file handle buffers before it commits (vfs.Options.MaxDirtyBlocks).
+// defaultParallelPuts is Options.ParallelPuts' default: as many small
+// blocks as a file handle buffers before it commits
+// (vfs.Options.MaxDirtyBlocks); of 16 MiB blocks it buffers fewer.
 const defaultParallelPuts = 8
 
 // storer stores one write's blocks, up to Engine.parallel at once

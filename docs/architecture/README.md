@@ -82,7 +82,7 @@ are verified by Layer 2 ([ADR-0007](adr/0007-range-reads-are-verified-above-laye
 | Unit | Size | Owner | Why |
 | --- | --- | --- | --- |
 | Frame | 256 KiB | L2 | AEAD unit. Gives seekable, individually authenticated random access. Matches Google's 256 KiB resumable-chunk requirement. |
-| Block | 4–8 MiB | L1 | Storage and erasure-coding unit. One block is a whole number of frames. |
+| Block | 16 MiB (4 MiB small) | L1 | Storage and erasure-coding unit. One block is a whole number of frames. New files' blocks are 16 MiB; disks, S3 uploads' staging files and files made before ADR-0071 have 4 MiB ones. |
 
 Block size is the parameter most likely to sink the project if chosen badly.
 At 64 KiB, a 1 GB file becomes 16,384 objects, which Google Drive's per-user

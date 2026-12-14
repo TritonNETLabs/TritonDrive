@@ -24,8 +24,8 @@ import (
 // one the file was opened with, minus its cancellation.
 //
 // Writes are buffered per block and become visible to other handles when
-// committed: on Sync, on Close, and whenever more than MaxDirtyBlocks are
-// buffered. A file larger than that is therefore published in stages. A
+// committed: on Sync, on Close, and whenever more than the handle buffers
+// (Options.MaxDirtyBlocks) are. A file larger than that is therefore published in stages. A
 // commit for a full buffer takes only the blocks whose every byte the handle
 // knows, keeping the ones still being written: a block stored before it is
 // complete is stored again once it is.
@@ -54,6 +54,7 @@ type File struct {
 	content  []byte                      // that version, encoded; nil if never committed
 	baseSize int64                       // its size
 	block    int64                       // plaintext bytes per block
+	smallNew bool                        // a new file gets small blocks (WithSmallBlocks)
 	size     int64                       // this handle's size, including buffered writes
 	truncTo  int64                       // smallest size truncated to since the last commit; -1 none
 	dirty    map[int64][]byte            // buffered blocks by index, each from the block's start
@@ -62,7 +63,7 @@ type File struct {
 	rewrites map[int64]bool              // buffered blocks read back to change part of them
 	halves   map[int64]spans             // blocks committed half written: the bytes the handle knew of each
 	synced   bool                        // the handle has synced: its commits may let blocks wait
-	keep     int                         // blocks still being written a full buffer keeps; 0 MaxDirtyBlocks
+	keep     int                         // blocks still being written a full buffer keeps; 0 as many as it buffers
 	mtime    time.Time
 	changed  bool
 	closed   bool
@@ -98,6 +99,7 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 		read: acc != os.O_WRONLY, write: acc != os.O_RDONLY, app: flag&os.O_APPEND != 0,
 		ctx: context.WithoutCancel(ctx), truncTo: -1, dirty: map[int64][]byte{}, filled: map[int64]spans{}, waits: map[blockstore.BlockID]bool{}, rewrites: map[int64]bool{}, halves: map[int64]spans{}, mtime: n.MTime,
 		protocol: ActorOf(ctx).Protocol, checked: v.at == nil, small: map[int64]*patch{},
+		smallNew: smallBlocks(ctx),
 	}
 	if err := f.setBase(ctx, n.Content); err != nil {
 		return nil, err
@@ -115,7 +117,10 @@ func (v *Volume) newFile(ctx context.Context, n meta.Inode, p string, flag int) 
 func (f *File) setBase(ctx context.Context, content []byte) error {
 	f.closeAhead()
 	f.content, f.reader, f.ahead, f.baseSize = content, nil, nil, 0
-	f.block = f.v.fs.engine.BlockPlainSize()
+	f.block = f.v.fs.engine.BlockPlainSize() // a new file's (ADR-0071)
+	if f.smallNew {
+		f.block = f.v.fs.engine.SmallBlockPlainSize()
+	}
 	if content != nil {
 		var m crypto.FileMeta
 		if err := m.UnmarshalBinary(content); err != nil {
@@ -545,7 +550,7 @@ func (f *File) WriteAtContext(ctx context.Context, p []byte, off int64) (int, er
 			return len(p), f.err("write", err)
 		}
 	}
-	if len(f.dirty) > f.v.fs.opts.MaxDirtyBlocks {
+	if len(f.dirty) > f.buffers() {
 		if err := f.commitFull(ctx); err != nil {
 			return len(p), f.err("write", err)
 		}
@@ -567,7 +572,7 @@ func (f *File) commitFull(ctx context.Context) error {
 		}
 	}
 	switch {
-	case len(f.dirty)-n > max(f.keep, f.v.fs.opts.MaxDirtyBlocks):
+	case len(f.dirty)-n > max(f.keep, f.buffers()):
 		return f.commit(ctx, CauseFull, nil, f.synced)
 	case n == 0:
 		return nil // only blocks being written, as many as the handle keeps
@@ -575,8 +580,32 @@ func (f *File) commitFull(ctx context.Context) error {
 	return f.commit(ctx, CauseFull, f.complete, f.synced)
 }
 
+type smallBlocksKey struct{}
+
+// WithSmallBlocks returns ctx making a file opened with it, if new, a file
+// of the engine's small blocks (crypto.Options.SmallBlockFrames): one
+// written in small scattered pieces, or by several writers at once, where a
+// big block would be stored again for each -- a disk's, an S3 upload's
+// staging file (ADR-0071). A file keeps the blocks it was made with.
+func WithSmallBlocks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, smallBlocksKey{}, true)
+}
+
+func smallBlocks(ctx context.Context) bool {
+	small, _ := ctx.Value(smallBlocksKey{}).(bool)
+	return small
+}
+
+// buffers is how many of its blocks the handle buffers before it commits:
+// Options.MaxDirtyBlocks of the engine's small blocks, as many bytes in its
+// own, at least one (ADR-0071).
+func (f *File) buffers() int {
+	small := f.v.fs.engine.SmallBlockPlainSize()
+	return int(max(1, int64(f.v.fs.opts.MaxDirtyBlocks)*small/f.block))
+}
+
 // KeepWriting lets a full buffer keep up to n blocks still being written,
-// rather than MaxDirtyBlocks, before it commits them unfinished. A handle
+// rather than as many as it buffers, before it commits them unfinished. A handle
 // that several writers share at once, each filling blocks of its own --
 // an S3 upload's staging file -- needs a few for each writer: committed
 // half written, a block is stored again once it is complete.
@@ -1085,7 +1114,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	if n.Content != nil {
 		err = cur.UnmarshalBinary(n.Content)
 	} else {
-		cur, _, err = fsys.engine.Write(fsys.keyCtx(ctx, f.v.rec.ID), nil) // a new file key
+		cur, err = fsys.engine.NewFile(fsys.keyCtx(ctx, f.v.rec.ID), f.block) // a new file key
 	}
 	if err != nil {
 		return err
@@ -1191,7 +1220,7 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 	slices.Sort(patched)
 	// Read and stored a handle's buffer at a time, the blocks of each
 	// group at once (ADR-0069).
-	for group := range slices.Chunk(patched, fsys.opts.MaxDirtyBlocks) {
+	for group := range slices.Chunk(patched, f.buffers()) {
 		writes := make([]crypto.BlockWrite, 0, len(group))
 		for _, i := range group {
 			start := i * f.block

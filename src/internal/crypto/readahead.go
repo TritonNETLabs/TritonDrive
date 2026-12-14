@@ -13,7 +13,8 @@ import (
 // fetching ahead while the reader moves forward.
 //
 // Programs read files in small pieces -- 32 KiB is typical of HTTP servers,
-// io.Copy and SFTP clients -- but a frame holds 256 KiB, and a block 4 MiB.
+// io.Copy and SFTP clients -- but a frame holds 256 KiB, and a block 4 or
+// 16 MiB.
 // Reading each piece on its own fetched and decrypted a whole frame for it,
 // eight times over, with one request to the pool each. ReadAhead keeps the
 // plaintext of the frames it fetched: while reads stay sequential each fetch
@@ -182,8 +183,8 @@ func (r *ReadAhead) fill(ctx context.Context, pos, end int64) error {
 }
 
 // fetchAhead asks the store to fetch, in the background, the blocks after
-// block i up to the engine's PrefetchBlocks, skipping holes and blocks
-// asked for already. The fetches outlive the read that asked -- they carry
+// block i up to the engine's PrefetchBlocks -- as many bytes, in a file of
+// bigger blocks (ADR-0071) -- skipping holes and blocks asked for already. The fetches outlive the read that asked -- they carry
 // its values but not its deadline -- and end when the reader is closed.
 func (r *ReadAhead) fetchAhead(ctx context.Context, i int64) {
 	f := r.f
@@ -192,7 +193,8 @@ func (r *ReadAhead) fetchAhead(ctx context.Context, i int64) {
 		return
 	}
 	first := max(i+1, r.asked)
-	last := min(i+f.e.prefetch, f.geom.blocks(f.meta.Size)-1)
+	ahead := max(1, f.e.prefetch*f.e.small.block/f.geom.block)
+	last := min(i+ahead, f.geom.blocks(f.meta.Size)-1)
 	if first > last {
 		return
 	}

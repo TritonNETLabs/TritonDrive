@@ -1,6 +1,8 @@
 # ADR-0069: Uploads at once
 
-**Status:** Accepted — 2026-12-15.
+**Status:** Accepted — 2026-12-15. Amended by ADR-0070: once an account
+refuses an upload for rate, its uploads are paced a second too; with only
+the limit at once, accounts that take few requests a second rested.
 
 ## Context
 

@@ -5,8 +5,11 @@ import { api, ApiError, type Exists, type Place } from "./api";
 // once it is all on the node, and a file already there is never replaced
 // without asking.
 
-/** Files bigger than piecesAbove go up in pieces of piece bytes; tests make them small. */
-export const sizes = { piecesAbove: 32 << 20, piece: 8 << 20 };
+/** Files bigger than piecesAbove go up in pieces of piece bytes; tests make
+ * them small. A piece is a block of the node's files (ADR-0071): each piece
+ * stores one whole, where a smaller piece would leave a block half written,
+ * to be stored again with the next. */
+export const sizes = { piecesAbove: 32 << 20, piece: 16 << 20 };
 /** How often a piece is tried before the upload stops. */
 const tries = 5;
 

@@ -35,6 +35,10 @@ import (
 // part; closing it stores in the pool what its syncs left waiting.
 const stageIdle = 2 * time.Minute
 
+// The staging file has small blocks (vfs.WithSmallBlocks, ADR-0071): parts
+// of 8 MiB fill 4 MiB blocks whole, and the blocks kept buffered are 4 MiB
+// each, not 16.
+
 // stageWriting is how many blocks still being written the staging file's
 // handle keeps buffered: a part in flight holds the block it is filling
 // and the one it shares with the part before, so it is room for some 30
@@ -167,7 +171,7 @@ func (b *Backend) stagePart(g adapter.Grant, area *vfs.Volume, rec uploadRecord,
 		return objectMeta{}, false, nil
 	}
 	if st.f == nil {
-		f, err := area.OpenFile(sctx, stageName(id), os.O_RDWR|os.O_CREATE, 0o600)
+		f, err := area.OpenFile(vfs.WithSmallBlocks(sctx), stageName(id), os.O_RDWR|os.O_CREATE, 0o600)
 		if err != nil {
 			st.open.Unlock()
 			return objectMeta{}, true, toS3(err)

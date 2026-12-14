@@ -4,7 +4,8 @@
 uploads that ask before replacing a file, take whole folders and resume
 big files; several entries selected at once, moved, or downloaded as a
 zip; searching by name; and previews. Public links, copying and
-thumbnails come later.
+thumbnails come later. Amended by ADR-0071: upload pieces are 16 MiB, a
+block each.
 
 ## Context
 
