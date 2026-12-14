@@ -137,7 +137,8 @@ type Backend struct {
 	api          string
 	hc           *http.Client // Graph, signed in; redirects not followed
 	src          *savingSource
-	plain        *http.Client // upload sessions and downloads, which carry their own authority
+	plain        *http.Client    // upload sessions and downloads, which carry their own authority
+	conns        *http.Transport // the account's own (ADR-0069)
 	simpleLimit  int
 	fragment     int
 	listPage     int
@@ -170,8 +171,10 @@ func New(name, domain string, s map[string]string, save func(ctx context.Context
 	cfg := OAuthConfig(s["client_id"], s["client_secret"], "", "", s["token_url"])
 	// Requests to Graph, to Microsoft's token endpoint and to the upload
 	// and download addresses alike fail as no answer once they move
-	// nothing for a while (ADR-0041).
-	watched := &http.Client{Transport: backend.Watch(http.DefaultTransport, backend.NoAnswerAfter)}
+	// nothing for a while (ADR-0041), over connections of the account's
+	// own (ADR-0069).
+	conns := backend.Connections(false)
+	watched := &http.Client{Transport: backend.Watch(conns, backend.NoAnswerAfter)}
 	inner := cfg.TokenSource(context.WithValue(context.Background(), oauth2.HTTPClient, watched),
 		&oauth2.Token{RefreshToken: s["refresh_token"]})
 	src := &savingSource{inner: inner, save: save, kept: s["refresh_token"]}
@@ -179,7 +182,7 @@ func New(name, domain string, s map[string]string, save func(ctx context.Context
 		Transport:     &oauth2.Transport{Source: src, Base: watched.Transport},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &Backend{name: name, domain: domain, api: strings.TrimSuffix(api, "/"), hc: hc, plain: watched, src: src,
+	return &Backend{name: name, domain: domain, api: strings.TrimSuffix(api, "/"), hc: hc, plain: watched, src: src, conns: conns,
 		simpleLimit: simpleUploadLimit, fragment: fragmentSize, listPage: pageSize, dirs: map[string]bool{}}, nil
 }
 

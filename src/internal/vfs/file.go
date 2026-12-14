@@ -1165,16 +1165,20 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		idx = append(idx, i)
 	}
 	slices.Sort(idx)
+	// Stored at once (ADR-0069): a distant account takes a round trip a
+	// block.
+	writes := make([]crypto.BlockWrite, 0, len(idx))
 	for _, i := range idx {
 		bctx := pctx
 		if !f.complete(i) || f.rewrites[i] {
 			bctx = wctx
 		}
 		if buf := f.dirty[i]; len(buf) > 0 {
-			if err := step(fsys.engine.WriteAt(bctx, cur, buf, i*f.block)); err != nil {
-				return fail(err)
-			}
+			writes = append(writes, crypto.BlockWrite{Ctx: bctx, Off: i * f.block, Data: buf})
 		}
+	}
+	if err := step(fsys.engine.WriteBlocks(wctx, cur, writes)); err != nil {
+		return fail(err)
 	}
 	// The handle's patches, each over its block as the latest version has
 	// it: a block another handle changed keeps the change (ADR-0054).
@@ -1185,19 +1189,25 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		}
 	}
 	slices.Sort(patched)
-	for _, i := range patched {
-		start := i * f.block
-		bn := min(f.block, cur.Size-start)
-		if bn <= 0 {
-			continue
+	// Read and stored a handle's buffer at a time, the blocks of each
+	// group at once (ADR-0069).
+	for group := range slices.Chunk(patched, fsys.opts.MaxDirtyBlocks) {
+		writes := make([]crypto.BlockWrite, 0, len(group))
+		for _, i := range group {
+			start := i * f.block
+			bn := min(f.block, cur.Size-start)
+			if bn <= 0 {
+				continue
+			}
+			buf := make([]byte, bn)
+			if _, err := fsys.engine.ReadAt(ctx, cur, buf, start); err != nil && err != io.EOF {
+				return fail(err)
+			}
+			f.small[i].read(buf, 0)
+			kinds[BlockPatched]++
+			writes = append(writes, crypto.BlockWrite{Off: start, Data: buf})
 		}
-		buf := make([]byte, bn)
-		if _, err := fsys.engine.ReadAt(ctx, cur, buf, start); err != nil && err != io.EOF {
-			return fail(err)
-		}
-		f.small[i].read(buf, 0)
-		kinds[BlockPatched]++
-		if err := step(fsys.engine.WriteAt(wctx, cur, buf, start)); err != nil {
+		if err := step(fsys.engine.WriteBlocks(wctx, cur, writes)); err != nil {
 			return fail(err)
 		}
 	}

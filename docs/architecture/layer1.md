@@ -280,6 +280,16 @@ provider's retry-after hint, and stopping at the context deadline. A `List`
 is retried only if it failed before delivering any object. Only after retries
 are exhausted does the redundancy layer see a failure.
 
+**Uploads at once** (ADR-0069). Inside the retries, `backend.LimitUploads`
+limits each backend's uploads at once: 4 at first, one more after as many
+taken in a row, to 16; half, at least one, when one is refused for rate --
+once for uploads begun before the last halving. A refused upload's retry
+goes ahead of uploads not yet tried. `backend.UploadsAtOnce` reports the
+limit, `BackendStatus.UploadsAtOnce` and the metric
+`account_uploads_at_once` show it. The Google Drive and OneDrive drivers
+have connections of their own per account (`backend.Connections`); Drive's
+are HTTP/1.1.
+
 **No answer** (ADR-0041). The HTTP drivers watch their requests
 (`backend.Watch`): one that moves nothing, either way, for 20 s fails with
 `ErrNoAnswer`, a kind of `ErrUnavailable` that `WithRetry` does not retry,

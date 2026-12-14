@@ -62,6 +62,9 @@ type Config struct {
 	// uses backend.DefaultRetryPolicy; Attempts 1 disables retrying.
 	Retry backend.RetryPolicy
 
+	// Uploads tunes each backend's limit on uploads at once (ADR-0069).
+	Uploads backend.UploadLimits
+
 	// Cache configures the local cache. Nil runs without one.
 	Cache *cache.Options
 
@@ -173,7 +176,9 @@ func (c Config) workDir() string {
 }
 
 // OpenBackends opens every configured backend through the provider registry
-// and wraps it in the retry policy.
+// and wraps it in the retry policy, and in a limit on its uploads at once
+// that adjusts itself to its refusals (ADR-0069) -- inside the retries, so
+// that it sees each attempt.
 func OpenBackends(ctx context.Context, cfg Config) ([]backend.Backend, error) {
 	var out []backend.Backend
 	for _, bc := range cfg.Backends {
@@ -184,6 +189,7 @@ func OpenBackends(ctx context.Context, cfg Config) ([]backend.Backend, error) {
 		if cfg.WrapBackend != nil {
 			b = cfg.WrapBackend(bc, b)
 		}
+		b = backend.LimitUploads(b, cfg.Uploads)
 		out = append(out, backend.WithRetry(b, cfg.Retry))
 	}
 	return out, nil

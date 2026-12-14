@@ -248,3 +248,14 @@ func TestSignIn(t *testing.T) {
 		t.Fatal("bad code accepted")
 	}
 }
+
+// TestOwnConnections (ADR-0069): each account has connections of its own,
+// over HTTP/1.1.
+func TestOwnConnections(t *testing.T) {
+	d := newFakeDrive(t)
+	a, _ := New("a", "google/a@example.com", d.settings())
+	b, _ := New("b", "google/b@example.com", d.settings())
+	if a.conns == b.conns || a.conns.Protocols == nil || a.conns.Protocols.HTTP2() || !a.conns.Protocols.HTTP1() {
+		t.Fatalf("accounts share connections, or may use HTTP/2: %v", a.conns.Protocols)
+	}
+}

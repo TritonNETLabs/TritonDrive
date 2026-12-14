@@ -70,6 +70,19 @@ and per block its id and salt (64 bytes per 4 MiB block). It has a compact,
 versioned binary encoding with full validation. **It must be stored as
 trusted state**; it is integrity-critical but not secret (the DEK is wrapped).
 
+## Writes at once (ADR-0069)
+
+`Engine.WriteBlocks` makes several writes into one new version, as
+`WriteAt` would one after another; no two may touch the same block. The
+blocks are made, and salted, in order, one at a time; each is sealed and
+stored on a goroutine of its own, up to `Options.ParallelPuts` (default 8)
+at once. Each write's blocks go under its own context (profile, wait); a
+block none touches that is stored again -- the old last block, grown --
+under the call's. The version is returned once every block is stored; on
+a failure, the blocks stored, for the caller to release. `WriteAt` is
+`WriteBlocks` with one write, so a write over many blocks stores them at
+once too.
+
 ## Reads and the ADR-0007 contract
 
 A read maps its range to blocks and frames and asks Layer 1 for exactly those
@@ -155,6 +168,7 @@ mock providers.
 | `io.ReaderAt` semantics (EOF, offsets past the end) | `TestFileReadAtSemantics` |
 | Range reads fetch only the frames they need | `TestRangeReadFetchesOnlyNeededFrames` |
 | All-zero blocks become holes; holes read as zeros | `TestZeroBlocksBecomeHoles` |
+| Writes at once (ADR-0069): a write's blocks stored together, up to `ParallelPuts`; several writes the same as one after another, each block under its write's context; overlaps refused; a failure reports the blocks stored | `TestWriteBlocksStoresAtOnce`, `TestWriteBlocksAsOneAfterAnother`, `TestWriteBlocksRefusesOverlaps`, `TestWriteBlocksFailureReports` |
 | Any modified byte of a frame is detected | `TestTamperedFrameDetected` |
 | Frames bound to index, key id and block key | `TestFrameBinding` |
 | Corrupt range read falls back to a verified whole-block read | `TestRangeReadFallsBackToVerifiedBlock` |

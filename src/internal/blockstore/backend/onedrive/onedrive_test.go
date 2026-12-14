@@ -470,3 +470,13 @@ func TestSignIn(t *testing.T) {
 		t.Fatalf("expired secret: %v", err)
 	}
 }
+
+// TestOwnConnections (ADR-0069): each account has connections of its own.
+func TestOwnConnections(t *testing.T) {
+	g := newFakeGraph(t)
+	a, _ := New("a", "microsoft/a@example.com", g.settings(), nil)
+	b, _ := New("b", "microsoft/b@example.com", g.settings(), nil)
+	if a.conns == b.conns {
+		t.Fatal("accounts share connections")
+	}
+}

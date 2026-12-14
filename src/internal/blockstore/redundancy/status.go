@@ -3,6 +3,8 @@ package redundancy
 import (
 	"context"
 	"sort"
+
+	"github.com/TritonNETLabs/TritonDrive/src/internal/blockstore/backend"
 )
 
 // Status is the pool's state at a glance (R11), answered from the placement
@@ -75,6 +77,9 @@ type BackendStatus struct {
 	DownloadResting bool
 	// AutoRebalance: automatic rebalancing may move data to and from it.
 	AutoRebalance bool
+	// UploadsAtOnce is how many uploads it takes at once now, a limit that
+	// adjusts itself to its refusals (ADR-0069); 0 when it has none.
+	UploadsAtOnce int
 }
 
 // ProfileStatus is one durability profile.
@@ -151,6 +156,7 @@ func (s *Store) Status(ctx context.Context) (Status, error) {
 			bs.Rest = &r
 		}
 		bs.DownloadResting = s.downloadResting(name)
+		bs.UploadsAtOnce, _ = backend.UploadsAtOnce(b)
 		if bs.Available == unlimited {
 			bs.Available = -1
 		}

@@ -43,6 +43,12 @@ type Options struct {
 	// 10 minutes.
 	DEKCacheTTL time.Duration
 
+	// ParallelPuts is how many blocks one write stores at once (ADR-0069):
+	// a file's blocks go up together rather than one after another, which
+	// is what distant accounts need. Default 8; 1 stores them one at a
+	// time.
+	ParallelPuts int
+
 	// PrefetchBlocks is how many blocks ahead a file read from start to end
 	// asks the store to fetch in the background, when the store is a
 	// blockstore.Prefetcher (ADR-0023). Default 4; negative disables.
@@ -63,6 +69,7 @@ type Engine struct {
 	rand      io.Reader
 	cache     *dekCache
 	prefetch  int64 // blocks to fetch ahead; 0 when off
+	parallel  int   // blocks one write stores at once
 	stats     counters
 }
 
@@ -96,9 +103,12 @@ func New(opts Options) (*Engine, error) {
 	if opts.PrefetchBlocks == 0 {
 		opts.PrefetchBlocks = 4
 	}
+	if opts.ParallelPuts <= 0 {
+		opts.ParallelPuts = defaultParallelPuts
+	}
 	e := &Engine{
 		store: opts.Store, ring: opts.Keys, geom: g, frameSize: opts.FrameSize,
-		beforePut: opts.BeforePut, rand: opts.Rand,
+		beforePut: opts.BeforePut, rand: opts.Rand, parallel: opts.ParallelPuts,
 	}
 	if _, ok := opts.Store.(blockstore.Prefetcher); ok && opts.PrefetchBlocks > 0 {
 		e.prefetch = int64(opts.PrefetchBlocks)
@@ -228,18 +238,36 @@ func (e *Engine) ForgetKeys() {
 // storeBlock encrypts block index i of a file with geometry g under a fresh
 // salt and stores it, or returns a hole for an all-zero block.
 func (e *Engine) storeBlock(ctx context.Context, g geometry, fk FileKey, dek []byte, i int64, plain []byte) (BlockRef, error) {
-	if err := ctx.Err(); err != nil {
+	ref, hole, err := e.salted(ctx, plain)
+	if err != nil || hole {
 		return BlockRef{}, err
 	}
+	return e.sealAndPut(ctx, g, fk, dek, i, plain, ref)
+}
+
+// salted readies block plain for storing: a fresh salt, or a hole for an
+// all-zero block. One at a time: the randomness may be a test's.
+func (e *Engine) salted(ctx context.Context, plain []byte) (ref BlockRef, hole bool, err error) {
+	if err := ctx.Err(); err != nil {
+		return BlockRef{}, false, err
+	}
 	if e.store == nil {
-		return BlockRef{}, ErrNoStore
+		return BlockRef{}, false, ErrNoStore
 	}
 	if allZero(plain) {
 		e.stats.holes.Add(1)
-		return BlockRef{}, nil
+		return BlockRef{}, true, nil
 	}
-	var ref BlockRef
 	if err := e.random(ref.Salt[:]); err != nil {
+		return BlockRef{}, false, err
+	}
+	return ref, false, nil
+}
+
+// sealAndPut encrypts block index i under ref's salt and stores it. Safe
+// to run for several blocks at once.
+func (e *Engine) sealAndPut(ctx context.Context, g geometry, fk FileKey, dek []byte, i int64, plain []byte, ref BlockRef) (BlockRef, error) {
+	if err := ctx.Err(); err != nil {
 		return BlockRef{}, err
 	}
 	aead, err := deriveAEAD(dek, ref.Salt, blockKeyInfo, fk.ID)

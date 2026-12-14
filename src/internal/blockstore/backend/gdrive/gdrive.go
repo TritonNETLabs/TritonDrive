@@ -104,6 +104,7 @@ type Backend struct {
 	name, domain string
 	api          string
 	hc           *http.Client
+	conns        *http.Transport // the account's own (ADR-0069)
 	simpleLimit  int
 
 	mu  sync.Mutex
@@ -128,11 +129,13 @@ func New(name, domain string, s map[string]string) (*Backend, error) {
 	}
 	cfg := OAuthConfig(s["client_id"], s["client_secret"], "", s["token_url"])
 	// Requests to Drive and to Google's token endpoint alike fail as no
-	// answer once they move nothing for a while (ADR-0041).
-	watched := &http.Client{Transport: backend.Watch(http.DefaultTransport, backend.NoAnswerAfter)}
+	// answer once they move nothing for a while (ADR-0041), over
+	// connections of the account's own, HTTP/1.1 (ADR-0069).
+	conns := backend.Connections(true)
+	watched := &http.Client{Transport: backend.Watch(conns, backend.NoAnswerAfter)}
 	hc := cfg.Client(context.WithValue(context.Background(), oauth2.HTTPClient, watched),
 		&oauth2.Token{RefreshToken: s["refresh_token"]})
-	return &Backend{name: name, domain: domain, api: strings.TrimSuffix(api, "/"), hc: hc,
+	return &Backend{name: name, domain: domain, api: strings.TrimSuffix(api, "/"), hc: hc, conns: conns,
 		simpleLimit: simpleUploadLimit, ids: map[backend.ObjectID]string{}}, nil
 }
 

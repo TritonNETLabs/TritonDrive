@@ -181,6 +181,7 @@ func TestPerformanceAndPoolMetrics(t *testing.T) {
 		`tritondrive_db_operation_seconds_count{op="view",store="system"}`,
 		`tritondrive_db_operation_seconds_count{op="apply",store="namespace"}`,
 		`tritondrive_db_operation_seconds_count{op="put",store="placements"}`,
-		"tritondrive_journal_gap_seconds 0.1", // ADR-0068: no account refused
+		"tritondrive_journal_gap_seconds 0.1",                  // ADR-0068: no account refused
+		`tritondrive_account_uploads_at_once{account="disk1"}`, // ADR-0069
 	)
 }

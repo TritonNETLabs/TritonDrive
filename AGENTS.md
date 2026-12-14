@@ -330,7 +330,12 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `ErrLost`, a kind of `ErrCorrupt`); the pool's health is "lost" while a
   file or a snapshot uses one, and `/api/pool/lost` lists the files. The
   HTTP drivers watch their requests (`backend.Watch`): nothing moved for
-  20 s is `ErrNoAnswer`, which `WithRetry` leaves to Layer 1. Refused
+  20 s is `ErrNoAnswer`, which `WithRetry` leaves to Layer 1. Inside the
+  retries, `backend.LimitUploads` paces each account's uploads at once
+  (ADR-0069: 4, up to 16, halved by a refusal, retries first), and Drive
+  and OneDrive accounts have their own connections (`backend.Connections`,
+  Drive's HTTP/1.1). A commit stores its blocks at once
+  (`crypto.Engine.WriteBlocks`, `Options.ParallelPuts` 8). Refused
   credentials are `ErrCredentials`; health keeps an account so until a
   request to it succeeds, and placement leaves it out. A shard refused for
   rate with nowhere else to go waits out its account's first rest, up to

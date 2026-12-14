@@ -246,7 +246,11 @@ func TestSavesEaseOffForBusyAccounts(t *testing.T) {
 	for i := range 12 {
 		at := time.Now()
 		if err := v.WriteFile(ctx, fmt.Sprintf("note%02d.txt", i), []byte(fmt.Sprintf("note %d", i)), 0o644); err != nil {
-			t.Fatalf("saving note %d: %v", i, err)
+			accounts, _ := s.Accounts(ctx)
+			for _, a := range accounts {
+				t.Logf("account %s: rest %+v, problem %+v, %v", a.Name, a.Rest, a.Problem, a.Healthy)
+			}
+			t.Fatalf("saving note %d after %v: %v", i, took, err)
 		}
 		each = append(each, time.Since(at))
 		took = append(took, fmt.Sprintf("%.2fs/%d", each[i].Seconds(), s.metrics.UploadRefusals()))
