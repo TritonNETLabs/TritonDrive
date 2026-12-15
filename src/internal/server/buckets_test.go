@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
@@ -45,10 +46,10 @@ func TestBuckets(t *testing.T) {
 	if p, err := s.BucketPlace(ctx); err != nil || p != (BucketPlace{Folder: "/"}) {
 		t.Errorf("BucketPlace = %+v, %v", p, err)
 	}
-	if err := s.MakeBucket(s3, "admin", "photos"); !errors.Is(err, adapter.ErrNoBucketPlace) {
+	if err := s.MakeBucket(s3, "admin", "photos", false); !errors.Is(err, adapter.ErrNoBucketPlace) {
 		t.Errorf("no place: %v", err)
 	}
-	if err := s.MakeBucket(s3, "alice", "photos"); !errors.Is(err, adapter.ErrDenied) {
+	if err := s.MakeBucket(s3, "alice", "photos", false); !errors.Is(err, adapter.ErrDenied) {
 		t.Errorf("alice, not allowed: %v", err)
 	}
 	if _, err := s.SetBucketPlace(admin, BucketPlace{Volume: "nope", Folder: "x"}); !errors.Is(err, fs.ErrNotExist) {
@@ -75,7 +76,7 @@ func TestBuckets(t *testing.T) {
 	}
 
 	// Alice makes one: hers alone.
-	if err := s.MakeBucket(s3, "alice", "photos"); err != nil {
+	if err := s.MakeBucket(s3, "alice", "photos", false); err != nil {
 		t.Fatal(err)
 	}
 	sh, ok := shareOf("photos")
@@ -101,20 +102,20 @@ func TestBuckets(t *testing.T) {
 		t.Errorf("the folder = %+v, %v; want alice's", en, err)
 	}
 
-	if err := s.MakeBucket(s3, "alice", "photos"); !errors.Is(err, adapter.ErrBucketExists) {
+	if err := s.MakeBucket(s3, "alice", "photos", false); !errors.Is(err, adapter.ErrBucketExists) {
 		t.Errorf("again: %v", err)
 	}
-	if err := s.MakeBucket(s3, "bob", "other"); !errors.Is(err, adapter.ErrDenied) {
+	if err := s.MakeBucket(s3, "bob", "other", false); !errors.Is(err, adapter.ErrDenied) {
 		t.Errorf("bob: %v", err)
 	}
 	vol.MkdirAll(sys, "/s3/buckets/taken", 0o755)
-	if err := s.MakeBucket(s3, "admin", "taken"); !errors.Is(err, adapter.ErrFolderExists) {
+	if err := s.MakeBucket(s3, "admin", "taken", false); !errors.Is(err, adapter.ErrFolderExists) {
 		t.Errorf("a folder that is there: %v", err)
 	}
 	if _, ok := shareOf("taken"); ok {
 		t.Error("a share was made for a folder that was there")
 	}
-	if err := s.MakeBucket(s3, "admin", "logs"); err != nil {
+	if err := s.MakeBucket(s3, "admin", "logs", false); err != nil {
 		t.Errorf("an administrator: %v", err)
 	}
 
@@ -223,7 +224,7 @@ func TestBuckets(t *testing.T) {
 	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(false)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MakeBucket(s3, "alice", "again"); !errors.Is(err, adapter.ErrDenied) {
+	if err := s.MakeBucket(s3, "alice", "again", false); !errors.Is(err, adapter.ErrDenied) {
 		t.Errorf("alice, stopped: %v", err)
 	}
 	if _, err := s.SetBucketPlace(admin, BucketPlace{}); err != nil {
@@ -232,7 +233,7 @@ func TestBuckets(t *testing.T) {
 	if e := x.latest(); e.Text != "Stopped buckets being made over S3." {
 		t.Errorf("the stop's entry: %+v", e)
 	}
-	if err := s.MakeBucket(s3, "admin", "again"); !errors.Is(err, adapter.ErrNoBucketPlace) {
+	if err := s.MakeBucket(s3, "admin", "again", false); !errors.Is(err, adapter.ErrNoBucketPlace) {
 		t.Errorf("no place again: %v", err)
 	}
 }
@@ -258,7 +259,7 @@ func TestBucketVersioning(t *testing.T) {
 	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(true)}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.MakeBucket(s3, "alice", "kept"); err != nil {
+	if err := s.MakeBucket(s3, "alice", "kept", false); err != nil {
 		t.Fatal(err)
 	}
 	versioning := func(want string) {
@@ -326,5 +327,139 @@ func TestBucketVersioning(t *testing.T) {
 	}
 	if err := s.DeleteBucket(s3, "alice", "kept"); err != nil {
 		t.Errorf("with none: %v", err)
+	}
+}
+
+// TestBucketObjectLock (ADR-0074): a bucket made with Object Lock keeps
+// versions for good; Object Lock is turned on only where versions are
+// kept; files locked in compliance mode keep their bucket and volume; an
+// administrator lifts governance-mode locks, and all of it is in the audit
+// log.
+func TestBucketObjectLock(t *testing.T) {
+	x := newFixture(t)
+	s := x.s
+	x.admin()
+	x.pool(1)
+	for _, v := range []string{"v", "w"} {
+		if _, err := s.CreateVolume(ctx, v, "single", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.CreateUser(ctx, "alice", "alice password", false)
+	s3 := adapter.WithPeer(ctx, adapter.Peer{Addr: netip.MustParseAddr("192.0.2.7"), Protocol: "s3"})
+	admin := actingFrom("admin", "192.0.2.1")
+	if _, err := s.SetBucketPlace(admin, BucketPlace{Volume: "v", Folder: "/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.MakeBucket(s3, "alice", "vault", true); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.Action != "bucket.add" || !strings.Contains(e.Text, "with Object Lock") {
+		t.Errorf("the entry: %+v", e)
+	}
+	if b, err := s.Bucket(ctx, "alice", "vault"); err != nil || b.Versioning != "Enabled" || string(b.ObjectLock) != `{"Enabled":true}` {
+		t.Errorf("bucket = %+v, %v", b, err)
+	}
+	gs, _ := s.Grants(ctx, "alice")
+	if g, ok := adapter.Find(gs, "vault"); !ok || len(g.ObjectLock) == 0 {
+		t.Errorf("grant = %+v", g)
+	}
+	if err := s.SetBucketVersioning(s3, "alice", "vault", "Suspended"); !errors.Is(err, adapter.ErrObjectLockOn) {
+		t.Errorf("suspend its versioning: %v", err)
+	}
+
+	// Object Lock for a bucket made without: once it keeps versions.
+	if err := s.MakeBucket(s3, "alice", "later", false); err != nil {
+		t.Fatal(err)
+	}
+	month := []byte(`{"Enabled":true,"DefaultRetention":{"Mode":"COMPLIANCE","Days":30}}`)
+	if err := s.SetBucketObjectLock(s3, "alice", "later", month); !errors.Is(err, adapter.ErrVersioningOff) {
+		t.Errorf("without versioning: %v", err)
+	}
+	if err := s.SetBucketVersioning(s3, "alice", "later", "Enabled"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetBucketObjectLock(s3, "alice", "later", month); err != nil {
+		t.Fatal(err)
+	}
+	e := x.latest()
+	if e.Action != "bucket.object-lock" || len(e.Changes) != 2 || e.Changes[1] != (Change{What: "Default retention", From: "none", To: "30 days, compliance"}) {
+		t.Errorf("the entry: %+v", e)
+	}
+	all, _ := s.Shares(ctx)
+	for _, sh := range all {
+		if sh.Name == "later" && (sh.ObjectLock == nil || *sh.ObjectLock != (ObjectLock{Mode: "COMPLIANCE", Days: 30})) {
+			t.Errorf("share = %+v", sh.ObjectLock)
+		}
+		if sh.Name == "vault" && (sh.ObjectLock == nil || *sh.ObjectLock != (ObjectLock{})) {
+			t.Errorf("vault's = %+v", sh.ObjectLock)
+		}
+	}
+	if err := s.SetBucketObjectLock(s3, "alice", "later", []byte(`{}`)); !errors.Is(err, ErrInvalid) {
+		t.Errorf("turn it off: %v", err)
+	}
+
+	// A governance lock: lifted by an administrator.
+	vol, _ := s.Volume(ctx, "v")
+	sys := vfs.WithActor(ctx, vfs.System)
+	day := time.Now().Add(24 * time.Hour)
+	for _, f := range []string{"/b/vault/g1", "/b/vault/g2"} {
+		vol.WriteFile(sys, f, []byte("1"), 0o644)
+		if err := vol.SetRetention(sys, f, vfs.Governance, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := vol.Remove(sys, "/b/vault/g1"); !errors.Is(err, vfs.ErrRetained) {
+		t.Errorf("delete before the lift: %v", err)
+	}
+	if _, err := s.LiftGovernance(admin, "later"); err != nil {
+		t.Errorf("lift with none: %v", err)
+	}
+	if n, err := s.LiftGovernance(admin, "vault"); err != nil || n != 2 {
+		t.Errorf("lift = %d, %v", n, err)
+	}
+	if e := x.latest(); e.Action != "bucket.lift-governance" || e.By != "admin" || !strings.Contains(e.Text, "2 files in bucket vault") {
+		t.Errorf("the lift's entry: %+v", e)
+	}
+	if err := vol.Remove(sys, "/b/vault/g1"); err != nil {
+		t.Errorf("delete after the lift: %v", err)
+	}
+	if _, err := s.CreateShare(admin, ShareRequest{Name: "plain", Volume: "v", Path: "/b", Access: []Access{{User: "alice"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LiftGovernance(admin, "plain"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("lift in a share without Object Lock: %v", err)
+	}
+
+	// A compliance lock keeps its bucket where it is, and its volume.
+	if _, err := s.UpdateShare(admin, "vault", ShareRequest{Volume: "v", Path: "/b/vault", Access: []Access{{User: "alice", Writable: true}}}); err != nil {
+		t.Errorf("change who may use it: %v", err)
+	}
+	vol.WriteFile(sys, "/b/vault/c", []byte("1"), 0o644)
+	if err := vol.SetRetention(sys, "/b/vault/c", vfs.Compliance, day); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateShare(admin, "vault", ShareRequest{Volume: "v", Path: "/b", Access: []Access{{User: "alice"}}}); !errors.Is(err, ErrConflict) ||
+		!strings.Contains(err.Error(), "locked in compliance mode until") {
+		t.Errorf("move it: %v", err)
+	}
+	if err := s.DeleteShare(admin, "vault"); !errors.Is(err, ErrConflict) {
+		t.Errorf("delete it: %v", err)
+	}
+	if n, err := s.LiftGovernance(admin, "vault"); err != nil || n != 0 {
+		t.Errorf("lift compliance = %d, %v", n, err)
+	}
+	if err := s.DeleteShare(admin, "plain"); err != nil {
+		t.Errorf("delete a share without Object Lock: %v", err)
+	}
+	other, _ := s.Volume(ctx, "w")
+	other.WriteFile(sys, "/kept", []byte("1"), 0o644)
+	other.SetRetention(sys, "/kept", vfs.Compliance, day)
+	if err := s.DeleteVolume(admin, "w"); !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "volume w holds files") {
+		t.Errorf("delete a volume holding a locked file: %v", err)
 	}
 }

@@ -220,7 +220,9 @@ const beforeRestore = "Before restore"
 // included, from one of the volume's snapshots, and returns where it put
 // it. Nothing is copied or uploaded: the restored files reference the
 // snapshot's blocks. They are new files (new ids), with the modes and
-// modification times they had, and count towards the quota.
+// modification times they had, without the retentions and legal holds
+// they had (ADR-0074), and count towards the quota. A file kept by one is
+// not replaced, nor a folder or volume holding one.
 //
 // With replace, the entry at p -- if there is one -- is replaced, in one
 // transaction, after an automatic snapshot of how things were, so the
@@ -272,7 +274,7 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 		copyName := restoredName(name, src.Kind == meta.Dir, snap.snap.Created.In(v.fs.opts.TimeZone), i)
 		err := v.fs.guarded(ctx, func() error {
 			return v.fs.meta.Apply(ctx, meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{
-				From: *snap.at, Sources: []meta.Name{nameOf(src)}, Into: parent.ID, Name: copyName}})
+				From: *snap.at, Sources: []meta.Name{nameOf(src)}, Into: parent.ID, Name: copyName, Drop: retentionDropped}})
 		}, parent.ID)
 		if errors.Is(err, fs.ErrExist) && i < 100 {
 			continue
@@ -286,10 +288,14 @@ func (v *Volume) Restore(ctx context.Context, snapshot int64, p string, replace 
 
 // replace puts the snapshot's entry src back at c, in one transaction.
 func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c string) error {
-	ch := meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{From: *snap.at}}
+	ch := meta.Change{Volume: v.rec.ID, Restore: &meta.RestoreUpdate{From: *snap.at, Drop: retentionDropped}}
 	var told []Change
 	if c == "/" {
-		if err := v.mayRemove(ctx, meta.Inode{ID: v.rec.Root, Kind: meta.Dir}, c); err != nil {
+		root := meta.Inode{ID: v.rec.Root, Kind: meta.Dir}
+		if err := v.mayRetire(ctx, root); err != nil {
+			return err
+		}
+		if err := v.mayRemove(ctx, root, c); err != nil {
 			return err
 		}
 		live, err := v.children(ctx, v.rec.Root)
@@ -330,6 +336,9 @@ func (v *Volume) replace(ctx context.Context, snap *Volume, src meta.Inode, c st
 	cur, err := v.fs.meta.Lookup(ctx, parent.ID, path.Base(c))
 	switch {
 	case err == nil:
+		if err := v.mayRetire(ctx, cur); err != nil {
+			return err
+		}
 		if err := v.mayRemove(ctx, cur, c); err != nil {
 			return err
 		}

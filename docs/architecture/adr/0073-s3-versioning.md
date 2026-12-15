@@ -1,7 +1,9 @@
 # ADR-0073: S3 versioning
 
 **Status:** Accepted — 2026-12-15. Amends ADR-0032: buckets can keep
-earlier versions of their objects.
+earlier versions of their objects. Amended by ADR-0074: a version locked
+by Object Lock can't be deleted, and a bucket with Object Lock can't
+suspend its versioning.
 
 ## Context
 

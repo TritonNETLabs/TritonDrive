@@ -623,8 +623,31 @@ Only changes made over S3 keep versions. A file changed over SMB, NFS,
 WebDAV, SFTP or the web app changes in place, as before; snapshots keep
 earlier states of those.
 
-**What it doesn't do.** Object Lock, lifecycle rules, and bucket policies
-and ACLs. Multipart
+**Object Lock.** Backup programs use it so that nobody can change or
+delete a backup before its time. A bucket made with Object Lock
+(`aws s3api create-bucket --object-lock-enabled-for-bucket`) has it, and
+versioning on. The person who made a bucket, or an administrator, can
+also turn it on later for a bucket that keeps versions. It can't be
+turned off. S3 tools then lock files, for a time or until they release
+them (a *legal hold*). A bucket can lock every new file for a set time.
+
+A locked file can be read everywhere, but nobody can change, rename or
+delete it: not over S3, SMB, NFS, WebDAV or SFTP, not in the web app, and
+not by restoring a snapshot over it. S3 tools can still write over its
+name or delete it: the locked version is kept. Locks come in two modes:
+
+- *Governance*: an administrator can lift the locks of a bucket's files
+  on the *Shares* page: open the bucket's menu and choose *Lift
+  governance locks*. Legal holds stay.
+- *Compliance*: nobody can lift it, not even an administrator. A share
+  holding such files can't be deleted or moved to another folder, and
+  their volume can't be deleted, until the last lock ends.
+
+Copies of a locked file aren't locked. Locks don't stop someone who has
+the storage accounts' keys or this machine's disk. They end by this
+machine's clock: keep it right.
+
+**What it doesn't do.** Lifecycle rules, and bucket policies and ACLs. Multipart
 uploads are written twice -- the parts, then the object -- and unfinished
 ones are cleared after 7 days. Keys aren't carried over by a pool import;
 make new ones.

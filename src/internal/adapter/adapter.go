@@ -52,6 +52,9 @@ type Grant struct {
 	// Versioning is the share's S3 versioning (ADR-0073): "Enabled",
 	// "Suspended", or "" if it was never turned on.
 	Versioning string
+	// ObjectLock is the share's S3 Object Lock configuration, as the S3
+	// gateway encodes it; nil if it was never turned on (ADR-0074).
+	ObjectLock []byte
 	// Actor is who uses the share: the user, with their groups, whom ACLs
 	// are checked for and who owns what they make (ADR-0026). NFS clients
 	// act as the user their network's access names, or nobody.
@@ -149,11 +152,12 @@ type S3Directory interface {
 	// Buckets made over S3 (ADR-0072). user is the caller.
 
 	// MakeBucket makes the share a new bucket is: a new folder named name
-	// in the place set for new buckets, read-write for user alone.
-	// ErrDenied if user may not make buckets, ErrNoBucketPlace if no place
-	// is set, ErrBucketExists if a share has the name, ErrFolderExists if
-	// the folder is there already.
-	MakeBucket(ctx context.Context, user, name string) error
+	// in the place set for new buckets, read-write for user alone; with
+	// lock, with Object Lock and versioning on (ADR-0074). ErrDenied if
+	// user may not make buckets, ErrNoBucketPlace if no place is set,
+	// ErrBucketExists if a share has the name, ErrFolderExists if the
+	// folder is there already.
+	MakeBucket(ctx context.Context, user, name string, lock bool) error
 	// DeleteBucket deletes the share a bucket is, and its folder when no
 	// other share needs it, once the folder is empty: ErrDenied unless
 	// user made it or is an administrator, ErrBucketNotEmpty.
@@ -168,8 +172,14 @@ type S3Directory interface {
 	SetBucketCORS(ctx context.Context, user, name string, cors []byte) error
 	// SetBucketVersioning turns a bucket's versioning on ("Enabled") or
 	// suspends it ("Suspended") (ADR-0073). ErrDenied unless user made it
-	// or is an administrator.
+	// or is an administrator; ErrObjectLockOn to suspend it with Object
+	// Lock on.
 	SetBucketVersioning(ctx context.Context, user, name, status string) error
+	// SetBucketObjectLock sets a bucket's Object Lock configuration, as
+	// the S3 gateway encodes it (ADR-0074): it is never turned off again.
+	// ErrDenied unless user made it or is an administrator; ErrVersioningOff
+	// unless the bucket keeps versions.
+	SetBucketObjectLock(ctx context.Context, user, name string, config []byte) error
 	// BucketCORS returns a bucket's CORS rules for anyone, since browsers
 	// ask for them before they sign; nil if it has none or there is no
 	// such bucket.
@@ -184,6 +194,9 @@ type Bucket struct {
 	// Versioning is "Enabled", "Suspended", or "" if never turned on
 	// (ADR-0073).
 	Versioning string
+	// ObjectLock is the Object Lock configuration, as the S3 gateway
+	// encodes it; nil if never turned on (ADR-0074).
+	ObjectLock []byte
 	// Manage says whether the caller may change the settings and delete
 	// the bucket: its maker and administrators may.
 	Manage bool
@@ -195,6 +208,9 @@ var (
 	ErrBucketExists   = errors.New("adapter: a share has that name")
 	ErrFolderExists   = errors.New("adapter: a folder of that name is there already")
 	ErrBucketNotEmpty = errors.New("adapter: the bucket is not empty")
+	// Object Lock needs versioning on, and keeps it on (ADR-0074).
+	ErrVersioningOff = errors.New("adapter: the bucket doesn't keep versions")
+	ErrObjectLockOn  = errors.New("adapter: the bucket has Object Lock, so its versioning stays on")
 )
 
 // SnapshotDir is the hidden directory at the top of each share, over every

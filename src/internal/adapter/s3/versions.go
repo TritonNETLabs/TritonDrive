@@ -156,10 +156,11 @@ func (b *Backend) keep(g adapter.Grant, h history, vp string, keepNull bool) (st
 	return path.Join(h.dir, name), nil
 }
 
-// undo removes what keep kept, the write having failed.
-func (b *Backend) undo(g adapter.Grant, kept string) {
+// undo removes what keep kept of the object at vp, the write having
+// failed: retained or not, the object still holds it (ADR-0074).
+func (b *Backend) undo(g adapter.Grant, kept, vp string) {
 	if kept != "" {
-		g.Volume.RemoveVersion(b.server(g), kept, "")
+		g.Volume.UndoKeep(b.server(g), kept, vp)
 	}
 }
 
@@ -234,8 +235,13 @@ func (b *Backend) deleteKept(g adapter.Grant, p, vp string, ifMatch *string) (de
 		return deleted{}, err
 	}
 	if live {
-		if err := g.Volume.Remove(uctx, vp); err != nil {
-			b.undo(g, k)
+		// Kept as a version, a retained object may go (ADR-0074).
+		rctx := uctx
+		if k != "" {
+			rctx = vfs.WithVersionKept(uctx)
+		}
+		if err := g.Volume.Remove(rctx, vp); err != nil {
+			b.undo(g, k, vp)
 			return deleted{}, toS3(err)
 		}
 	}

@@ -123,6 +123,8 @@ func (b *Backend) CreateMultipartUpload(ctx context.Context, in s3response.Creat
 	rec := uploadRecord{Share: g.ID, Key: key, User: user, Created: time.Now().UTC(),
 		Headers: headers{ContentType: str(in.ContentType), ContentEncoding: str(in.ContentEncoding), ContentDisposition: str(in.ContentDisposition),
 			ContentLanguage: str(in.ContentLanguage), CacheControl: str(in.CacheControl), Expires: str(in.Expires), Meta: in.Metadata, Tags: tags}}
+	// The retention and legal hold asked for go on the object at the end.
+	rec.Headers = lockHeaders(rec.Headers, in.ObjectLockMode, in.ObjectLockRetainUntilDate, in.ObjectLockLegalHoldStatus)
 	data, _ := json.Marshal(rec)
 	if err := area.Mkdir(sctx, uploadDir(id), 0o700); err != nil {
 		return out, toS3(err)

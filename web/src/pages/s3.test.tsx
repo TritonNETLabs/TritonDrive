@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { BucketPlace, S3Key, Share, User, Volume } from "../api";
+import type { BucketPlace, ObjectLock, S3Key, Share, User, Volume } from "../api";
+import { ToastProvider } from "../components";
 import { fakeServer } from "../test/fakeServer";
 import { MyShares } from "./MyShares";
 import { BucketsSetting } from "./S3Keys";
@@ -175,6 +176,39 @@ describe("Buckets made over S3 (ADR-0072)", () => {
     expect(await screen.findByText("S3 keeps earlier versions")).toBeInTheDocument();
     expect(screen.getByText("S3 versions paused: the ones kept stay")).toBeInTheDocument();
     expect(screen.getAllByText(/S3 keeps|S3 versions/)).toHaveLength(2);
+  });
+
+  it("says which buckets lock files, and lets an administrator lift governance locks", async () => {
+    const share = (name: string, object_lock?: ObjectLock): Share => ({
+      name, volume: "family", path: "/" + name, access: [], created: "", webdav: "/dav/" + name, versioning: object_lock && "Enabled", object_lock,
+    });
+    const calls = fakeServer({
+      "GET /api/shares": [share("vault", {}), share("month", { mode: "COMPLIANCE", days: 30 }), share("year", { mode: "GOVERNANCE", years: 1 }), share("plain")],
+      "GET /api/users": [],
+      "GET /api/volumes": [family],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "POST /api/shares/year/lift-governance": { lifted: 3 },
+    });
+    render(
+      <ToastProvider>
+        <Shares sftpPort={0} s3={endpoint} />
+      </ToastProvider>,
+    );
+    expect(await screen.findByText("S3 can lock its files")).toBeInTheDocument();
+    expect(screen.getByText("S3 locks new files for 30 days, in compliance mode")).toBeInTheDocument();
+    expect(screen.getByText("S3 locks new files for 1 year, in governance mode")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for year" }));
+    await user.click(screen.getByRole("menuitem", { name: "Lift governance locks" }));
+    expect(screen.getByText(/Files in compliance mode, and files on legal hold, stay locked/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Lift locks" }));
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/shares/year/lift-governance")).toBe(true));
+    expect(await screen.findByText("Unlocked 3 files in “year”")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Actions for plain" }));
+    expect(screen.getByRole("menuitem", { name: "Delete share" })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Lift governance locks" })).not.toBeInTheDocument();
   });
 
   it("tells a user who may make buckets that they can", async () => {

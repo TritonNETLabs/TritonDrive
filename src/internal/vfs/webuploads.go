@@ -274,6 +274,9 @@ func (v *Volume) keepReplaced(ctx context.Context, n meta.Inode, p, by string) (
 	if err := v.mayDeleteName(ctx, n); err != nil {
 		return nil, pathErr("place", p, err)
 	}
+	if err := v.mayChange(n); err != nil {
+		return nil, pathErr("place", p, err)
+	}
 	if err := v.mayRemove(ctx, n, p); err != nil {
 		return nil, pathErr("place", p, err)
 	}

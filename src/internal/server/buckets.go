@@ -135,8 +135,9 @@ func mayManage(tx systemstore.Tx, user string, sh systemstore.Share) (bool, erro
 
 // MakeBucket implements adapter.S3Directory: a share for a bucket made
 // over S3, on a new folder in the place set for buckets, read-write for
-// its maker alone.
-func (s *Server) MakeBucket(ctx context.Context, user, name string) error {
+// its maker alone; with lock, with Object Lock and versioning on
+// (ADR-0074).
+func (s *Server) MakeBucket(ctx context.Context, user, name string, lock bool) error {
 	ctx = Acting(ctx, user)
 	if !shareName.MatchString(name) {
 		return invalid("share names are 1-64 letters, digits, dots, hyphens and underscores")
@@ -189,9 +190,13 @@ func (s *Server) MakeBucket(ctx context.Context, user, name string) error {
 		return err
 	}
 	access := []systemstore.Access{{User: user, Writable: true}}
+	made := systemstore.Share{Name: name, Volume: place.Volume, Path: folder, Created: s.now(),
+		Access: access, NFS: []systemstore.NFSAccess{}, SMBNoCaching: true, Maker: user}
+	if lock {
+		made.Versioning, made.ObjectLock = "Enabled", objectLockOn
+	}
 	err = s.update(ctx, func(tx systemstore.Tx) error {
-		_, err := tx.CreateShare(systemstore.Share{Name: name, Volume: place.Volume, Path: folder, Created: s.now(),
-			Access: access, NFS: []systemstore.NFSAccess{}, SMBNoCaching: true, Maker: user})
+		_, err := tx.CreateShare(made)
 		return err
 	})
 	if err != nil {
@@ -207,7 +212,12 @@ func (s *Server) MakeBucket(ctx context.Context, user, name string) error {
 	for i := range c {
 		c[i].From = ""
 	}
-	s.Record(ctx, Entry{Area: AreaShares, Action: "bucket.add", Text: "Made bucket " + name + " over S3, on volume " + place.Volume + ".", Changes: c})
+	text := "Made bucket " + name + " over S3, on volume " + place.Volume + "."
+	if lock {
+		c = append(c, Change{What: "Versioning", To: "On"}, Change{What: "Object Lock", To: "On"})
+		text = "Made bucket " + name + " over S3, on volume " + place.Volume + ", with Object Lock."
+	}
+	s.Record(ctx, Entry{Area: AreaShares, Action: "bucket.add", Text: text, Changes: c})
 	return nil
 }
 
@@ -299,7 +309,7 @@ func (s *Server) Bucket(ctx context.Context, user, name string) (adapter.Bucket,
 		if out.Manage, err = mayManage(tx, user, sh); err != nil {
 			return err
 		}
-		out.Tags, out.CORS, out.Versioning = decodeTags(sh.Tags), sh.CORS, sh.Versioning
+		out.Tags, out.CORS, out.Versioning, out.ObjectLock = decodeTags(sh.Tags), sh.CORS, sh.Versioning, sh.ObjectLock
 		return nil
 	})
 	return out, err
@@ -423,6 +433,9 @@ func (s *Server) SetBucketVersioning(ctx context.Context, user, name, status str
 	}
 	var was string
 	err := s.setBucket(ctx, user, name, func(tx systemstore.Tx, sh systemstore.Share) error {
+		if status != "Enabled" && objectLockOf(sh.ObjectLock) != nil {
+			return adapter.ErrObjectLockOn // ADR-0074
+		}
 		was = sh.Versioning
 		return tx.SetShareVersioning(name, status)
 	})

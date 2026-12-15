@@ -821,6 +821,10 @@ func (f *File) logSmall(ctx context.Context) (seq uint64, logged bool, err error
 	// Appended and added under the node's lock: the log's order is the
 	// order the writes lie in, after a crash too.
 	n.mu.Lock()
+	if f.v.keepsFiles() && n.retention.Active(now) {
+		n.mu.Unlock()
+		return 0, false, ErrRetained
+	}
 	seq, err = fsys.wlog.Append(recs...)
 	if err != nil {
 		n.mu.Unlock()
@@ -1106,8 +1110,12 @@ func (f *File) commit(ctx context.Context, cause string, only func(int64) bool, 
 		return err
 	}
 	// A private volume locked meanwhile keeps the writes buffered, and
-	// refuses them (ADR-0045).
+	// refuses them (ADR-0045); so does a file retained meanwhile
+	// (ADR-0074).
 	if err := f.v.unlocked(); err != nil {
+		return err
+	}
+	if err := f.v.mayChange(n); err != nil {
 		return err
 	}
 	var cur crypto.FileMeta

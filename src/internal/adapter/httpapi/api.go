@@ -221,6 +221,7 @@ func (a *API) Handler() http.Handler {
 	auth("POST /api/shares", a.createShare)
 	auth("PUT /api/shares/{name}", a.updateShare)
 	auth("DELETE /api/shares/{name}", a.deleteShare)
+	auth("POST /api/shares/{name}/lift-governance", a.liftGovernance)
 
 	auth("GET /api/disks", a.disks)
 	auth("POST /api/disks", a.createDisk)
@@ -407,6 +408,8 @@ func status(err error) (int, string) {
 	case errors.Is(err, server.ErrInvalid), errors.Is(err, fs.ErrInvalid), errors.Is(err, vfs.ErrNotDir), errors.Is(err, vfs.ErrIsDir),
 		errors.Is(err, vfs.ErrSymlink), errors.Is(err, vfs.ErrLoop):
 		return http.StatusBadRequest, "invalid"
+	case errors.Is(err, vfs.ErrRetained):
+		return http.StatusForbidden, "retained"
 	case errors.Is(err, server.ErrDenied), errors.Is(err, fs.ErrPermission):
 		return http.StatusForbidden, "denied"
 	case errors.Is(err, server.ErrNotFound), errors.Is(err, fs.ErrNotExist):
@@ -434,6 +437,14 @@ func (a *API) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if code == "in_use" {
 		// Another protocol's lock (ADR-0028): say so plainly.
 		msg = "in use: someone has it open and locked over another protocol"
+		var pe *fs.PathError
+		if errors.As(err, &pe) {
+			msg = pe.Path + " is " + msg
+		}
+	}
+	if code == "retained" {
+		// S3 Object Lock (ADR-0074).
+		msg = "locked: a retention or a legal hold set over S3 keeps it from being changed or deleted"
 		var pe *fs.PathError
 		if errors.As(err, &pe) {
 			msg = pe.Path + " is " + msg
@@ -1780,6 +1791,13 @@ func (a *API) updateShare(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) deleteShare(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.DeleteShare(r.Context(), r.PathValue("name")))
+}
+
+// liftGovernance ends the governance-mode retentions of a bucket's files
+// (ADR-0074).
+func (a *API) liftGovernance(w http.ResponseWriter, r *http.Request) {
+	n, err := a.S.LiftGovernance(r.Context(), r.PathValue("name"))
+	a.respond(w, r, http.StatusOK, map[string]int{"lifted": n}, err)
 }
 
 // ---- Disks (ADR-0056) -------------------------------------------------------------

@@ -30,7 +30,8 @@ import (
 // In the live volume, copying needs the right to read every entry copied
 // and to add to into. The copies belong to ctx's actor, with into's group
 // and the ACL it passes down, as entries they made there would, and keep
-// their modes, times, links and extended attributes. v may be a snapshot's
+// their modes, times, links and extended attributes, but not a retention
+// or legal hold (ADR-0074): a copy is a new file. v may be a snapshot's
 // view: the System actor's restore into a folder of its choice, whose
 // copies keep the snapshot's owners and ACLs. Either way the copies count
 // towards the quota.
@@ -68,7 +69,7 @@ func (v *Volume) Copy(ctx context.Context, from, into string) (string, error) {
 	if err != nil {
 		return "", pathErr("copy", ic, err)
 	}
-	r := &meta.RestoreUpdate{From: meta.Live(v.rec.ID), Sources: []meta.Name{nameOf(src)}, Into: dir.ID}
+	r := &meta.RestoreUpdate{From: meta.Live(v.rec.ID), Sources: []meta.Name{nameOf(src)}, Into: dir.ID, Drop: retentionDropped}
 	if v.at != nil {
 		r.From = *v.at
 	} else {

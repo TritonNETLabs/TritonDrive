@@ -61,6 +61,9 @@ type Share struct {
 	// Versioning is the share's S3 versioning (ADR-0073): "Enabled",
 	// "Suspended", or "" if it was never turned on.
 	Versioning string `json:"versioning,omitempty"`
+	// ObjectLock is the share's S3 Object Lock (ADR-0074); nil if it was
+	// never turned on.
+	ObjectLock *ObjectLock `json:"object_lock,omitempty"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -141,7 +144,7 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 		all, err := tx.Shares()
 		for _, r := range all {
 			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
-				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning}
+				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning, ObjectLock: objectLockOf(r.ObjectLock)}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}
@@ -285,6 +288,9 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 	if err := s.prepare(ctx, &req); err != nil {
 		return Share{}, err
 	}
+	if err := s.keepsLocked(ctx, name, func(sh systemstore.Share) bool { return sh.Volume != req.Volume || sh.Path != req.Path }); err != nil {
+		return Share{}, err
+	}
 	var was, now systemstore.Share
 	err := s.update(ctx, func(tx systemstore.Tx) error {
 		// Options left out are as they were.
@@ -324,8 +330,13 @@ func (s *Server) UpdateShare(ctx context.Context, name string, req ShareRequest)
 	return s.Share(ctx, name)
 }
 
-// DeleteShare removes a share. Its folder and files stay in the volume.
+// DeleteShare removes a share. Its folder and files stay in the volume;
+// but a bucket holding files locked in compliance mode stays too
+// (ADR-0074).
 func (s *Server) DeleteShare(ctx context.Context, name string) error {
+	if err := s.keepsLocked(ctx, name, func(systemstore.Share) bool { return true }); err != nil {
+		return err
+	}
 	if err := s.update(ctx, func(tx systemstore.Tx) error { return tx.DeleteShare(name) }); err != nil {
 		return err
 	}
@@ -409,7 +420,7 @@ func (s *Server) readGrants(ctx context.Context, user string) ([]adapter.Grant, 
 			continue
 		}
 		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Links: g.Links,
-			Versioning: g.Versioning, Actor: actor})
+			Versioning: g.Versioning, ObjectLock: g.ObjectLock, Actor: actor})
 	}
 	return out, nil
 }

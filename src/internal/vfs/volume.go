@@ -43,6 +43,9 @@ type Entry struct {
 	// what it amounts to (ADR-0026).
 	Owner, Group int64
 	HasACL       bool
+	// Retention is a file's retention and legal hold (ADR-0074), active
+	// or not; zero if it never had one.
+	Retention Retention
 }
 
 // IsLink reports whether the entry is a symbolic link.
@@ -89,6 +92,9 @@ func (v *Volume) entry(ctx context.Context, n meta.Inode, name string) Entry {
 func entryOf(n meta.Inode, name string) Entry {
 	e := Entry{Name: name, Size: n.Size, Mode: fs.FileMode(n.Mode) & fs.ModePerm, ModTime: n.MTime, ChangeTime: n.CTime, IsDir: n.Kind == meta.Dir, ID: n.ID, Links: max(n.Links, 1),
 		Owner: n.Owner, Group: n.Group, HasACL: n.ACLID != 0}
+	if _, ok := n.Xattrs[retentionXattr]; ok && n.Kind == meta.File {
+		e.Retention = retentionOf(n)
+	}
 	switch n.Kind {
 	case meta.Dir:
 		e.Mode |= fs.ModeDir
@@ -504,6 +510,9 @@ func (v *Volume) Remove(ctx context.Context, p string) error {
 		err = v.mayDeleteName(ctx, n)
 	}
 	if err == nil {
+		err = v.mayReplace(ctx, n)
+	}
+	if err == nil {
 		err = v.mayRemove(ctx, n, c)
 	}
 	if err == nil {
@@ -534,9 +543,11 @@ func (v *Volume) mayDeleteName(ctx context.Context, n meta.Inode) error {
 }
 
 // mayDeleteTree checks ctx's actor may delete everything below the
-// directory n.
+// directory n, and that no file there is retained (ADR-0074), whoever
+// asks.
 func (v *Volume) mayDeleteTree(ctx context.Context, n meta.Inode) error {
-	if ActorOf(ctx).System {
+	system := ActorOf(ctx).System
+	if system && !v.keepsFiles() {
 		return nil
 	}
 	queue := []meta.Inode{n}
@@ -548,7 +559,12 @@ func (v *Volume) mayDeleteTree(ctx context.Context, n meta.Inode) error {
 			return err
 		}
 		for _, k := range kids {
-			if err := v.mayDelete(ctx, d, k); err != nil {
+			if !system {
+				if err := v.mayDelete(ctx, d, k); err != nil {
+					return err
+				}
+			}
+			if err := v.mayChange(k); err != nil {
 				return err
 			}
 			if k.Kind == meta.Dir {
@@ -578,6 +594,9 @@ func (v *Volume) RemoveAll(ctx context.Context, p string) error {
 	}
 	if c != "/" {
 		err = v.mayDeleteName(ctx, n)
+	}
+	if err == nil {
+		err = v.mayReplace(ctx, n)
 	}
 	if err == nil && n.Kind == meta.Dir {
 		err = v.mayDeleteTree(ctx, n)
@@ -659,11 +678,18 @@ func (v *Volume) Rename(ctx context.Context, oldPath, newPath string) error {
 		if err := v.mayDelete(ctx, dir, dst); err != nil {
 			return pathErr("rename", nc, err)
 		}
+		if err := v.mayChange(dst); err != nil {
+			return pathErr("rename", nc, err)
+		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return pathErr("rename", nc, err)
 	}
-	// Moving takes deleting the old name and adding to the new folder.
+	// Moving takes deleting the old name and adding to the new folder. A
+	// retained file stays where it is; a folder holding some may move.
 	if err := v.mayDeleteName(ctx, src); err != nil {
+		return pathErr("rename", oc, err)
+	}
+	if err := v.mayChange(src); err != nil {
 		return pathErr("rename", oc, err)
 	}
 	if err := v.allow(ctx, dir, adding(src.Kind)); err != nil {
@@ -724,6 +750,11 @@ func (v *Volume) Chtimes(ctx context.Context, p string, mtime time.Time) error {
 	n, err := v.lookup(ctx, c)
 	if err == nil {
 		err = v.allow(ctx, n, acl.WriteAttributes)
+	}
+	if err == nil {
+		// S3 takes a file whose time changed for another version
+		// (ADR-0073): a retained file keeps its time.
+		err = v.mayChange(n)
 	}
 	if err == nil {
 		// Logged writes are merged first: merging sets the time of the
@@ -815,6 +846,12 @@ func (v *Volume) OpenFile(ctx context.Context, p string, flag int, perm fs.FileM
 	// rights, checked when the file is opened, as POSIX and Windows do.
 	if !made {
 		if err := v.allow(ctx, n, openRights(flag)); err != nil {
+			return nil, pathErr("open", c, err)
+		}
+	}
+	// A retained file opens for reading only (ADR-0074).
+	if flag&(os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_APPEND) != 0 {
+		if err := v.mayChange(n); err != nil {
 			return nil, pathErr("open", c, err)
 		}
 	}

@@ -28,8 +28,10 @@ type buckets struct {
 	made   map[string]*made
 	peers  []adapter.Peer
 	next   int64
-	// versioning is each share's (ADR-0073); alice manages docs.
+	// versioning and locks are each share's versioning (ADR-0073) and
+	// Object Lock (ADR-0074); alice manages docs.
 	versioning map[string]string
+	locks      map[string][]byte
 }
 
 type made struct {
@@ -55,7 +57,7 @@ func (d *directory) Grants(ctx context.Context, user string) ([]adapter.Grant, e
 		}
 	}
 	for i := range gs {
-		gs[i].Versioning = d.versioning[gs[i].Share]
+		gs[i].Versioning, gs[i].ObjectLock = d.versioning[gs[i].Share], d.locks[gs[i].Share]
 	}
 	return gs, nil
 }
@@ -66,6 +68,9 @@ func (d *buckets) SetBucketVersioning(_ context.Context, user, name, status stri
 	if _, err := d.mine(user, name); err != nil && !(name == "docs" && user == "alice") {
 		return err
 	}
+	if status == "Suspended" && d.locks[name] != nil {
+		return adapter.ErrObjectLockOn
+	}
 	if d.versioning == nil {
 		d.versioning = map[string]string{}
 	}
@@ -73,7 +78,23 @@ func (d *buckets) SetBucketVersioning(_ context.Context, user, name, status stri
 	return nil
 }
 
-func (d *buckets) MakeBucket(ctx context.Context, user, name string) error {
+func (d *buckets) SetBucketObjectLock(_ context.Context, user, name string, config []byte) error {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	if _, err := d.mine(user, name); err != nil && !(name == "docs" && user == "alice") {
+		return err
+	}
+	if d.versioning[name] != "Enabled" {
+		return adapter.ErrVersioningOff
+	}
+	if d.locks == nil {
+		d.locks = map[string][]byte{}
+	}
+	d.locks[name] = config
+	return nil
+}
+
+func (d *buckets) MakeBucket(ctx context.Context, user, name string, lock bool) error {
 	d.bmu.Lock()
 	defer d.bmu.Unlock()
 	if p, ok := adapter.PeerOf(ctx); ok {
@@ -94,6 +115,15 @@ func (d *buckets) MakeBucket(ctx context.Context, user, name string) error {
 	}
 	d.next++
 	d.made[name] = &made{maker: user, id: 100 + d.next}
+	if lock {
+		if d.versioning == nil {
+			d.versioning = map[string]string{}
+		}
+		if d.locks == nil {
+			d.locks = map[string][]byte{}
+		}
+		d.versioning[name], d.locks[name] = "Enabled", []byte(`{"Enabled":true}`)
+	}
 	return nil
 }
 
@@ -137,7 +167,7 @@ func (d *buckets) Bucket(_ context.Context, user, name string) (adapter.Bucket, 
 	if !ok {
 		return adapter.Bucket{}, nil
 	}
-	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Versioning: d.versioning[name], Manage: m.maker == user}, nil
+	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Versioning: d.versioning[name], ObjectLock: d.locks[name], Manage: m.maker == user}, nil
 }
 
 func (d *buckets) SetBucketTags(_ context.Context, user, name string, tags map[string]string) error {
@@ -231,7 +261,6 @@ func TestBuckets(t *testing.T) {
 	for _, n := range []string{"Photos", "ab", "a_b", "-ab", "ab-", "a..b", "192.168.1.1", "xn--ab", "ab-s3alias", strings.Repeat("a", 64)} {
 		want(t, "the name "+n, mk(a, n), "InvalidBucketName")
 	}
-	want(t, "with Object Lock", mk(a, "locked", func(in *s3.CreateBucketInput) { in.ObjectLockEnabledForBucket = aws.Bool(true) }), "NotImplemented")
 	if err := mk(a, "open", func(in *s3.CreateBucketInput) {
 		in.ACL = types.BucketCannedACLPublicRead
 		in.ObjectOwnership = types.ObjectOwnershipBucketOwnerPreferred

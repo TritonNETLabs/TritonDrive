@@ -1,6 +1,6 @@
 import { type FormEvent, useState } from "react";
 import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, LogOut, Monitor, Network, Package, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
-import { api, type Access, type Group, type HeldLock, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
+import { api, type Access, type Group, type HeldLock, type NFSAccess, type ObjectLock, type Share, type SignIn, type User, type Volume } from "../api";
 import { formatAgo } from "../format";
 import {
   Alert,
@@ -44,6 +44,13 @@ export function nfsParts(nfs: string) {
   return m ? { host: m[1], port: Number(m[2]), share: m[3] } : null;
 }
 
+/** objectLockText says what a bucket's S3 Object Lock does to new files (ADR-0074). */
+export function objectLockText(l: ObjectLock) {
+  if (!l.mode) return "S3 can lock its files";
+  const n = l.years ? `${l.years} ${l.years === 1 ? "year" : "years"}` : `${l.days} ${l.days === 1 ? "day" : "days"}`;
+  return `S3 locks new files for ${n}, in ${l.mode === "COMPLIANCE" ? "compliance" : "governance"} mode`;
+}
+
 /** protocols names the ways a share can be reached. */
 function protocols(s: Share, sftpPort: number) {
   return ["WebDAV", (s.sftp || sftpPort) && "SFTP", s.smb && (s.smb_no_caching ? "SMB (no client caching)" : "SMB"), s.nfs && "NFS"].filter(Boolean).join(" · ");
@@ -56,6 +63,7 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
   const volumes = useLoad(() => api.volumes());
   const [editing, setEditing] = useState<Share | "new" | null>(null);
   const [deleting, setDeleting] = useState<Share | null>(null);
+  const [lifting, setLifting] = useState<Share | null>(null);
   const [connecting, setConnecting] = useState<Share | null>(null);
   const toast = useToast();
 
@@ -107,11 +115,13 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
                       {s.versioning === "Enabled" ? "S3 keeps earlier versions" : "S3 versions paused: the ones kept stay"}
                     </div>
                   )}
+                  {s.object_lock && <div className="faint small truncate">{objectLockText(s.object_lock)}</div>}
                 </div>
                 <Menu
                   label={`Actions for ${s.name}`}
                   items={[
                     { label: "Edit share", icon: Pencil, onSelect: () => setEditing(s) },
+                    ...(s.object_lock ? [{ label: "Lift governance locks", icon: Unlock, onSelect: () => setLifting(s) }] : []),
                     { label: "Delete share", icon: Trash2, danger: true, onSelect: () => setDeleting(s) },
                   ]}
                 />
@@ -184,6 +194,19 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
           }}
         >
           Users lose access through this share. The folder and its files stay in the volume.
+        </Confirm>
+      )}
+      {lifting && (
+        <Confirm
+          title={`Lift governance locks in ${lifting.name}?`}
+          confirmLabel="Lift locks"
+          onClose={() => setLifting(null)}
+          onConfirm={async () => {
+            const { lifted } = await api.liftGovernance(lifting.name);
+            toast("ok", lifted ? `Unlocked ${lifted} ${lifted === 1 ? "file" : "files"} in “${lifting.name}”` : `No files in “${lifting.name}” were locked in governance mode`);
+          }}
+        >
+          Files that S3 locked in governance mode can be changed and deleted again. Files in compliance mode, and files on legal hold, stay locked.
         </Confirm>
       )}
     </>

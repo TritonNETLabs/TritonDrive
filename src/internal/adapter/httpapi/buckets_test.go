@@ -9,7 +9,9 @@ import (
 )
 
 // TestBucketRoutes (ADR-0072): an administrator chooses where buckets made
-// over S3 go and lets users make them; the share list says who made one.
+// over S3 go and lets users make them; the share list says who made one,
+// and which have Object Lock, whose governance locks an administrator
+// lifts (ADR-0074).
 func TestBucketRoutes(t *testing.T) {
 	e := volumeEnv(t)
 	e.call("POST", "/api/users", map[string]any{"name": "bob", "password": "bob password"}, http.StatusCreated, nil)
@@ -34,12 +36,28 @@ func TestBucketRoutes(t *testing.T) {
 	if !me.Buckets {
 		t.Errorf("bob = %+v", me)
 	}
-	if err := e.s.MakeBucket(context.Background(), "bob", "photos"); err != nil {
+	if err := e.s.MakeBucket(context.Background(), "bob", "photos", false); err != nil {
 		t.Fatal(err)
 	}
 	var shares []server.Share
 	e.call("GET", "/api/shares", nil, http.StatusOK, &shares)
-	if len(shares) != 1 || shares[0].Maker != "bob" || shares[0].Path != "/s3/photos" {
+	if len(shares) != 1 || shares[0].Maker != "bob" || shares[0].Path != "/s3/photos" || shares[0].ObjectLock != nil {
 		t.Errorf("the shares = %+v", shares)
 	}
+
+	// An administrator lifts a bucket's governance locks (ADR-0074).
+	if err := e.s.MakeBucket(context.Background(), "bob", "vault", true); err != nil {
+		t.Fatal(err)
+	}
+	e.call("GET", "/api/shares", nil, http.StatusOK, &shares)
+	if len(shares) != 2 || shares[1].Name != "vault" || shares[1].ObjectLock == nil {
+		t.Errorf("the shares = %+v", shares)
+	}
+	var lifted map[string]int
+	e.call("POST", "/api/shares/vault/lift-governance", nil, http.StatusOK, &lifted)
+	if lifted["lifted"] != 0 {
+		t.Errorf("lifted = %v", lifted)
+	}
+	bob.call("POST", "/api/shares/vault/lift-governance", nil, http.StatusForbidden, nil)
+	e.call("POST", "/api/shares/photos/lift-governance", nil, http.StatusBadRequest, nil)
 }

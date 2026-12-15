@@ -90,6 +90,9 @@ func (v *Volume) Trash(ctx context.Context, p, by string) (TrashItem, error) {
 	if err == nil {
 		err = v.mayDeleteName(ctx, n)
 	}
+	if err == nil {
+		err = v.mayChange(n)
+	}
 	if err == nil && n.Kind == meta.Dir {
 		err = v.mayDeleteTree(ctx, n)
 	}

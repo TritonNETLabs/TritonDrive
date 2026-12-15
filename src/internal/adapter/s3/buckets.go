@@ -44,8 +44,6 @@ const bucketTagsMax = 50
 var (
 	errNoPlace = s3err.APIError{Code: "AccessDenied", HTTPStatusCode: http.StatusForbidden,
 		Description: "Buckets can't be made yet: an administrator chooses where they go, in TritonDrive's Settings, under S3 buckets."}
-	errNoLock = s3err.APIError{Code: "NotImplemented", HTTPStatusCode: http.StatusNotImplemented,
-		Description: "TritonDrive can't make buckets with Object Lock yet."}
 	errBucketACL = s3err.APIError{Code: "InvalidArgument", HTTPStatusCode: http.StatusBadRequest,
 		Description: "TritonDrive buckets have no ACLs: who may use a bucket is set in TritonDrive."}
 	errBucketTags = s3err.APIError{Code: "InvalidTag", HTTPStatusCode: http.StatusBadRequest,
@@ -78,6 +76,10 @@ func bucketErr(err error, bucket string) error {
 		return errFolderThere(bucket)
 	case errors.Is(err, adapter.ErrBucketNotEmpty):
 		return s3err.GetBucketErr(s3err.ErrBucketNotEmpty, bucket)
+	case errors.Is(err, adapter.ErrVersioningOff):
+		return s3err.GetAPIError(s3err.ErrObjectLockConfigurationNotAllowed)
+	case errors.Is(err, adapter.ErrObjectLockOn):
+		return s3err.GetAPIError(s3err.ErrSuspendedVersioningNotAllowed)
 	}
 	return toS3(err)
 }
@@ -117,9 +119,6 @@ func (b *Backend) CreateBucket(ctx context.Context, in *s3.CreateBucketInput, ac
 	if !validBucketName(name) {
 		return s3err.GetBucketErr(s3err.ErrInvalidBucketName, name)
 	}
-	if in.ObjectLockEnabledForBucket != nil && *in.ObjectLockEnabledForBucket {
-		return errNoLock
-	}
 	var a auth.ACL
 	if len(acl) > 0 && json.Unmarshal(acl, &a) == nil {
 		for _, g := range a.Grantees {
@@ -139,7 +138,8 @@ func (b *Backend) CreateBucket(ctx context.Context, in *s3.CreateBucketInput, ac
 		}
 	}
 	rctx := requester(ctx)
-	err = b.dir.MakeBucket(rctx, user, name)
+	lock := in.ObjectLockEnabledForBucket != nil && *in.ObjectLockEnabledForBucket
+	err = b.dir.MakeBucket(rctx, user, name, lock)
 	if errors.Is(err, adapter.ErrBucketExists) {
 		if _, _, mine := b.share(ctx, name); mine == nil {
 			return s3err.GetAPIError(s3err.ErrBucketAlreadyOwnedByYou)

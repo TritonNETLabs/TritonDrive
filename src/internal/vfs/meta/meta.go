@@ -256,6 +256,8 @@ type RestoreUpdate struct {
 	// From may then be Live: a copy in the volume (ADR-0062), which fails
 	// with ErrCycle if Into is a source or below one.
 	As *Ownership
+	// Drop names extended attributes the copies don't keep.
+	Drop []string
 }
 
 // Ownership is what copies get in place of their sources' owners and

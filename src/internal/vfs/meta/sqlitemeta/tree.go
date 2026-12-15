@@ -921,6 +921,9 @@ func (s *Store) restore(ctx context.Context, tx *sql.Tx, volume int64, r *meta.R
 		if err != nil {
 			return 0, err
 		}
+		for _, name := range r.Drop {
+			delete(n.Xattrs, name)
+		}
 		xattrs, err := encodeXattrs(n.Xattrs)
 		if err != nil {
 			return 0, err

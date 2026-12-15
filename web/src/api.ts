@@ -895,6 +895,16 @@ export interface Share {
   maker?: string;
   /** Its S3 versioning (ADR-0073): absent if never turned on. */
   versioning?: "Enabled" | "Suspended";
+  /** Its S3 Object Lock (ADR-0074): absent if never turned on. */
+  object_lock?: ObjectLock;
+}
+
+/** ObjectLock is a bucket's S3 Object Lock (ADR-0074): on, with how long
+ * new files are locked unless they ask otherwise. No mode: they aren't. */
+export interface ObjectLock {
+  mode?: "GOVERNANCE" | "COMPLIANCE";
+  days?: number;
+  years?: number;
 }
 
 /** BucketPlace is where buckets made over S3 go (ADR-0072): a new folder
@@ -1223,6 +1233,7 @@ export const api = {
   createUserS3Key: (name: string, keyName: string) => request<NewS3Key>("POST", `/api/users/${enc(name)}/s3-keys`, { name: keyName }),
   deleteUserS3Key: (name: string, key: string) => request<void>("DELETE", `/api/users/${enc(name)}/s3-keys/${enc(key)}`),
   deleteShare: (name: string) => request<void>("DELETE", `/api/shares/${enc(name)}`),
+  liftGovernance: (name: string) => request<{ lifted: number }>("POST", `/api/shares/${enc(name)}/lift-governance`),
 
   disks: () => request<Disk[]>("GET", "/api/disks"),
   createDisk: (d: { name: string; volume: string; size: number; machines: DiskMachine[] }) => request<Disk>("POST", "/api/disks", d),

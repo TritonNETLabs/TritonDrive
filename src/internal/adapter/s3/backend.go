@@ -149,6 +149,8 @@ func toS3(err error) error {
 		return err
 	case errors.Is(err, vfs.ErrLockConflict):
 		return errLocked
+	case errors.Is(err, vfs.ErrRetained):
+		return s3err.GetAPIError(s3err.ErrObjectLocked)
 	case errors.Is(err, fs.ErrPermission), errors.Is(err, vfs.ErrReadOnly):
 		return denied()
 	case errors.Is(err, fs.ErrNotExist), errors.Is(err, vfs.ErrLinkOutside):
@@ -264,11 +266,6 @@ func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([
 // GetBucketPolicy implements backend.Backend: shares have none.
 func (b *Backend) GetBucketPolicy(context.Context, string) ([]byte, error) {
 	return nil, s3err.GetAPIError(s3err.ErrNoSuchBucketPolicy)
-}
-
-// GetObjectLockConfiguration implements backend.Backend: shares have none.
-func (b *Backend) GetObjectLockConfiguration(context.Context, string) ([]byte, error) {
-	return nil, s3err.GetAPIError(s3err.ErrObjectLockConfigurationNotFound)
 }
 
 // GetBucketWebsite implements backend.Backend: shares have none.

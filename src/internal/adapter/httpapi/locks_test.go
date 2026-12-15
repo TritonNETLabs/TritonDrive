@@ -133,3 +133,35 @@ func TestLocksList(t *testing.T) {
 		t.Fatalf("locks after release = %+v", held)
 	}
 }
+
+// TestRetainedFiles: a file S3 Object Lock keeps can't be changed, moved
+// or deleted in the file browser, which says why (ADR-0074); it can be
+// read and copied.
+func TestRetainedFiles(t *testing.T) {
+	e := newEnv(t)
+	e.signIn()
+	e.folder("disk1")
+	e.call("POST", "/api/pool", map[string]any{"name": "home", "accounts": []string{"disk1"}}, http.StatusOK, nil)
+	e.call("POST", "/api/volumes", map[string]any{"name": "v", "profile": "single"}, http.StatusCreated, nil)
+	e.call("PUT", "/api/files/v/content?path=/a.txt", "hello world", http.StatusCreated, nil)
+	fsys, err := e.s.FS()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := fsys.Volume(ctx, "v")
+	if err := v.SetLegalHold(vfs.WithActor(ctx, vfs.System), "/a.txt", true); err != nil {
+		t.Fatal(err)
+	}
+	var p problem
+	e.call("DELETE", "/api/files/v?path=/a.txt", nil, http.StatusForbidden, &p)
+	if p.Code != "retained" || !strings.Contains(p.Error, "/a.txt is locked: a retention or a legal hold") {
+		t.Fatalf("delete of a retained file = %+v", p)
+	}
+	e.call("PUT", "/api/files/v/content?path=/a.txt", "over it", http.StatusForbidden, nil)
+	e.call("POST", "/api/files/v/move", map[string]string{"from": "/a.txt", "to": "/b.txt"}, http.StatusForbidden, nil)
+	var got []byte
+	e.call("GET", "/api/files/v/content?path=/a.txt", nil, http.StatusOK, &got)
+	if string(got) != "hello world" {
+		t.Fatalf("download = %q", got)
+	}
+}

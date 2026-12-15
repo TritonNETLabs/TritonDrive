@@ -52,11 +52,15 @@ type objectMeta struct {
 }
 
 // headers is objectMeta without the ETag: what a request sets. Tags are
-// kept apart from the rest (tagsAttr).
+// kept apart from the rest (tagsAttr), and so are the retention and legal
+// hold it asks for, kept by the volume (ADR-0074).
 type headers struct {
 	ContentType, ContentEncoding, ContentDisposition, ContentLanguage, CacheControl, Expires string
 	Meta                                                                                     map[string]string
 	Tags                                                                                     map[string]string `json:",omitempty"`
+	LockMode                                                                                 string            `json:",omitempty"`
+	LockUntil                                                                                time.Time         `json:",omitzero"`
+	LockHold                                                                                 bool              `json:",omitempty"`
 }
 
 func str(p *string) string {

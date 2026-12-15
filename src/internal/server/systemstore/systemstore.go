@@ -192,6 +192,9 @@ type Share struct {
 	// Versioning is the bucket's versioning (ADR-0073): "Enabled",
 	// "Suspended", or "" if it was never turned on.
 	Versioning string
+	// ObjectLock is the bucket's Object Lock configuration, encoded by the
+	// caller; nil if it was never turned on (ADR-0074).
+	ObjectLock []byte
 }
 
 // Access is one user's access to a share.
@@ -241,6 +244,7 @@ type Grant struct {
 	Created             time.Time
 	Links               bool   // the share's Links
 	Versioning          string // the share's Versioning
+	ObjectLock          []byte // the share's ObjectLock
 }
 
 // NFSGrant is one network's access to a share.
@@ -534,11 +538,11 @@ type Tx interface {
 
 	// Shares.
 	Shares() ([]Share, error) // by name, access by user name, NFS access by network
-	// CreateShare adds a share, with its maker, tags, CORS rules and
-	// versioning; ErrNotFound if its maker is not a user.
+	// CreateShare adds a share, with its maker, tags, CORS rules,
+	// versioning and Object Lock; ErrNotFound if its maker is not a user.
 	CreateShare(sh Share) (int64, error)
 	// UpdateShare changes a share's volume, folder and access lists. Its
-	// maker, tags, CORS rules and versioning stay.
+	// maker, tags, CORS rules, versioning and Object Lock stay.
 	UpdateShare(sh Share) error
 	// SetShareTags and SetShareCORS replace a share's bucket tags or CORS
 	// rules; nil removes them (ADR-0072).
@@ -546,6 +550,9 @@ type Tx interface {
 	SetShareCORS(name string, cors []byte) error
 	// SetShareVersioning sets a share's bucket versioning (ADR-0073).
 	SetShareVersioning(name, status string) error
+	// SetShareObjectLock sets a share's bucket Object Lock configuration
+	// (ADR-0074).
+	SetShareObjectLock(name string, config []byte) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.

@@ -64,7 +64,8 @@ func (s *Server) SetVolumeQuota(ctx context.Context, name string, quota int64) e
 }
 
 // DeleteVolume deletes a volume and everything in it. A volume that shares
-// still expose, or that holds disks, cannot be deleted.
+// still expose, that holds disks, or files locked in compliance mode
+// (ADR-0074), cannot be deleted.
 func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	f, err := s.FS()
 	if err != nil {
@@ -86,6 +87,11 @@ func (s *Server) DeleteVolume(ctx context.Context, name string) error {
 	}
 	if disks > 0 {
 		return fmt.Errorf("%w: volume %s holds %d disks; delete them first", ErrConflict, name, disks)
+	}
+	// Files locked in compliance mode keep their volume (ADR-0074): a
+	// folder of them may have moved out of its bucket.
+	if err := s.retainedIn(ctx, name, "/", "volume "+name); err != nil {
+		return err
 	}
 	defer s.access.changed()
 	if err := f.DeleteVolume(ctx, name); err != nil {

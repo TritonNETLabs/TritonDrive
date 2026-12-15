@@ -132,6 +132,9 @@ type node struct {
 	mtime   time.Time
 	failed  time.Time                   // when a merge last failed
 	waits   map[blockstore.BlockID]bool // blocks merges stored that may still wait (ADR-0035)
+	// retention is the file's, set while the node lived (ADR-0074): its
+	// handles log no more writes while it is active.
+	retention Retention
 }
 
 // layer is logged writes by block.
@@ -390,6 +393,12 @@ func (f *FS) mergeLocked(ctx context.Context, n *node) error {
 func (f *FS) mergeLayer(ctx context.Context, n *node, m *layer, mtime time.Time) error {
 	in, err := f.meta.Get(ctx, n.ino)
 	if errors.Is(err, fs.ErrNotExist) || err == nil && in.Content == nil {
+		f.dropLogged(n)
+		return nil
+	}
+	// Writes logged after a retention began change nothing (ADR-0074):
+	// those before were merged when it was set.
+	if err == nil && retentionOf(in).Active(f.opts.Now()) {
 		f.dropLogged(n)
 		return nil
 	}

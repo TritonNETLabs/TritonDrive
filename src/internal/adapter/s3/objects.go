@@ -164,6 +164,9 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 			return fail(toS3(err))
 		}
 	}
+	if err := b.retain(g, area, name, h); err != nil {
+		return fail(err)
+	}
 	vp := g.Path(p)
 	if dir := path.Dir(vp); dir != g.Path("/") {
 		if err := g.Volume.MkdirAll(uctx, dir, 0o755); err != nil {
@@ -195,9 +198,15 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 			return fail(err)
 		}
 	}
-	err = g.Volume.Place(uctx, name, vp, cond.ifNoneMatch != nil)
+	// What replaces a file kept as a version may replace a retained one
+	// (ADR-0074).
+	pctx := uctx
+	if kept != "" {
+		pctx = vfs.WithVersionKept(uctx)
+	}
+	err = g.Volume.Place(pctx, name, vp, cond.ifNoneMatch != nil)
 	if err != nil {
-		b.undo(g, kept)
+		b.undo(g, kept, vp)
 	} else if g.Versioning == "Suspended" {
 		b.dropNull(g, h0) // the new object is the null version
 	}
@@ -252,7 +261,11 @@ func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (
 	if h.Tags, err = backend.ParseObjectTags(str(in.Tagging)); err != nil {
 		return out, err
 	}
+	h = lockHeaders(h, in.ObjectLockMode, in.ObjectLockRetainUntilDate, in.ObjectLockLegalHoldStatus)
 	if folder {
+		if h.LockMode != "" || h.LockHold {
+			return out, errFolderLock
+		}
 		return b.putFolder(g, p, in.Body, h)
 	}
 	body, err := verified(in.Body, map[utils.HashType]*string{utils.HashTypeCRC32: in.ChecksumCRC32, utils.HashTypeCRC32C: in.ChecksumCRC32C,
@@ -369,6 +382,7 @@ func (b *Backend) HeadObject(ctx context.Context, in *s3.HeadObjectInput) (out *
 		ContentType: ptr(m.ContentType), ContentEncoding: nonEmpty(m.ContentEncoding), ContentDisposition: nonEmpty(m.ContentDisposition),
 		ContentLanguage: nonEmpty(m.ContentLanguage), CacheControl: nonEmpty(m.CacheControl), ExpiresString: nonEmpty(m.Expires),
 		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard, VersionId: nonEmpty(o.version)}
+	out.ObjectLockMode, out.ObjectLockRetainUntilDate, out.ObjectLockLegalHoldStatus = lockAnswer(e.Retention)
 	cond := backend.PreConditions{IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch, IfModSince: in.IfModifiedSince, IfUnmodeSince: in.IfUnmodifiedSince}
 	if err := backend.EvaluatePreconditions(m.ETag, e.ModTime, cond); err != nil {
 		return out, err
@@ -413,6 +427,7 @@ func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (out *s3
 		ContentType: ptr(m.ContentType), ContentEncoding: nonEmpty(m.ContentEncoding), ContentDisposition: nonEmpty(m.ContentDisposition),
 		ContentLanguage: nonEmpty(m.ContentLanguage), CacheControl: nonEmpty(m.CacheControl), ExpiresString: nonEmpty(m.Expires),
 		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard, VersionId: nonEmpty(o.version)}
+	out.ObjectLockMode, out.ObjectLockRetainUntilDate, out.ObjectLockLegalHoldStatus = lockAnswer(e.Retention)
 	cond := backend.PreConditions{IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch, IfModSince: in.IfModifiedSince, IfUnmodeSince: in.IfUnmodifiedSince}
 	if err := backend.EvaluatePreconditions(m.ETag, e.ModTime, cond); err != nil {
 		return out, err
@@ -663,6 +678,9 @@ func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput)
 	} else {
 		h.Tags = readTags(sctx, src.vol, src.vpath)
 	}
+	// A copy is retained as asked, or as its bucket would, never as its
+	// source is.
+	h = lockHeaders(h, in.ObjectLockMode, in.ObjectLockRetainUntilDate, in.ObjectLockLegalHoldStatus)
 	if err := src.vol.CheckLocks(sctx, src.entry.ID, 0, src.entry.Size-1, false); err != nil && src.entry.Size > 0 {
 		return out, toS3(err)
 	}

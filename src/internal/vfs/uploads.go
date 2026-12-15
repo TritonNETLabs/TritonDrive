@@ -168,6 +168,9 @@ func (v *Volume) placeFrom(ctx context.Context, from, upload, p string, exclusiv
 		if err := v.mayDelete(ctx, dir, dst); err != nil {
 			return pathErr("place", nc, err)
 		}
+		if err := v.mayReplace(ctx, dst); err != nil {
+			return pathErr("place", nc, err)
+		}
 		if err := v.mayRemove(ctx, dst, nc); err != nil {
 			return pathErr("place", nc, err)
 		}
