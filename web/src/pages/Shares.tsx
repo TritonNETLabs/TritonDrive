@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, LogOut, Monitor, Network, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
+import { Apple, Bot, Database, FileLock, FolderOpen, KeyRound, Link2, LogOut, Monitor, Network, Package, Pencil, Plug, Plus, RefreshCw, Share2, ShieldCheck, ShieldOff, Terminal, Trash2, Unlock, UserPlus, Users, UsersRound } from "lucide-react";
 import { api, type Access, type Group, type HeldLock, type NFSAccess, type Share, type SignIn, type User, type Volume } from "../api";
 import { formatAgo } from "../format";
 import {
@@ -101,6 +101,7 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
                   <div className="faint small truncate mono">
                     {s.volume}:{s.path}
                   </div>
+                  {s.maker && <div className="faint small truncate">Bucket made by {s.maker} with S3</div>}
                 </div>
                 <Menu
                   label={`Actions for ${s.name}`}
@@ -687,6 +688,13 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
       const r = await api.signOutUser(u.name);
       toast("ok", r.signed_out === 0 ? `${u.name} wasn't signed in anywhere` : `${u.name} is signed out of ${r.signed_out === 1 ? "1 browser" : `${r.signed_out} browsers`}`);
     });
+  const setBuckets = (u: User) =>
+    act
+      .run(async () => {
+        await api.updateUser(u.name, { buckets: !u.buckets });
+        toast("ok", u.buckets ? `${u.name} can no longer make buckets` : `${u.name} can make buckets over S3`);
+      })
+      .then(users.reload);
   const setRole = (u: User) =>
     act
       .run(async () => {
@@ -756,6 +764,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
                   {u.sso && !u.share_password && <Badge tone="warn">No share password</Badge>}
                   {smb && u.smb_password && <Badge title="Has an SMB password">SMB</Badge>}
                   {u.second_step && <Badge title="Signs in with a code from an app too">Second step</Badge>}
+                  {!!s3 && !u.admin && u.buckets && <Badge title="Can make buckets with S3 tools">Makes buckets</Badge>}
                 </span>
               </td>
               <td className="actions-cell">
@@ -769,6 +778,7 @@ function UsersSection({ users, signIn, smb = false, s3 }: { users: ReturnType<ty
                     smb && { label: u.smb_password ? "Make a new SMB password" : "Make an SMB password", icon: KeyRound, onSelect: () => makeSMB(u) },
                     smb && u.smb_password && { label: "Remove SMB password", icon: KeyRound, onSelect: () => clearSMB(u) },
                     !!s3 && { label: "S3 access keys", icon: KeyRound, onSelect: () => setS3For(u) },
+                    !!s3 && !u.admin && { label: u.buckets ? "Stop making buckets over S3" : "Let make buckets over S3", icon: Package, onSelect: () => setBuckets(u) },
                     !sso && { label: u.admin ? "Make share user" : "Make administrator", icon: u.admin ? ShieldOff : ShieldCheck, onSelect: () => setRole(u) },
                     !sso && u.second_step && { label: "Turn off second step", icon: ShieldOff, onSelect: () => setSecondOff(u) },
                     { label: "Sign out everywhere", icon: LogOut, onSelect: () => signOutEverywhere(u) },

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { S3Key, User } from "../api";
+import type { BucketPlace, S3Key, Share, User, Volume } from "../api";
 import { fakeServer } from "../test/fakeServer";
 import { MyShares } from "./MyShares";
+import { BucketsSetting } from "./S3Keys";
 import { Shares, strictBucketName } from "./Shares";
 
 const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
@@ -100,5 +101,68 @@ describe("S3 (ADR-0032)", () => {
   it("knows which share names strict S3 tools accept as buckets", () => {
     for (const ok of ["films", "my-photos", "a.b.c", "abc"]) expect(strictBucketName(ok)).toBe(true);
     for (const bad of ["ab", "Films", "old_photos", "-x-", "x".repeat(64)]) expect(strictBucketName(bad)).toBe(false);
+  });
+});
+
+describe("Buckets made over S3 (ADR-0072)", () => {
+  const family = { name: "family", profile: "standard", quota: 0, used: 0, free: 0, created: "", snapshots: {} } as unknown as Volume;
+
+  it("lets an administrator choose where new buckets go, or stop them", async () => {
+    let place: BucketPlace = { volume: "", folder: "/" };
+    const calls = fakeServer({
+      "GET /api/settings/buckets": () => place,
+      "GET /api/volumes": [family],
+      "PUT /api/settings/buckets": (b: unknown) => {
+        place = b as BucketPlace;
+        return place;
+      },
+    });
+    render(<BucketsSetting />);
+    const user = userEvent.setup();
+    const save = await screen.findByRole("button", { name: "Save" });
+    expect(save).toBeDisabled();
+    expect(screen.queryByLabelText("Folder")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Volume"), "family");
+    const folder = screen.getByLabelText("Folder");
+    await user.clear(folder);
+    await user.type(folder, "/s3");
+    await user.click(save);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ volume: "family", folder: "/s3" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeDisabled());
+
+    await user.selectOptions(screen.getByLabelText("Volume"), "");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls.filter((c) => c.method === "PUT").at(-1)?.body).toEqual({ volume: "", folder: "/" }));
+  });
+
+  it("lets an administrator allow a user to make buckets, and shows who made one", async () => {
+    let users: User[] = [bob];
+    const photos: Share = { name: "photos", volume: "family", path: "/s3/photos", access: [{ user: "bob", writable: true }], created: "", webdav: "/dav/photos", maker: "bob" };
+    const calls = fakeServer({
+      "GET /api/shares": [photos],
+      "GET /api/users": () => users,
+      "GET /api/volumes": [family],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+      "PATCH /api/users/bob": (b: unknown) => {
+        users = [{ ...bob, ...(b as Partial<User>) }];
+        return undefined;
+      },
+    });
+    render(<Shares sftpPort={0} s3={endpoint} />);
+    expect(await screen.findByText("Bucket made by bob with S3")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Actions for bob" }));
+    await user.click(screen.getByRole("menuitem", { name: "Let make buckets over S3" }));
+    await waitFor(() => expect(calls.find((c) => c.method === "PATCH")?.body).toEqual({ buckets: true }));
+    expect(await screen.findByText("Makes buckets")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Actions for bob" }));
+    expect(screen.getByRole("menuitem", { name: "Stop making buckets over S3" })).toBeInTheDocument();
+  });
+
+  it("tells a user who may make buckets that they can", async () => {
+    fakeServer({ "GET /api/me/shares": [], "GET /api/me/s3-keys": [] });
+    render(<MyShares user={{ ...bob, buckets: true }} sftpPort={0} s3={endpoint} />);
+    expect(await screen.findByText(/You can also make buckets with these tools/)).toBeInTheDocument();
   });
 });

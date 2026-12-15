@@ -30,6 +30,7 @@ type accessCache struct {
 	grants map[string]answer[[]adapter.Grant]
 	shares map[string]answer[adapter.Grant]
 	hosts  map[netip.Addr]answer[[]adapter.Grant]
+	cors   map[string]answer[[]byte] // buckets' CORS rules, by share name (ADR-0072)
 }
 
 type answer[T any] struct {
@@ -46,6 +47,7 @@ func (c *accessCache) changed() {
 	clear(c.grants)
 	clear(c.shares)
 	clear(c.hosts)
+	clear(c.cors)
 }
 
 // remember returns the kept answer for key in *m, or reads it and keeps it

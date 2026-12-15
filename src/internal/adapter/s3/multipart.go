@@ -115,10 +115,14 @@ func (b *Backend) CreateMultipartUpload(ctx context.Context, in s3response.Creat
 	if err != nil {
 		return out, toS3(err)
 	}
+	tags, err := backend.ParseObjectTags(str(in.Tagging))
+	if err != nil {
+		return out, err
+	}
 	id := newID()
 	rec := uploadRecord{Share: g.ID, Key: key, User: user, Created: time.Now().UTC(),
 		Headers: headers{ContentType: str(in.ContentType), ContentEncoding: str(in.ContentEncoding), ContentDisposition: str(in.ContentDisposition),
-			ContentLanguage: str(in.ContentLanguage), CacheControl: str(in.CacheControl), Expires: str(in.Expires), Meta: in.Metadata}}
+			ContentLanguage: str(in.ContentLanguage), CacheControl: str(in.CacheControl), Expires: str(in.Expires), Meta: in.Metadata, Tags: tags}}
 	data, _ := json.Marshal(rec)
 	if err := area.Mkdir(sctx, uploadDir(id), 0o700); err != nil {
 		return out, toS3(err)

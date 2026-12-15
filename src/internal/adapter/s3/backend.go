@@ -67,6 +67,17 @@ func (b *Backend) caller(ctx context.Context) (auth.Account, string, error) {
 	return acct, user, err
 }
 
+// preflight says whether a request is a browser's unsigned CORS
+// preflight: an OPTIONS request with no account.
+func preflight(ctx context.Context) bool {
+	rc, ok := ctx.(interface{ IsOptions() bool })
+	if !ok || !rc.IsOptions() {
+		return false
+	}
+	acct, ok := ctx.Value(string(utils.ContextKeyAccount)).(auth.Account)
+	return !ok || acct.Access == ""
+}
+
 // share is a request's bucket: one of the caller's shares.
 func (b *Backend) share(ctx context.Context, bucket string) (adapter.Grant, auth.Account, error) {
 	acct, user, err := b.caller(ctx)
@@ -221,10 +232,18 @@ func (b *Backend) HeadBucket(ctx context.Context, in *s3.HeadBucketInput) (*s3.H
 // GetBucketAcl implements backend.Backend. The gateway checks it before
 // every operation on the bucket, so it is made for the caller from their
 // grant. A writable share's is the caller's own: the gateway lets only a
-// bucket's owner list and abort multipart uploads, and what an owner may
-// do beyond objects -- policies, ACLs, deleting the bucket -- this backend
-// refuses anyway. A read-only share's grants the caller read.
+// bucket's owner list and abort multipart uploads. What an owner may do
+// beyond objects -- deleting the bucket, changing its tags and CORS rules
+// -- the Directory allows only its maker and administrators (ADR-0072);
+// policies and ACLs this backend refuses. A read-only share's grants the
+// caller read.
+//
+// A browser's CORS preflight is unsigned (ADR-0072): it gets an ACL that
+// grants nothing, so the gateway can answer it from the bucket's rules.
 func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([]byte, error) {
+	if preflight(ctx) {
+		return json.Marshal(auth.ACL{Owner: Owner})
+	}
 	g, acct, err := b.share(ctx, str(in.Bucket))
 	if err != nil {
 		return nil, err
@@ -256,27 +275,8 @@ func (b *Backend) GetBucketVersioning(ctx context.Context, bucket string) (s3res
 	return s3response.GetBucketVersioningOutput{}, nil
 }
 
-// GetBucketCors implements backend.Backend: shares have none.
-func (b *Backend) GetBucketCors(context.Context, string) ([]byte, error) {
-	return nil, s3err.GetAPIError(s3err.ErrNoSuchCORSConfiguration)
-}
-
 // GetBucketWebsite implements backend.Backend: shares have none.
 func (b *Backend) GetBucketWebsite(context.Context, string) ([]byte, error) {
 	return nil, s3err.GetAPIError(s3err.ErrNoSuchWebsiteConfiguration)
 }
 
-// GetBucketTagging implements backend.Backend: shares have no tags.
-func (b *Backend) GetBucketTagging(context.Context, string) (map[string]string, error) {
-	return nil, s3err.GetAPIError(s3err.ErrBucketTaggingNotFound)
-}
-
-// CreateBucket implements backend.Backend: shares are made by
-// administrators.
-func (b *Backend) CreateBucket(context.Context, *s3.CreateBucketInput, []byte) error {
-	return denied()
-}
-
-// DeleteBucket implements backend.Backend: shares are deleted by
-// administrators.
-func (b *Backend) DeleteBucket(context.Context, string) error { return denied() }

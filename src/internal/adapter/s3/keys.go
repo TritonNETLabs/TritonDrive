@@ -28,7 +28,10 @@ func (k keys) GetUserAccount(access string) (auth.Account, error) {
 	if err != nil {
 		return auth.Account{}, err
 	}
-	return auth.Account{Access: access, Secret: secret, Role: auth.RoleUser}, nil
+	// "userplus" lets versitygw pass CreateBucket on to the backend,
+	// whose Directory decides who may make buckets (ADR-0072); it changes
+	// nothing else.
+	return auth.Account{Access: access, Secret: secret, Role: auth.RoleUserPlus}, nil
 }
 
 // ResolveAccounts implements auth.IAMService.

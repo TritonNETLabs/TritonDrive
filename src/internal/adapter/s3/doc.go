@@ -13,7 +13,9 @@
 //     Every request asks the Directory again, so changed access applies at
 //     once, and acts as the user, so ACLs apply (ADR-0026).
 //   - meta.go: an object's S3 metadata and ETag, kept in an extended
-//     attribute.
+//     attribute; tags.go: its tags, in another (ADR-0072).
+//   - buckets.go: buckets made and deleted over S3, and their tags and CORS
+//     rules, which the Directory keeps with the shares (ADR-0072).
 //   - gateway.go: starting the gateway, and clearing uploads left
 //     unfinished.
 //

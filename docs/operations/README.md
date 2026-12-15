@@ -584,12 +584,36 @@ file system can't hold -- `a` beside a folder `a`, or with empty parts --
 is refused. Folders an object deletion leaves empty go, as S3 tools
 expect. Snapshots are under `.tritondrive-snapshots/`, read-only.
 
+**Buckets made with S3 tools.** Tools such as `aws s3 mb`, `rclone mkdir`
+and many backup programs make their own bucket. To let them:
+
+1. In *Settings → S3 buckets*, choose a volume and a folder. Each new
+   bucket is a new folder there. Choose a volume with a quota: a bucket
+   can fill its volume.
+2. On the *Shares* page, open a user's menu and choose *Let make buckets
+   over S3*. Administrators can always make buckets.
+
+A new bucket is a share open only to the person who made it; the *Shares*
+page says who made it, and you can change it like any share. Bucket names
+follow S3's strict rules: 3 to 63 lowercase letters, digits, dots and
+hyphens. A name that is already a share, or a folder that is already
+there, is refused. The person who made a bucket, or an administrator, can
+delete it once it is empty; its folder goes with it unless another share
+uses it.
+
+**Tags and CORS.** Objects can have up to 10 tags and buckets up to 50.
+An object's tags are kept with its file and stay when the file is changed
+over another protocol; uploading it again over S3 replaces them. Only
+people who can write to a share can read or change tags. A bucket's CORS
+rules let a web page on another site use it from the browser. The person
+who made a bucket, or an administrator, can change its tags and CORS
+rules.
+
 **What it doesn't do.** Versioning (snapshots keep earlier versions),
-Object Lock, lifecycle rules, bucket policies and ACLs, tagging, and
-creating or deleting buckets: shares are made on the *Shares* page.
-Multipart uploads are written twice -- the parts, then the object -- and
-unfinished ones are cleared after 7 days. Keys aren't carried over by a
-pool import; make new ones.
+Object Lock, lifecycle rules, and bucket policies and ACLs. Multipart
+uploads are written twice -- the parts, then the object -- and unfinished
+ones are cleared after 7 days. Keys aren't carried over by a pool import;
+make new ones.
 
 ## Disks (NVMe/TCP)
 

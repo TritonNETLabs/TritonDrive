@@ -65,11 +65,14 @@ type User struct {
 	// SecondStep reports whether the user has a second sign-in step: an
 	// authenticator app (ADR-0058).
 	SecondStep bool `json:"second_step"`
+	// Buckets says whether the user may make buckets over S3 (ADR-0072).
+	// Administrators always may.
+	Buckets bool `json:"buckets"`
 }
 
 func toUser(u systemstore.User) User {
 	return User{Name: u.Name, Admin: u.Admin, Created: u.Created, SSO: u.Issuer != "", SharePassword: len(u.Hash) > 0, SMBPassword: len(u.SMB) > 0, UID: u.UID,
-		Service: u.Service, SecondStep: len(u.Second) > 0}
+		Service: u.Service, SecondStep: len(u.Second) > 0, Buckets: u.Buckets}
 }
 
 type authEntry struct {
@@ -195,11 +198,13 @@ func (s *Server) Users(ctx context.Context) ([]User, error) {
 type UserUpdate struct {
 	Password *string `json:"password,omitempty"`
 	Admin    *bool   `json:"admin,omitempty"`
+	// Buckets lets the user make buckets over S3 (ADR-0072).
+	Buckets *bool `json:"buckets,omitempty"`
 }
 
-// UpdateUser changes a user's password or role. The last administrator
-// cannot lose the role. With an identity provider, roles come from its
-// group and cannot be changed here.
+// UpdateUser changes a user's password, role, or whether they may make
+// buckets over S3. The last administrator cannot lose the role. With an
+// identity provider, roles come from its group and cannot be changed here.
 func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) error {
 	var h, key []byte
 	if u.Password != nil {
@@ -211,12 +216,18 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 		// keys are sealed for it again (ADR-0045).
 		key = newUserKey(*u.Password)
 	}
-	roleChanged := false
+	roleChanged, bucketsChanged := false, false
 	err := s.update(ctx, func(tx systemstore.Tx) error {
-		roleChanged = false
+		roleChanged, bucketsChanged = false, false
 		cur, err := tx.UserByName(name)
 		if err != nil {
 			return err
+		}
+		if u.Buckets != nil && *u.Buckets != cur.Buckets {
+			if err := tx.SetUserBuckets(cur.ID, *u.Buckets); err != nil {
+				return err
+			}
+			bucketsChanged = true
 		}
 		if cur.Service && (h != nil || (u.Admin != nil && *u.Admin)) {
 			return invalid("%s is a service account: it has no password and cannot be an administrator", name)
@@ -275,6 +286,14 @@ func (s *Server) UpdateUser(ctx context.Context, name string, u UserUpdate) erro
 			said = append(said, "made "+name+" a user, not an administrator")
 		}
 		c.add("Administrator", yesNo(!*u.Admin), yesNo(*u.Admin))
+	}
+	if bucketsChanged {
+		if *u.Buckets {
+			said = append(said, "let "+name+" make buckets over S3")
+		} else {
+			said = append(said, "stopped "+name+" making buckets over S3")
+		}
+		c.add("May make buckets", yesNo(!*u.Buckets), yesNo(*u.Buckets))
 	}
 	if len(said) == 0 {
 		s.unchanged(ctx)

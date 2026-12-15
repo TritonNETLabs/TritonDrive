@@ -47,10 +47,12 @@ type objectMeta struct {
 	Staged bool `json:"staged,omitempty"`
 }
 
-// headers is objectMeta without the ETag: what a request sets.
+// headers is objectMeta without the ETag: what a request sets. Tags are
+// kept apart from the rest (tagsAttr).
 type headers struct {
 	ContentType, ContentEncoding, ContentDisposition, ContentLanguage, CacheControl, Expires string
 	Meta                                                                                     map[string]string
+	Tags                                                                                     map[string]string `json:",omitempty"`
 }
 
 func str(p *string) string {

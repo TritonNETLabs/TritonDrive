@@ -142,7 +142,50 @@ type S3Directory interface {
 	// S3Key returns the user an access key acts as and its secret;
 	// ErrDenied if there is no such key.
 	S3Key(ctx context.Context, accessKey string) (user, secret string, err error)
+
+	// Buckets made over S3 (ADR-0072). user is the caller.
+
+	// MakeBucket makes the share a new bucket is: a new folder named name
+	// in the place set for new buckets, read-write for user alone.
+	// ErrDenied if user may not make buckets, ErrNoBucketPlace if no place
+	// is set, ErrBucketExists if a share has the name, ErrFolderExists if
+	// the folder is there already.
+	MakeBucket(ctx context.Context, user, name string) error
+	// DeleteBucket deletes the share a bucket is, and its folder when no
+	// other share needs it, once the folder is empty: ErrDenied unless
+	// user made it or is an administrator, ErrBucketNotEmpty.
+	DeleteBucket(ctx context.Context, user, name string) error
+	// Bucket returns a share's bucket settings, and whether user may
+	// change them.
+	Bucket(ctx context.Context, user, name string) (Bucket, error)
+	// SetBucketTags and SetBucketCORS replace a bucket's tags or CORS
+	// rules; nil removes them. ErrDenied unless user made it or is an
+	// administrator.
+	SetBucketTags(ctx context.Context, user, name string, tags map[string]string) error
+	SetBucketCORS(ctx context.Context, user, name string, cors []byte) error
+	// BucketCORS returns a bucket's CORS rules for anyone, since browsers
+	// ask for them before they sign; nil if it has none or there is no
+	// such bucket.
+	BucketCORS(ctx context.Context, name string) ([]byte, error)
 }
+
+// Bucket is a share's settings as an S3 bucket (ADR-0072).
+type Bucket struct {
+	Tags map[string]string
+	// CORS is the bucket's CORS rules, as an S3 client sent them.
+	CORS []byte
+	// Manage says whether the caller may change the settings and delete
+	// the bucket: its maker and administrators may.
+	Manage bool
+}
+
+// Errors of buckets made over S3 (ADR-0072).
+var (
+	ErrNoBucketPlace  = errors.New("adapter: no volume is chosen for new buckets")
+	ErrBucketExists   = errors.New("adapter: a share has that name")
+	ErrFolderExists   = errors.New("adapter: a folder of that name is there already")
+	ErrBucketNotEmpty = errors.New("adapter: the bucket is not empty")
+)
 
 // SnapshotDir is the hidden directory at the top of each share, over every
 // protocol, that holds the snapshots of the share's volume (ADR-0021,

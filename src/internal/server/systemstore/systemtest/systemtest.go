@@ -44,6 +44,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("Traffic", func(t *testing.T) { traffic(t, store(t)) })
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
+	t.Run("Buckets", func(t *testing.T) { buckets(t, store(t)) })
 	t.Run("Disks", func(t *testing.T) { disks(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
@@ -972,6 +973,86 @@ func shares(t *testing.T, s systemstore.Store) {
 	})
 }
 
+// buckets: shares made over S3, with their maker, tags and CORS rules, and
+// the users who may make them (ADR-0072).
+func buckets(t *testing.T, s systemstore.Store) {
+	amy := mustUser(t, s, systemstore.User{Name: "amy", Hash: []byte("h"), Created: t0})
+	mustUser(t, s, systemstore.User{Name: "bob", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetUserBuckets(amy, true) })
+	view(t, s, func(tx systemstore.Tx) error {
+		if a, _ := tx.UserByName("amy"); !a.Buckets {
+			t.Errorf("amy may not make buckets: %+v", a)
+		}
+		if b, _ := tx.UserByName("bob"); b.Buckets {
+			t.Errorf("bob may make buckets: %+v", b)
+		}
+		return nil
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetUserBuckets(9999, true) }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a missing user: %v", err)
+	}
+	update(t, s, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateShare(systemstore.Share{Name: "logs", Volume: "media", Path: "/buckets/logs", Created: t0,
+			Access: []systemstore.Access{{User: "amy", Writable: true}}, Maker: "amy", Tags: []byte(`{"team":"ops"}`), CORS: []byte("<CORSConfiguration/>")}); err != nil {
+			return err
+		}
+		_, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/photos", Created: t0})
+		return err
+	})
+	if err := s.Update(ctx, func(tx systemstore.Tx) error {
+		_, err := tx.CreateShare(systemstore.Share{Name: "ghost", Volume: "media", Path: "/g", Created: t0, Maker: "ghost"})
+		return err
+	}); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a share made by a missing user: %v", err)
+	}
+	view(t, s, func(tx systemstore.Tx) error {
+		all, _ := tx.Shares()
+		if len(all) != 2 || all[0].Maker != "amy" || string(all[0].Tags) != `{"team":"ops"}` || string(all[0].CORS) != "<CORSConfiguration/>" {
+			t.Errorf("a bucket made over S3 = %+v", all)
+		}
+		if len(all) == 2 && (all[1].Maker != "" || all[1].Tags != nil || all[1].CORS != nil) {
+			t.Errorf("a share with no maker, tags or rules = %+v", all[1])
+		}
+		return nil
+	})
+	// Changing the share keeps them; they change on their own.
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "logs", Volume: "media", Path: "/buckets/logs", Access: []systemstore.Access{{User: "bob"}}})
+	})
+	update(t, s, func(tx systemstore.Tx) error {
+		if err := tx.SetShareTags("photos", []byte(`{"a":"b"}`)); err != nil {
+			return err
+		}
+		return tx.SetShareCORS("logs", nil)
+	})
+	view(t, s, func(tx systemstore.Tx) error {
+		all, _ := tx.Shares()
+		if all[0].Maker != "amy" || string(all[0].Tags) != `{"team":"ops"}` || all[0].CORS != nil {
+			t.Errorf("after changes = %+v", all[0])
+		}
+		if string(all[1].Tags) != `{"a":"b"}` {
+			t.Errorf("tags set = %q", all[1].Tags)
+		}
+		return nil
+	})
+	for _, set := range []func(tx systemstore.Tx) error{
+		func(tx systemstore.Tx) error { return tx.SetShareTags("ghost", []byte("{}")) },
+		func(tx systemstore.Tx) error { return tx.SetShareCORS("ghost", []byte("<x/>")) },
+	} {
+		if err := s.Update(ctx, set); !errors.Is(err, systemstore.ErrNotFound) {
+			t.Errorf("a missing share: %v", err)
+		}
+	}
+	// A deleted maker leaves the share without one.
+	update(t, s, func(tx systemstore.Tx) error { return tx.DeleteUser(amy) })
+	view(t, s, func(tx systemstore.Tx) error {
+		if all, _ := tx.Shares(); all[0].Maker != "" {
+			t.Errorf("a deleted maker stayed: %+v", all[0])
+		}
+		return nil
+	})
+}
+
 // disks: disks served over NVMe/TCP and the machines that may use them
 // (ADR-0056).
 func disks(t *testing.T, s systemstore.Store) {
@@ -1564,8 +1645,16 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 			Machines: []systemstore.DiskMachine{{Host: "nqn.2014-08.org.nvmexpress:uuid:aaaa", Network: "10.0.0.7/32"}}}); err != nil {
 			return err
 		}
+		alice, err = tx.UserByName("alice")
+		if err != nil {
+			return err
+		}
+		if err := tx.SetUserBuckets(alice.ID, true); err != nil {
+			return err
+		}
 		id, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
-			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true, Links: true})
+			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true, Links: true,
+			Maker: "bob", Tags: []byte(`{"k":"v"}`), CORS: []byte("<CORSConfiguration/>")})
 		if err != nil {
 			return err
 		}
@@ -1624,6 +1713,14 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		// The share's switch comes along; its links stay behind (ADR-0061).
 		if sh, _ := tx.Shares(); len(sh) != 1 || !sh[0].Links {
 			t.Errorf("merged shares = %+v", sh)
+		}
+		// So do its maker, by name, its tags and CORS rules, and who may
+		// make buckets (ADR-0072).
+		if sh, _ := tx.Shares(); len(sh) != 1 || sh[0].Maker != "bob" || string(sh[0].Tags) != `{"k":"v"}` || string(sh[0].CORS) != "<CORSConfiguration/>" {
+			t.Errorf("merged bucket = %+v", sh)
+		}
+		if a, _ := tx.UserByName("alice"); !a.Buckets {
+			t.Errorf("merged alice may not make buckets: %+v", a)
 		}
 		if ls, _ := tx.Links(0); len(ls) != 0 {
 			t.Errorf("merged links: %+v", ls)

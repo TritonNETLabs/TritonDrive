@@ -1,5 +1,5 @@
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
-import { AppWindow, Bell, Cloud, Cloudy, History, KeyRound, Link2, LockKeyhole, LogOut, Monitor, Moon, Network, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
+import { AppWindow, Bell, Cloud, Cloudy, History, KeyRound, Link2, LockKeyhole, LogOut, Monitor, Moon, Network, Package, Palette, ShieldCheck, Smartphone, Sun } from "lucide-react";
 import { api, type SignIn, type User } from "../api";
 import { Alert, Button, Card, CopyField, ErrorBanner, PageHeader, TextField, useAction, useLoad, useToast } from "../components";
 import type { Theme } from "../theme";
@@ -12,7 +12,7 @@ import { AppPasswords, RequireSecondStep, SecondStepSettings } from "./SecondSte
 import { SecurityLevel } from "./Security";
 import { Sessions, SignInProtection } from "./SignIns";
 import { TangServers } from "./Tang";
-import { S3Keys } from "./S3Keys";
+import { BucketsSetting, S3Keys } from "./S3Keys";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -165,7 +165,7 @@ export function Settings({
         )}
         {user.sso && <SharePassword user={user} ssoName={signIn.sso} />}
         {smb && <SMBPassword user={user} />}
-        {s3 && <S3Keys endpoint={s3} />}
+        {s3 && <S3Keys endpoint={s3} makesBuckets={user.admin || !!user.buckets} />}
         {user.admin && <GoogleClient />}
         {user.admin && <MicrosoftClient />}
         {user.admin && (
@@ -176,6 +176,11 @@ export function Settings({
         {user.admin && (
           <Section icon={Link2} title="Public links" subtitle="Share a file or a folder with people who have no account: anyone with its link can see and download it.">
             <LinksSetting />
+          </Section>
+        )}
+        {user.admin && s3 && (
+          <Section icon={Package} title="S3 buckets" subtitle="S3 tools can make their own buckets. Choose where the new buckets go.">
+            <BucketsSetting />
           </Section>
         )}
         {user.admin && (

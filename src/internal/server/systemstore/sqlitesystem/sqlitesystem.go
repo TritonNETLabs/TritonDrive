@@ -300,6 +300,13 @@ var migrations = []string{
 		used      INTEGER NOT NULL DEFAULT 0
 	);
 	CREATE INDEX links_user ON links (user_id);`,
+
+	// 18: buckets made over S3 (ADR-0072): a share's maker, its bucket
+	// tags and CORS rules, and the users who may make buckets.
+	`ALTER TABLE shares ADD COLUMN maker_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+	ALTER TABLE shares ADD COLUMN tags BLOB;
+	ALTER TABLE shares ADD COLUMN cors BLOB;
+	ALTER TABLE users ADD COLUMN buckets INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // Store is the SQLite system store.
@@ -395,6 +402,10 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid, key, service)
 				SELECT name, hash, admin, created, issuer, subject, uid, key, service FROM imported.users`
 		}
+		if version >= 18 {
+			copyUsers = `INSERT OR IGNORE INTO users (name, hash, admin, created, issuer, subject, uid, key, service, buckets)
+				SELECT name, hash, admin, created, issuer, subject, uid, key, service, buckets FROM imported.users`
+		}
 		res, err := tx.ExecContext(ctx, copyUsers)
 		if err != nil {
 			return err
@@ -413,6 +424,13 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 		if version >= 17 {
 			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links)
 				SELECT name, volume, path, created, smb_no_caching, nfs_wait, links FROM imported.shares`
+		}
+		if version >= 18 {
+			// The maker by name: their id here is not theirs there.
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors)
+				SELECT os.name, os.volume, os.path, os.created, os.smb_no_caching, os.nfs_wait, os.links,
+					(SELECT u.id FROM imported.users ou JOIN users u ON u.name = ou.name WHERE ou.id = os.maker_id), os.tags, os.cors
+				FROM imported.shares os`
 		}
 		res, err = tx.ExecContext(ctx, copyShares)
 		if err != nil {
@@ -631,7 +649,7 @@ func (t *txn) PutLock(protocol, key string, data []byte) error {
 // ---- Users ------------------------------------------------------------------------
 
 const userCols = `u.id, u.name, u.hash, u.admin, u.created, COALESCE(u.issuer, ''), COALESCE(u.subject, ''), u.smb, COALESCE(u.uid, 0), u.key, u.service,
-	u.second, u.second_step`
+	u.second, u.second_step, u.buckets`
 
 type scanner interface{ Scan(...any) error }
 
@@ -639,7 +657,7 @@ func scanUser(sc scanner, extra ...any) (systemstore.User, error) {
 	var u systemstore.User
 	var created int64
 	err := sc.Scan(append([]any{&u.ID, &u.Name, &u.Hash, &u.Admin, &created, &u.Issuer, &u.Subject, &u.SMB, &u.UID, &u.Key, &u.Service,
-		&u.Second, &u.SecondStep}, extra...)...)
+		&u.Second, &u.SecondStep, &u.Buckets}, extra...)...)
 	u.Created = fromNS(created)
 	return u, err
 }
@@ -885,6 +903,11 @@ func (t *txn) GroupsOf(user string) ([]systemstore.Group, error) {
 
 func (t *txn) SetUserAdmin(id int64, admin bool) error {
 	res, err := t.exec(`UPDATE users SET admin = ? WHERE id = ?`, admin, id)
+	return mustAffect(res, err, "user %d", id)
+}
+
+func (t *txn) SetUserBuckets(id int64, on bool) error {
+	res, err := t.exec(`UPDATE users SET buckets = ? WHERE id = ?`, on, id)
 	return mustAffect(res, err, "user %d", id)
 }
 
@@ -1505,7 +1528,8 @@ func (t *txn) DeletePool() error {
 // ---- Shares -----------------------------------------------------------------------
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
-	rows, err := t.tx.QueryContext(t.ctx, `SELECT id, name, volume, path, created, smb_no_caching, nfs_wait, links FROM shares ORDER BY name`)
+	rows, err := t.tx.QueryContext(t.ctx, `SELECT s.id, s.name, s.volume, s.path, s.created, s.smb_no_caching, s.nfs_wait, s.links,
+		COALESCE(u.name, ''), s.tags, s.cors FROM shares s LEFT JOIN users u ON u.id = s.maker_id ORDER BY s.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1513,7 +1537,8 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 	for rows.Next() {
 		var sh systemstore.Share
 		var created int64
-		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait, &sh.Links); err != nil {
+		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait, &sh.Links,
+			&sh.Maker, &sh.Tags, &sh.CORS); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1601,8 +1626,17 @@ func (t *txn) setAccess(shareID int64, access []systemstore.Access) error {
 }
 
 func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links)
+	var maker any
+	if sh.Maker != "" {
+		var id int64
+		if err := t.row(`SELECT id FROM users WHERE name = ?`, sh.Maker).Scan(&id); err != nil {
+			return 0, notFound(err, "user %s", sh.Maker)
+		}
+		maker = id
+	}
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links, maker, blobOrNull(sh.Tags), blobOrNull(sh.CORS))
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -1629,6 +1663,24 @@ func (t *txn) UpdateShare(sh systemstore.Share) error {
 		return err
 	}
 	return t.setNFS(id, sh.NFS)
+}
+
+func (t *txn) SetShareTags(name string, tags []byte) error {
+	res, err := t.exec(`UPDATE shares SET tags = ? WHERE name = ?`, blobOrNull(tags), name)
+	return mustAffect(res, err, "share %s", name)
+}
+
+func (t *txn) SetShareCORS(name string, cors []byte) error {
+	res, err := t.exec(`UPDATE shares SET cors = ? WHERE name = ?`, blobOrNull(cors), name)
+	return mustAffect(res, err, "share %s", name)
+}
+
+// blobOrNull stores an empty value as NULL, so it reads back as nil.
+func blobOrNull(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
 }
 
 func (t *txn) DeleteShare(name string) error {

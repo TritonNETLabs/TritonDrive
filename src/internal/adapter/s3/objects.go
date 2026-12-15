@@ -148,6 +148,11 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 	if err := area.SetXattr(sctx, name, metaAttr, encodeMeta(h.meta(etag, e)), vfs.XattrAny); err != nil {
 		return fail(toS3(err))
 	}
+	if len(h.Tags) > 0 {
+		if err := area.SetXattr(sctx, name, tagsAttr, encodeTags(h.Tags), vfs.XattrAny); err != nil {
+			return fail(toS3(err))
+		}
+	}
 	vp := g.Path(p)
 	if dir := path.Dir(vp); dir != g.Path("/") {
 		if err := g.Volume.MkdirAll(uctx, dir, 0o755); err != nil {
@@ -216,6 +221,9 @@ func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (
 	}
 	h := headers{ContentType: str(in.ContentType), ContentEncoding: str(in.ContentEncoding), ContentDisposition: str(in.ContentDisposition),
 		ContentLanguage: str(in.ContentLanguage), CacheControl: str(in.CacheControl), Expires: str(in.Expires), Meta: in.Metadata}
+	if h.Tags, err = backend.ParseObjectTags(str(in.Tagging)); err != nil {
+		return out, err
+	}
 	if folder {
 		return b.putFolder(g, p, in.Body, h)
 	}
@@ -253,6 +261,11 @@ func (b *Backend) putFolder(g adapter.Grant, p string, body io.Reader, h headers
 	}
 	// Marked as made over S3, so listings show it as an object too.
 	g.Volume.SetXattr(b.server(g), vp, metaAttr, encodeMeta(h.meta(emptyETag, e)), vfs.XattrAny)
+	if len(h.Tags) > 0 {
+		if err := g.Volume.SetXattr(b.server(g), vp, tagsAttr, encodeTags(h.Tags), vfs.XattrAny); err != nil {
+			return s3response.PutObjectOutput{}, toS3(err)
+		}
+	}
 	return s3response.PutObjectOutput{ETag: emptyETag, Size: ptr(int64(0))}, nil
 }
 
@@ -379,6 +392,9 @@ func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (out *s3
 		return out, nil
 	}
 	uctx := b.as(o.g)
+	if n := len(readTags(uctx, o.g.Volume, o.vpath)); n > 0 {
+		out.TagCount = ptr(int32(n))
+	}
 	if length > 0 {
 		if err := o.g.Volume.CheckLocks(uctx, e.ID, start, start+length-1, false); err != nil {
 			return nil, toS3(err)
@@ -576,6 +592,14 @@ func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput)
 			ContentLanguage: str(in.ContentLanguage), CacheControl: str(in.CacheControl), Expires: str(in.Expires), Meta: in.Metadata}
 	}
 	sctx := b.as(src.g)
+	// The tags are the source's unless the request replaces them (ADR-0072).
+	if in.TaggingDirective == types.TaggingDirectiveReplace {
+		if h.Tags, err = backend.ParseObjectTags(str(in.Tagging)); err != nil {
+			return out, err
+		}
+	} else {
+		h.Tags = readTags(sctx, src.g.Volume, src.vpath)
+	}
 	if err := src.g.Volume.CheckLocks(sctx, src.entry.ID, 0, src.entry.Size-1, false); err != nil && src.entry.Size > 0 {
 		return out, toS3(err)
 	}

@@ -58,6 +58,8 @@ type User struct {
 	// SecondStep is the time step of the last code taken, so a code works
 	// once.
 	SecondStep int64
+	// Buckets lets the user make buckets over S3 (ADR-0072).
+	Buckets bool
 }
 
 // AppPassword is a password a user made for one app or device (ADR-0058).
@@ -180,6 +182,13 @@ type Share struct {
 	NFSWait bool
 	// Links lets the share's users make public links in it (ADR-0061).
 	Links bool
+	// Maker is the user who made the share as an S3 bucket, if anyone did
+	// (ADR-0072); "" for one made by an administrator, or whose maker is
+	// gone.
+	Maker string
+	// Tags are the bucket's tags, encoded by the caller; CORS its CORS
+	// rules as S3 clients sent them. Nil when it has none (ADR-0072).
+	Tags, CORS []byte
 }
 
 // Access is one user's access to a share.
@@ -367,6 +376,9 @@ type Tx interface {
 	CreateUser(u User) (int64, error)
 	SetUserHash(id int64, hash []byte) error
 	SetUserAdmin(id int64, admin bool) error
+	// SetUserBuckets says whether a user may make buckets over S3
+	// (ADR-0072).
+	SetUserBuckets(id int64, on bool) error
 	// SetUserSMB sets a user's sealed SMB hash; nil removes it.
 	SetUserSMB(id int64, sealed []byte) error
 	// SetUserKey sets a user's key pair for private volumes (ADR-0045).
@@ -518,9 +530,16 @@ type Tx interface {
 
 	// Shares.
 	Shares() ([]Share, error) // by name, access by user name, NFS access by network
+	// CreateShare adds a share, with its maker, tags and CORS rules;
+	// ErrNotFound if its maker is not a user.
 	CreateShare(sh Share) (int64, error)
-	// UpdateShare changes a share's volume, folder and access lists.
+	// UpdateShare changes a share's volume, folder and access lists. Its
+	// maker, tags and CORS rules stay.
 	UpdateShare(sh Share) error
+	// SetShareTags and SetShareCORS replace a share's bucket tags or CORS
+	// rules; nil removes them (ADR-0072).
+	SetShareTags(name string, tags []byte) error
+	SetShareCORS(name string, cors []byte) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.

@@ -17,6 +17,8 @@ export interface User {
   service?: boolean;
   /** Signs in with a code from an authenticator app after the password (ADR-0058). */
   second_step?: boolean;
+  /** May make buckets over S3 (ADR-0072). Administrators always may. */
+  buckets?: boolean;
 }
 
 /** NextStep is a sign-in's answer when the password was right and a code
@@ -889,6 +891,15 @@ export interface Share {
   nfs?: string;
   /** The S3 endpoint, when S3 is on: the share is the bucket of its name. */
   s3?: string;
+  /** Who made it as a bucket over S3 (ADR-0072); absent for a share made here. */
+  maker?: string;
+}
+
+/** BucketPlace is where buckets made over S3 go (ADR-0072): a new folder
+ * of the bucket's name in folder of volume. No volume: none can be made. */
+export interface BucketPlace {
+  volume: string;
+  folder: string;
 }
 
 export interface ShareRequest {
@@ -1175,7 +1186,7 @@ export const api = {
 
   users: () => request<User[]>("GET", "/api/users"),
   createUser: (name: string, password: string, admin: boolean) => request<User>("POST", "/api/users", { name, password, admin }),
-  updateUser: (name: string, update: { password?: string; admin?: boolean }) =>
+  updateUser: (name: string, update: { password?: string; admin?: boolean; buckets?: boolean }) =>
     request<void>("PATCH", `/api/users/${enc(name)}`, update),
   deleteUser: (name: string) => request<void>("DELETE", `/api/users/${enc(name)}`),
   /** signOutUser ends every session of a user (ADR-0057). */
@@ -1294,6 +1305,9 @@ export const api = {
   deleteLink: (id: number) => request<void>("DELETE", `/api/links/${id}`),
   linksSetting: () => request<{ on: boolean }>("GET", "/api/settings/links"),
   setLinksSetting: (on: boolean) => request<{ on: boolean }>("PUT", "/api/settings/links", { on }),
+  /** Where buckets made over S3 go (ADR-0072). */
+  bucketPlace: () => request<BucketPlace>("GET", "/api/settings/buckets"),
+  setBucketPlace: (p: BucketPlace) => request<BucketPlace>("PUT", "/api/settings/buckets", p),
   /** Opening a link, for anyone with its address: list, downloadURL, zipURL and thumbnailURL take { link: code }. */
   linkInfo: (code: string) => request<LinkInfo>("GET", `/api/l/${enc(code)}`),
   linkPassword: (code: string, password: string) => request<void>("POST", `/api/l/${enc(code)}/password`, { password }),

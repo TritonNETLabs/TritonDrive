@@ -142,6 +142,8 @@ func (a *API) Handler() http.Handler {
 	auth("DELETE /api/links/{id}", a.deleteLink)
 	auth("GET /api/settings/links", a.linksSetting)
 	auth("PUT /api/settings/links", a.setLinksSetting)
+	auth("GET /api/settings/buckets", a.bucketsSetting)
+	auth("PUT /api/settings/buckets", a.setBucketsSetting)
 	open("GET /api/l/{code}", a.linkInfo)
 	open("POST /api/l/{code}/password", a.linkPassword)
 	open("GET /api/l/{code}/files", a.inLink(a.list, true, false))
@@ -1100,6 +1102,20 @@ func (a *API) createUserS3Key(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) deleteUserS3Key(w http.ResponseWriter, r *http.Request) {
 	a.respond(w, r, 0, nil, a.S.DeleteS3Key(r.Context(), r.PathValue("name"), r.PathValue("key")))
+}
+
+// Where buckets made over S3 go (ADR-0072).
+func (a *API) bucketsSetting(w http.ResponseWriter, r *http.Request) {
+	p, err := a.S.BucketPlace(r.Context())
+	a.respond(w, r, http.StatusOK, p, err)
+}
+
+func (a *API) setBucketsSetting(w http.ResponseWriter, r *http.Request) {
+	var p server.BucketPlace
+	if decode(w, r, &p) {
+		p, err := a.S.SetBucketPlace(r.Context(), p)
+		a.respond(w, r, http.StatusOK, p, err)
+	}
 }
 
 // ---- Accounts ---------------------------------------------------------------------

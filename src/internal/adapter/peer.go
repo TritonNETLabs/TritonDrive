@@ -13,7 +13,8 @@ import (
 type Peer struct {
 	// Addr is the client's address; the zero value when unknown.
 	Addr netip.Addr
-	// Protocol is "web", "webdav" or "sftp".
+	// Protocol is "web", "webdav", "sftp", or "s3" for changes made over S3
+	// (ADR-0072).
 	Protocol string
 	// Browser is the web app's browser cookie, which marks a browser that
 	// signed in before; "" for other clients.

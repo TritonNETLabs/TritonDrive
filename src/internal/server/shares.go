@@ -55,6 +55,9 @@ type Share struct {
 	// off for the node.
 	Links   bool      `json:"links"`
 	Created time.Time `json:"created"`
+	// Maker is who made the share as a bucket over S3 (ADR-0072); "" for a
+	// share made here.
+	Maker string `json:"maker,omitempty"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -135,7 +138,7 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 		all, err := tx.Shares()
 		for _, r := range all {
 			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
-				Links: r.Links}
+				Links: r.Links, Maker: r.Maker}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}

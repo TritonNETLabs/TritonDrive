@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { KeyRound, Trash2 } from "lucide-react";
 import { api, type NewS3Key, type S3Key } from "../api";
-import { Alert, Button, Card, Confirm, CopyField, ErrorBanner, TextField, useAction, useLoad } from "../components";
+import { Alert, Button, Card, Confirm, CopyField, ErrorBanner, SelectField, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo } from "../format";
 
 /** S3Keys lists S3 access keys and makes new ones (ADR-0032). S3 tools sign
@@ -9,7 +9,7 @@ import { formatAgo } from "../format";
  * use a password: each tool or computer gets a key of its own, whose
  * secret is shown once. With forUser, an administrator manages someone
  * else's keys. */
-export function S3Keys({ endpoint, forUser }: { endpoint: string; forUser?: string }) {
+export function S3Keys({ endpoint, forUser, makesBuckets }: { endpoint: string; forUser?: string; makesBuckets?: boolean }) {
   const keys = useLoad(() => (forUser ? api.userS3Keys(forUser) : api.myS3Keys()), [forUser]);
   const [name, setName] = useState("");
   const [made, setMade] = useState<NewS3Key | null>(null);
@@ -33,6 +33,7 @@ export function S3Keys({ endpoint, forUser }: { endpoint: string; forUser?: stri
       subtitle={
         <>
           Backup software, rclone, the AWS CLI and other S3 tools sign in with an access key: make one for each tool or computer. The endpoint is <code>{endpoint}</code>, and each share is a bucket of its name.
+          {makesBuckets && " You can also make buckets with these tools: each new bucket is a share for you alone."}
         </>
       }
     >
@@ -106,5 +107,55 @@ export function S3Keys({ endpoint, forUser }: { endpoint: string; forUser?: stri
         </Confirm>
       )}
     </Card>
+  );
+}
+
+/** BucketsSetting picks where buckets made over S3 go (ADR-0072): a volume
+ * and a folder. Each new bucket is a new folder there, open to the person
+ * who made it. With no volume, no bucket can be made. */
+export function BucketsSetting() {
+  const place = useLoad(() => api.bucketPlace());
+  const volumes = useLoad(() => api.volumes());
+  const [volume, setVolume] = useState<string | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
+  const act = useAction();
+  const toast = useToast();
+  if (!place.data || !volumes.data) {
+    const error = place.error ?? volumes.error;
+    return error ? <ErrorBanner error={error} /> : <Skeleton height={14} width="50%" />;
+  }
+  const saved = place.data;
+  const v = volume ?? saved.volume;
+  const f = folder ?? saved.folder;
+  const changed = v !== saved.volume || (v !== "" && f !== saved.folder);
+  const save = () =>
+    act.run(async () => {
+      const p = await api.setBucketPlace({ volume: v, folder: v ? f : "/" });
+      place.setData(p);
+      setVolume(null);
+      setFolder(null);
+      toast("ok", p.volume ? "Buckets can be made over S3" : "Buckets can't be made over S3", p.volume ? `New buckets go in ${p.folder} on ${p.volume}.` : undefined);
+    });
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="grid-2" style={{ gap: 12 }}>
+        <SelectField
+          label="Volume"
+          value={v}
+          onChange={setVolume}
+          options={[{ value: "", label: "None: no buckets can be made" }, ...volumes.data.map((x) => ({ value: x.name, label: x.name }))]}
+        />
+        {v && <TextField label="Folder" value={f} onChange={setFolder} help="Each bucket is a new folder in it. / is the top of the volume." mono />}
+      </div>
+      <p className="muted small" style={{ margin: 0 }}>
+        Administrators can make buckets, and the users you allow on the Shares page. A new bucket is open only to the person who made it. You can change who has access like any other share.
+      </p>
+      <ErrorBanner error={act.error} />
+      <div>
+        <Button variant="primary" onClick={save} disabled={!changed} loading={act.busy}>
+          Save
+        </Button>
+      </div>
+    </div>
   );
 }

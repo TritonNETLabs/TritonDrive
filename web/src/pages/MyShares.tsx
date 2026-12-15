@@ -19,7 +19,7 @@ export function MyShares({ user, sftpPort, smb = false, s3, nfsLocks = false, ss
       <div className="stack">
         {user.sso && <SharePassword user={user} ssoName={ssoName} />}
         {smb && <SMBPassword user={user} />}
-        {s3 && <S3Keys endpoint={s3} />}
+        {s3 && <S3Keys endpoint={s3} makesBuckets={!!user.buckets} />}
         <ErrorBanner error={shares.error} />
         {!shares.data && !shares.error && <Loading rows={2} />}
         {shares.data?.length === 0 && (

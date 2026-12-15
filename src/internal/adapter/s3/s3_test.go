@@ -50,11 +50,13 @@ const (
 	bobID   = 1002
 )
 
-// directory is adaptertest's, with S3 keys.
+// directory is adaptertest's, with S3 keys and buckets made over S3
+// (buckets_test.go).
 type directory struct {
 	*adaptertest.Directory
 	mu   sync.Mutex
 	keys map[string][2]string // access key -> user, secret
+	buckets
 }
 
 func (d *directory) S3Key(_ context.Context, access string) (string, string, error) {
@@ -105,6 +107,7 @@ func start(t *testing.T, useTLS bool) *env {
 	d.Grant("alice", adapter.Grant{ID: 1, Share: "docs", Volume: vol, Root: "/docs", Writable: true, Actor: alice})
 	d.Grant("alice", adapter.Grant{ID: 2, Share: "pub", Volume: vol, Root: "/public", Writable: true, Actor: alice})
 	d.Grant("bob", adapter.Grant{ID: 1, Share: "docs", Volume: vol, Root: "/docs", Actor: bob})
+	d.buckets = buckets{vol: vol, makers: map[string]bool{"alice": true}, made: map[string]*made{}}
 	e := &env{t: t, dir: d, fsys: f, store: store, vol: vol, obs: &adaptertest.Recorder{}}
 	cfg := Config{Dir: d, Listen: "127.0.0.1:0", Observe: e.obs,
 		Volumes: func(context.Context) ([]*vfs.Volume, error) { return []*vfs.Volume{vol}, nil }}
@@ -491,10 +494,8 @@ func TestAccess(t *testing.T) {
 	if code(err) == "ok" {
 		t.Error("bob copied out of alice's share")
 	}
-	_, err = a.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("newbucket")})
-	if code(err) == "ok" {
-		t.Error("made a bucket")
-	}
+	_, err = b.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("newbucket")})
+	want(t, "bob makes a bucket, unallowed", err, "AccessDenied")
 
 	// An ACL inside the share: alice's private folder, bob kept out.
 	sys := vfs.WithActor(ctx, vfs.System)
