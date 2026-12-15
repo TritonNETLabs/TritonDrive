@@ -776,6 +776,7 @@ Tooling notes:
 | Why a decision was made | `docs/architecture/adr/` |
 | What happened in past working sessions | `docs/history/` |
 | How to run things | `README.md`, `test/README.md`, `build/docker/README.md`, `docs/operations/README.md` |
+| Which storage services work, their free tiers and limits | `docs/operations/providers.md` |
 | Daemon configuration | `configs/tritond.env.example` (the HCL file is a sketch of a future config file) |
 
 ## Working agreements with the maintainer

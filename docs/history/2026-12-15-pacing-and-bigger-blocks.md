@@ -48,7 +48,22 @@ tried took the account's allowance, and ran out of tries.
 
 ## Checked
 
-(Filled in below.)
+- gofmt and vet are clean; all 43 Go packages pass with the race
+  detector; the web app's typecheck and 258 tests pass.
+- `backend`: the pace from a refusal, its spacing, growth and drop, the
+  provider's wait. `crypto`: 16 and 4 MiB blocks, new files of either,
+  fetching ahead in bytes. `vfs`: new files' block sizes, small ones when
+  asked, disks' pieces small, the buffer in bytes. `adapter/s3`: in place
+  against a copy, in bytes.
+- `server`, four runs each: 64 MiB to accounts 500 ms away in 2.4 s and
+  19 requests (3.1 s and 55 requests with 4 MiB blocks); to accounts
+  taking 3 requests a second, 9–13 s in 4 MiB blocks with 3 refused and
+  4.1–5.8 s in 16 MiB blocks with none, no account resting; the ADR-0068
+  saves test passing.
+- The first full run found two tests still on the old size: the stack's
+  production geometry test (4 MiB) and the busy-accounts test, which in
+  16 MiB blocks was never refused. The second now runs both sizes, holding
+  the 4 MiB run to the pacing.
 
 ## Left for the bench
 

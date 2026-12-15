@@ -493,15 +493,15 @@ func TestConcurrentFilesOverStack(t *testing.T) {
 
 func TestProductionGeometryOverStack(t *testing.T) {
 	e := newEnv(t, 4, withL2(func(o *crypto.Options) { o.FrameSize, o.BlockFrames = 0, 0 }))
-	block := 16 * crypto.FramePlaintextSize
+	block := 64 * crypto.FramePlaintextSize // 16 MiB on the wire (ADR-0071)
 	data := payload(70, 2*block+1000)
 	m := e.write(data)
 	if m.FrameSize != crypto.FrameSize || len(m.Blocks) != 3 {
 		t.Fatalf("geometry %d, %d blocks", m.FrameSize, len(m.Blocks))
 	}
 	p, _ := e.stack.Redundancy.Placement(ctx, m.Blocks[0].ID)
-	if p.Size != 4<<20 || p.ShardSize != 2<<20 {
-		t.Fatalf("a full block is %d bytes in %d-byte shards; want 4 MiB in 2 MiB shards", p.Size, p.ShardSize)
+	if p.Size != 16<<20 || p.ShardSize != 8<<20 {
+		t.Fatalf("a full block is %d bytes in %d-byte shards; want 16 MiB in 8 MiB shards", p.Size, p.ShardSize)
 	}
 	e.providers[1].Wipe()
 	for _, r := range [][2]int64{{0, -1}, {int64(crypto.FramePlaintextSize) - 5, 10}, {int64(block) - 5, 10}, {int64(2 * block), 1000}} {

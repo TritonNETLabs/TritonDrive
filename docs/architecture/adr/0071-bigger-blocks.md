@@ -19,6 +19,9 @@ take 200 ms a request.
 | Any number of requests | 1.6 s, 103 requests | 1.0 s, 31 requests (the whole file buffered) |
 | 3 requests a second, paced (ADR-0070) | 18.5–19.4 s | 6.4 s |
 
+With the 32 MiB buffer of the decision below, 64 MiB to accounts 500 ms
+away took 2.4 s in 19 requests, against 3.1 s in 55 with 4 MiB blocks.
+
 ## Decision
 
 1. **A new file's blocks are 16 MiB** (`crypto.DefaultBlockFrames` 64
@@ -80,5 +83,7 @@ ones when asked, a file keeping its blocks whoever writes it next, a
 disk's pieces small), `TestBufferInBytes`, `TestDiskPieceSize`.
 `adapter/s3`: `TestMultipartInPlace` (in place stores fewer bytes than a
 copy), `TestMultipartPartsAtOnce` (the staging file's small blocks).
-`server`: `TestBigFileGoesUpAtOnce`, `TestBigFileToBusyAccounts`, with
-16 MiB blocks.
+`server`: `TestBigFileGoesUpAtOnce` (16 MiB blocks),
+`TestBigFileToBusyAccounts` (both sizes: 4 MiB refused and paced, 16 MiB
+saved without a rest). `e2e`: `TestProductionGeometryOverStack` (16 MiB
+blocks in 8 MiB pieces).

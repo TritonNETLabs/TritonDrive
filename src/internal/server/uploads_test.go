@@ -14,13 +14,13 @@ import (
 
 // distantPool is a server whose pool is over accounts of the slow memory
 // provider, each with settings, with a Parity volume v and real block
-// sizes. Its first save is made, so the pool's first full copy of its
-// records is in.
-func distantPool(t *testing.T, accounts int, settings map[string]string) (*Server, *vfs.Volume, []string) {
+// sizes: blockFrames frames a block, 0 for the default. Its first save is
+// made, so the pool's first full copy of its records is in.
+func distantPool(t *testing.T, accounts int, settings map[string]string, blockFrames int) (*Server, *vfs.Volume, []string) {
 	t.Helper()
 	c := &clock{t: time.Now().UTC()}
 	cfg := testConfig(t, vfstest.Keys(t), t.TempDir(), c)
-	cfg.Crypto = crypto.Options{} // the real geometry: 16 MiB blocks
+	cfg.Crypto = crypto.Options{BlockFrames: blockFrames} // the real frames
 	cfg.CacheBytes = 512 << 20
 	cfg.ExtraProviders = []Provider{slowMemory()}
 	s, err := Open(ctx, cfg)
@@ -58,7 +58,7 @@ func TestBigFileGoesUpAtOnce(t *testing.T) {
 	if testing.Short() {
 		t.Skip("measures time")
 	}
-	s, v, names := distantPool(t, 3, map[string]string{"latency": "500ms"})
+	s, v, names := distantPool(t, 3, map[string]string{"latency": "500ms"}, 0)
 	data := make([]byte, 64<<20)
 	rand.Read(data)
 	sent := func() (n int64) {
@@ -83,16 +83,43 @@ func TestBigFileGoesUpAtOnce(t *testing.T) {
 }
 
 // TestBigFileToBusyAccounts: accounts that take three requests a second,
-// about what Google Drive takes, and refuse the rest for rate. A big file's
-// blocks rush them at first; each account's uploads come down to what it
-// takes, at once (ADR-0069) and a second (ADR-0070), and a refused
-// upload's retry goes first, so the file saves and no account rests. With
-// uploads at once alone, accounts rested and most such files failed.
+// about what Google Drive takes, and refuse the rest for rate. In 4 MiB
+// blocks, a big file's pieces rush them at first; each account's uploads
+// come down to what it takes, at once (ADR-0069) and a second (ADR-0070),
+// and a refused upload's retry goes first, so the file saves and no
+// account rests. With uploads at once alone, accounts rested and most
+// such files failed. In 16 MiB blocks (ADR-0071) a quarter of the
+// requests: refused or not, saved with no account resting.
 func TestBigFileToBusyAccounts(t *testing.T) {
 	if testing.Short() {
 		t.Skip("takes seconds")
 	}
-	s, v, _ := distantPool(t, 3, map[string]string{"latency": "200ms", "rate_limit": "3/1s"})
+	for _, frames := range []int{crypto.DefaultSmallBlockFrames, crypto.DefaultBlockFrames} {
+		s, v, _ := distantPool(t, 3, map[string]string{"latency": "200ms", "rate_limit": "3/1s"}, frames)
+		refused := toBusyAccounts(t, s, v, frames/4)
+		if frames == crypto.DefaultBlockFrames {
+			continue
+		}
+		if refused == 0 {
+			t.Fatal("no upload was refused: the accounts never pushed back")
+		}
+		st, err := s.store.current().Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range st.Backends {
+			if b.UploadsPerSecond <= 0 || b.UploadsPerSecond > 32 {
+				t.Errorf("account %s is held to %v uploads a second", b.Name, b.UploadsPerSecond)
+			}
+		}
+		wantMetrics(t, scrape(t, s), `tritondrive_account_uploads_per_second{account="a-account"}`)
+	}
+}
+
+// toBusyAccounts saves 64 MiB, failing the test if it fails or an account
+// rests meanwhile, and returns how many uploads were refused.
+func toBusyAccounts(t *testing.T, s *Server, v *vfs.Volume, mib int) uint64 {
+	t.Helper()
 	data := make([]byte, 64<<20)
 	rand.Read(data)
 	rested := map[string]bool{}
@@ -119,24 +146,12 @@ func TestBigFileToBusyAccounts(t *testing.T) {
 	close(stop)
 	<-watched
 	if err != nil {
-		t.Fatalf("after %v: %v (rested: %v)", took, err, rested)
+		t.Fatalf("%d MiB blocks, after %v: %v (rested: %v)", mib, took, err, rested)
 	}
 	refused := s.metrics.UploadRefusals() - refusedBefore
-	t.Logf("64 MiB to accounts taking 3 requests a second: %v, %d uploads refused", took.Round(time.Millisecond), refused)
-	if refused == 0 {
-		t.Fatal("no upload was refused: the accounts never pushed back")
-	}
+	t.Logf("64 MiB in %d MiB blocks to accounts taking 3 requests a second: %v, %d uploads refused", mib, took.Round(time.Millisecond), refused)
 	if len(rested) > 0 {
-		t.Errorf("accounts rested: %v", rested)
+		t.Errorf("%d MiB blocks: accounts rested: %v", mib, rested)
 	}
-	st, err := s.store.current().Status(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, b := range st.Backends {
-		if b.UploadsPerSecond <= 0 || b.UploadsPerSecond > 32 {
-			t.Errorf("account %s is held to %v uploads a second", b.Name, b.UploadsPerSecond)
-		}
-	}
-	wantMetrics(t, scrape(t, s), `tritondrive_account_uploads_per_second{account="a-account"}`)
+	return refused
 }

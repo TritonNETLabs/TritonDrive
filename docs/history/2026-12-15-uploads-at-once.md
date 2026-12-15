@@ -57,7 +57,7 @@ limit, and bigger blocks are what would help past it.
   second: 22 uploads refused, saved, no account resting. The metric is
   scraped.
 - gofmt and vet are clean; every Go package passes with the race detector
-  (44).
+  (43).
 - The ADR-0068 test against accounts refusing beyond six requests a second
   failed once, in the first run with these changes: a save waited 30 s.
   Why is not known. It passed the 14 runs since, 8 of them in a row with

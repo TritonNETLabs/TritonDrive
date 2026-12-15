@@ -3,6 +3,8 @@
 How to run a TritonDrive node. Layer specifications have the detail:
 [layer1.md](../architecture/layer1.md), [layer2.md](../architecture/layer2.md),
 [layer3.md](../architecture/layer3.md), [layer4.md](../architecture/layer4.md).
+[providers.md](providers.md) lists the storage services TritonDrive can
+use, what each gives free and the limits that matter.
 
 ## Run it
 
@@ -212,7 +214,10 @@ rescues a forgotten password.
      - The space is shared with the account's Outlook.com mail.
    - **S3-compatible**: endpoint, bucket, access key and secret, and the
      most the pool may store in the bucket: S3 cannot say how much a bucket
-     holds. *Test connection* shows whether it works.
+     holds. *Test connection* shows whether it works. Some services keep
+     or bill deleted objects: Backblaze B2 keeps older versions and Google
+     Cloud Storage keeps deleted objects 7 days unless the bucket says
+     otherwise. See [Setting up an S3 service](providers.md#setting-up-an-s3-service).
    - **Folder**: a directory as the container sees it — mount disks into the
      container (see `deployments/compose.yaml`).
    Each account shows its capacity, used and free space. For Google Drive,

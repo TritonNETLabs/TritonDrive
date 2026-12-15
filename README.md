@@ -182,7 +182,7 @@ Kubernetes, and moving to new hardware.
 
 | | |
 | --- | --- |
-| **Storage** | Google Drive, OneDrive (personal accounts), any S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO), local and USB disks. Each account's size, daily upload and download limits, a speed test and traffic history. Rebalance the pool, or drain an account to retire it. |
+| **Storage** | Google Drive, OneDrive (personal accounts), any S3-compatible service (AWS, Cloudflare R2, Backblaze B2, Wasabi, MinIO), local and USB disks. [Which services, and what each gives free](docs/operations/providers.md). Each account's size, daily upload and download limits, a speed test and traffic history. Rebalance the pool, or drain an account to retire it. |
 | **Protection** | Single copy, mirror, triple mirror, parity or double parity, per volume, changeable later. Regular checks and automatic repair. Lost blocks are recorded and shown. |
 | **Encryption and keys** | AES-256-GCM with a key per file. Recovery keys and passphrases, key rotation, private volumes, service accounts for apps, Tang servers, and four security levels for restarts. |
 | **Shares** | SMB, NFS (4.2, 4.1 and 3), WebDAV, SFTP, S3, disks over NVMe/TCP, and a Kubernetes CSI driver. Read-only or read-write for each user and group. Owners, groups and Windows-style permissions, set from Windows' *Security* tab or the web app. Symbolic and hard links, file attributes, and Mac metadata without `._` files. Locks that hold across protocols. |
