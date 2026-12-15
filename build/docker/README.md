@@ -20,7 +20,8 @@ docker buildx build --platform linux/amd64,linux/arm64 \
   -f build/docker/Dockerfile --target runtime -t tritondrive .
 ```
 
-CI publishes the image to Docker Hub from `master` and version tags; see
+CI publishes the image to Docker Hub from `master` and version tags, and
+updates its page there from `dockerhub.md` with `dockerhub-page.sh`; see
 [docs/operations/releasing.md](../../docs/operations/releasing.md).
 
 ```bash

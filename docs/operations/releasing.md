@@ -27,6 +27,8 @@ a GitHub release. Nobody tags anything by hand.
    - to Docker Hub, `tritonnetlabs/tritondrive`, once its secrets are set.
 4. **A GitHub release** `v0.1.4` on the commit, with the image names and
    the changes since the last release.
+5. **Docker Hub's page** for the image, with the new version (see
+   [Docker Hub's page](#docker-hubs-page)).
 
 If any test fails, nothing is published and no number is used.
 
@@ -90,8 +92,9 @@ The image's labels link it to the repository, so it shows under
    access tokens → Generate new token*, with *Read & Write* access. For an
    organisation, the account must be a member allowed to push to the
    repository (or use an organisation access token).
-3. **GitHub secrets.** In the repository: *Settings → Secrets and variables
-   → Actions → New repository secret*:
+3. **GitHub secrets.** In the repository, or in the organisation for all
+   its repositories: *Settings → Secrets and variables → Actions → New
+   secret*:
    - `DOCKERHUB_USERNAME` — the Docker Hub user name the token belongs to
    - `DOCKERHUB_TOKEN` — the access token (never the password)
 4. **Another image name (optional).** The Docker Hub image is
@@ -108,6 +111,40 @@ gh secret set DOCKERHUB_TOKEN --repo TritonNETLabs/TritonDrive
 
 Until the secrets are set, releases go to GitHub's registry only, and the
 run's summary says so.
+
+### Docker Hub's page
+
+Docker Hub shows the image with a one-line summary and a page, its
+*Overview*. Pushing images changes neither. The release sets both, last,
+with `build/docker/dockerhub-page.sh`:
+
+- **The page** is `build/docker/dockerhub.md`: what TritonDrive is, how to
+  run it, which tag to pick, and links to the rest on GitHub. It isn't the
+  README, which is too long for Docker Hub and whose links only work on
+  GitHub, so links in it must be full addresses. The release fills in
+  `{{VERSION}}`, `{{MINOR}}` and `{{DATE}}`; anything else in double braces
+  stops it. Badges at the top show the newest release, whether the tests
+  pass, the image's size and its pulls as they are now.
+- **The one-line summary** is in the script, at most 100 bytes.
+
+Edit them there, not on hub.docker.com: the next release overwrites both.
+
+Changing them needs more than pushing does: a personal access token with
+**Read, Write, Delete** access, from an account that is an administrator of
+the repository on Docker Hub. The release uses the secret
+`DOCKERHUB_DESCRIPTION_TOKEN` if it is set, and `DOCKERHUB_TOKEN`
+otherwise, so one token with that access can do both. If Docker Hub refuses,
+the images and the release are already out: the run's summary says the
+page wasn't updated, and the step *Update the Docker Hub page* says why.
+
+To send the page by hand, type the token when asked, so it stays out of
+your shell's history:
+
+```bash
+read -rsp 'Docker Hub token: ' HUB_TOKEN && export HUB_TOKEN
+HUB_USER=you HUB_IMAGE=tritonnetlabs/tritondrive VERSION=0.1.9 MINOR=0.1 \
+  bash build/docker/dockerhub-page.sh
+```
 
 ### Tags and releases
 
@@ -152,5 +189,6 @@ push turns them back on.
 - The token is read-only, except in the job that releases: it may write
   tags and releases (`contents: write`) and packages (`packages: write`).
   Checkouts don't keep credentials.
-- The Docker Hub token is used only by the login step, and only on
+- The Docker Hub tokens are used only by the login step and by the
+  repository's own script that updates Docker Hub's page, and only on
   `master`. A pull request can't publish.

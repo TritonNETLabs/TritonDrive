@@ -774,6 +774,7 @@ Tooling notes:
 | Volumes, files, block lifetime, shares | `docs/architecture/layer3.md` |
 | Control plane, API, web app, redundancy profiles | `docs/architecture/layer4.md` |
 | Why a decision was made | `docs/architecture/adr/` |
+| What is planned but not started, with its choices so far | `docs/architecture/planned.md` |
 | What happened in past working sessions | `docs/history/` |
 | How to run things | `README.md`, `test/README.md`, `build/docker/README.md`, `docs/operations/README.md` |
 | Which storage services work, their free tiers and limits | `docs/operations/providers.md` |

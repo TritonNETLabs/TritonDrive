@@ -35,7 +35,8 @@ here: files keep addressing their blocks by id.
 
 Out of scope for now: POSIX ACLs, audit entries, per-user quotas, extended
 attributes over SFTP and WebDAV, NFSv4 write and directory delegations, NFSv4.0 and Kerberos,
-and restoring in place over a protocol.
+and restoring in place over a protocol. NFSv4.0, Kerberos and links made
+over SMB are planned in [planned.md](planned.md).
 
 ## Design
 

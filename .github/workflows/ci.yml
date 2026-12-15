@@ -4,6 +4,7 @@ name: Test and release
 # images' builds side by side. Once all of them pass, the images for
 # linux/amd64 and linux/arm64 are released as a new version: to GitHub's
 # registry, to Docker Hub once its secrets are set, and as a GitHub release.
+# Docker Hub's page for the image is updated with it.
 # Pull requests run the same tests and builds and publish nothing. See
 # docs/operations/releasing.md.
 
@@ -445,6 +446,22 @@ jobs:
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "TritonDrive $VERSION" --notes "$notes" --generate-notes
 
+      # The image's page on Docker Hub, with this release's number and date
+      # (build/docker/dockerhub.md). Changing it needs a token with Read,
+      # Write and Delete access: DOCKERHUB_DESCRIPTION_TOKEN if it is set,
+      # else DOCKERHUB_TOKEN. The images and the release are out by now, so
+      # if Docker Hub refuses, the summary says so and nothing fails.
+      - name: Update the Docker Hub page
+        id: hub-page
+        if: env.HUB == 'true'
+        continue-on-error: true
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_DESCRIPTION_TOKEN || secrets.DOCKERHUB_TOKEN }}
+          HUB_IMAGE: ${{ steps.image.outputs.hub }}
+          MINOR: ${{ needs.version.outputs.minor }}
+        run: bash build/docker/dockerhub-page.sh
+
       - name: Add the release to the run's summary
         if: always()
         env:
@@ -453,6 +470,7 @@ jobs:
           SMB_TAGS: ${{ steps.meta-smb.outputs.tags }}
           DIGEST: ${{ steps.build.outputs.digest }}
           SMB_DIGEST: ${{ steps.build-smb.outputs.digest }}
+          PAGE: ${{ steps.hub-page.outcome }}
         run: |
           {
             if [ "$STATUS" = success ]; then
@@ -462,6 +480,9 @@ jobs:
             fi
             if [ "$HUB" != "true" ]; then
               echo "To GitHub's registry only: set DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to publish to Docker Hub too."
+            fi
+            if [ "$PAGE" = failure ]; then
+              echo "Docker Hub's page for the image wasn't updated: the *Update the Docker Hub page* step says why. It needs a token with Read, Write and Delete access, in DOCKERHUB_DESCRIPTION_TOKEN."
             fi
             echo
             echo "Platforms: \`$PLATFORMS\`  "
