@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +48,10 @@ type Backend struct {
 	// stages are multipart uploads' staging files, open across parts
 	// (ADR-0035).
 	stages stages
+	// lastOrder is the place of the entry last added to a versions
+	// folder (ADR-0073, versions.go).
+	vmu       sync.Mutex
+	lastOrder int64
 }
 
 var _ backend.Backend = (*Backend)(nil)
@@ -266,17 +271,7 @@ func (b *Backend) GetObjectLockConfiguration(context.Context, string) ([]byte, e
 	return nil, s3err.GetAPIError(s3err.ErrObjectLockConfigurationNotFound)
 }
 
-// GetBucketVersioning implements backend.Backend: never on; snapshots keep
-// earlier versions.
-func (b *Backend) GetBucketVersioning(ctx context.Context, bucket string) (s3response.GetBucketVersioningOutput, error) {
-	if _, _, err := b.share(ctx, bucket); err != nil {
-		return s3response.GetBucketVersioningOutput{}, err
-	}
-	return s3response.GetBucketVersioningOutput{}, nil
-}
-
 // GetBucketWebsite implements backend.Backend: shares have none.
 func (b *Backend) GetBucketWebsite(context.Context, string) ([]byte, error) {
 	return nil, s3err.GetAPIError(s3err.ErrNoSuchWebsiteConfiguration)
 }
-

@@ -244,11 +244,11 @@ func (b *Backend) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput
 	}
 	sctx := b.as(src.g)
 	if length > 0 {
-		if err := src.g.Volume.CheckLocks(sctx, src.entry.ID, start, start+length-1, false); err != nil {
+		if err := src.vol.CheckLocks(sctx, src.entry.ID, start, start+length-1, false); err != nil {
 			return out, toS3(err)
 		}
 	}
-	f, err := src.g.Volume.OpenFile(sctx, src.vpath, os.O_RDONLY, 0)
+	f, err := src.vol.OpenFile(sctx, src.vpath, os.O_RDONLY, 0)
 	if err != nil {
 		return out, toS3(err)
 	}
@@ -411,7 +411,7 @@ func (b *Backend) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMu
 		return out, "", err
 	}
 	area.RemoveAll(sctx, uploadDir(id))
-	return s3response.CompleteMultipartUploadResult{Bucket: ptr(g.Share), Key: ptr(key), ETag: ptr(s.etag)}, "", nil
+	return s3response.CompleteMultipartUploadResult{Bucket: ptr(g.Share), Key: ptr(key), ETag: ptr(s.etag)}, s.version, nil
 }
 
 // inPlace reports whether the parts asked for are the staging file as it

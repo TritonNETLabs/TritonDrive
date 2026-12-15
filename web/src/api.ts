@@ -893,6 +893,8 @@ export interface Share {
   s3?: string;
   /** Who made it as a bucket over S3 (ADR-0072); absent for a share made here. */
   maker?: string;
+  /** Its S3 versioning (ADR-0073): absent if never turned on. */
+  versioning?: "Enabled" | "Suspended";
 }
 
 /** BucketPlace is where buckets made over S3 go (ADR-0072): a new folder

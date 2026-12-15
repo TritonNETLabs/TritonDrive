@@ -255,6 +255,18 @@ func (s *Server) DeleteBucket(ctx context.Context, user, name string) error {
 	if len(es) > 0 {
 		return adapter.ErrBucketNotEmpty
 	}
+	// Nor may kept versions be left behind (ADR-0073).
+	if area, err := vol.KeptVersions(sys); err != nil {
+		return err
+	} else if area != nil {
+		es, err := area.List(sys, vfs.VersionsUnder(sh.Path))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if len(es) > 0 {
+			return adapter.ErrBucketNotEmpty
+		}
+	}
 	if !keep {
 		// A file put in since is not lost: the folder isn't empty then.
 		if err := vol.Remove(sys, sh.Path); errors.Is(err, vfs.ErrNotEmpty) {
@@ -287,7 +299,7 @@ func (s *Server) Bucket(ctx context.Context, user, name string) (adapter.Bucket,
 		if out.Manage, err = mayManage(tx, user, sh); err != nil {
 			return err
 		}
-		out.Tags, out.CORS = decodeTags(sh.Tags), sh.CORS
+		out.Tags, out.CORS, out.Versioning = decodeTags(sh.Tags), sh.CORS, sh.Versioning
 		return nil
 	})
 	return out, err
@@ -387,6 +399,47 @@ func (s *Server) SetBucketCORS(ctx context.Context, user, name string, cors []by
 		c = append(c, Change{What: "CORS rules"})
 	}
 	s.Record(ctx, Entry{Area: AreaShares, Action: "bucket.cors", Text: text, Changes: c})
+	return nil
+}
+
+// versioningWord says a bucket's versioning in words.
+func versioningWord(status string) string {
+	switch status {
+	case "Enabled":
+		return "On"
+	case "Suspended":
+		return "Suspended"
+	}
+	return "Off"
+}
+
+// SetBucketVersioning implements adapter.S3Directory (ADR-0073). As in S3,
+// a bucket that ever kept versions can only suspend them, not go back to
+// never having had them.
+func (s *Server) SetBucketVersioning(ctx context.Context, user, name, status string) error {
+	ctx = Acting(ctx, user)
+	if status != "Enabled" && status != "Suspended" {
+		return invalid("versioning is Enabled or Suspended")
+	}
+	var was string
+	err := s.setBucket(ctx, user, name, func(tx systemstore.Tx, sh systemstore.Share) error {
+		was = sh.Versioning
+		return tx.SetShareVersioning(name, status)
+	})
+	if err != nil {
+		return err
+	}
+	if was == status {
+		s.unchanged(ctx)
+		return nil
+	}
+	text := "Turned on versioning for bucket " + name + ": S3 keeps the versions it replaces."
+	if status == "Suspended" {
+		text = "Suspended versioning for bucket " + name + ": the versions kept stay."
+	}
+	var c changes
+	c.add("Versioning", versioningWord(was), versioningWord(status))
+	s.Record(ctx, Entry{Area: AreaShares, Action: "bucket.versioning", Text: text, Changes: c})
 	return nil
 }
 

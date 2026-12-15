@@ -609,8 +609,22 @@ rules let a web page on another site use it from the browser. The person
 who made a bucket, or an administrator, can change its tags and CORS
 rules.
 
-**What it doesn't do.** Versioning (snapshots keep earlier versions),
-Object Lock, lifecycle rules, and bucket policies and ACLs. Multipart
+**Versions.** The person who made a bucket, or an administrator, can turn
+on its versioning with an S3 tool (`aws s3api put-bucket-versioning`).
+From then on, when an S3 tool writes over an object or deletes it, the
+earlier version is kept. Tools can list the versions, read them, copy
+them back, and delete them for good. Keeping a version uploads nothing:
+it shares its data with the object it was. It still counts towards the
+volume's size limit until it is deleted. Versioning can be paused
+(*suspended*); the versions kept stay. A bucket with versions left can't
+be deleted. The *Shares* page shows which shares keep versions.
+
+Only changes made over S3 keep versions. A file changed over SMB, NFS,
+WebDAV, SFTP or the web app changes in place, as before; snapshots keep
+earlier states of those.
+
+**What it doesn't do.** Object Lock, lifecycle rules, and bucket policies
+and ACLs. Multipart
 uploads are written twice -- the parts, then the object -- and unfinished
 ones are cleared after 7 days. Keys aren't carried over by a pool import;
 make new ones.

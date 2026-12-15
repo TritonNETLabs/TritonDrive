@@ -58,6 +58,9 @@ type Share struct {
 	// Maker is who made the share as a bucket over S3 (ADR-0072); "" for a
 	// share made here.
 	Maker string `json:"maker,omitempty"`
+	// Versioning is the share's S3 versioning (ADR-0073): "Enabled",
+	// "Suspended", or "" if it was never turned on.
+	Versioning string `json:"versioning,omitempty"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -138,7 +141,7 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 		all, err := tx.Shares()
 		for _, r := range all {
 			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
-				Links: r.Links, Maker: r.Maker}
+				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}
@@ -405,7 +408,8 @@ func (s *Server) readGrants(ctx context.Context, user string) ([]adapter.Grant, 
 		if err != nil {
 			continue
 		}
-		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Links: g.Links, Actor: actor})
+		out = append(out, adapter.Grant{ID: g.ID, Share: g.Share, Volume: v, Root: g.Path, Writable: g.Writable, Links: g.Links,
+			Versioning: g.Versioning, Actor: actor})
 	}
 	return out, nil
 }

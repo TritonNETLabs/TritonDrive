@@ -236,3 +236,95 @@ func TestBuckets(t *testing.T) {
 		t.Errorf("no place again: %v", err)
 	}
 }
+
+// TestBucketVersioning (ADR-0073): the maker and administrators turn a
+// bucket's versioning on or suspend it, in the audit log; grants and the
+// share carry it; a bucket with versions kept isn't deleted.
+func TestBucketVersioning(t *testing.T) {
+	x := newFixture(t)
+	s := x.s
+	x.admin()
+	x.pool(1)
+	if _, err := s.CreateVolume(ctx, "v", "single", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.CreateUser(ctx, "alice", "alice password", false)
+	s.CreateUser(ctx, "bob", "bob password", false)
+	s3 := adapter.WithPeer(ctx, adapter.Peer{Addr: netip.MustParseAddr("192.0.2.7"), Protocol: "s3"})
+	admin := actingFrom("admin", "192.0.2.1")
+	if _, err := s.SetBucketPlace(admin, BucketPlace{Volume: "v", Folder: "/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MakeBucket(s3, "alice", "kept"); err != nil {
+		t.Fatal(err)
+	}
+	versioning := func(want string) {
+		t.Helper()
+		if b, err := s.Bucket(ctx, "alice", "kept"); err != nil || b.Versioning != want {
+			t.Errorf("bucket = %+v, %v; want %q", b, err, want)
+		}
+		gs, _ := s.Grants(ctx, "alice")
+		if g, ok := adapter.Find(gs, "kept"); !ok || g.Versioning != want {
+			t.Errorf("grant = %+v; want %q", g, want)
+		}
+		all, _ := s.Shares(ctx)
+		for _, sh := range all {
+			if sh.Name == "kept" && sh.Versioning != want {
+				t.Errorf("share = %+v; want %q", sh, want)
+			}
+		}
+	}
+	versioning("")
+
+	if err := s.SetBucketVersioning(s3, "bob", "kept", "Enabled"); !errors.Is(err, adapter.ErrDenied) {
+		t.Errorf("bob: %v", err)
+	}
+	if err := s.SetBucketVersioning(s3, "alice", "kept", "Off"); err == nil {
+		t.Error("a status S3 hasn't")
+	}
+	if err := s.SetBucketVersioning(s3, "alice", "kept", "Enabled"); err != nil {
+		t.Fatal(err)
+	}
+	versioning("Enabled")
+	if e := x.latest(); e.Action != "bucket.versioning" || e.By != "alice" || len(e.Changes) != 1 ||
+		e.Changes[0] != (Change{What: "Versioning", From: "Off", To: "On"}) {
+		t.Errorf("the entry: %+v", e)
+	}
+	before := len(x.audit(AuditQuery{}))
+	if err := s.SetBucketVersioning(s3, "alice", "kept", "Enabled"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(x.audit(AuditQuery{})); n != before {
+		t.Errorf("the same again made %d entries", n-before)
+	}
+	if err := s.SetBucketVersioning(s3, "admin", "kept", "Suspended"); err != nil {
+		t.Fatal(err)
+	}
+	versioning("Suspended")
+	if e := x.latest(); e.By != "admin" || !strings.Contains(e.Text, "Suspended versioning for bucket kept") {
+		t.Errorf("the suspend's entry: %+v", e)
+	}
+
+	// A version kept keeps the bucket, empty as its folder is.
+	vol, _ := s.Volume(ctx, "v")
+	sys := vfs.WithActor(ctx, vfs.System)
+	if err := vol.WriteFile(sys, "/b/kept/f", []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := vol.KeepVersion(sys, "/b/kept/f", vfs.VersionsOf("/b/kept/f"), "v1"); err != nil {
+		t.Fatal(err)
+	}
+	vol.Remove(sys, "/b/kept/f")
+	if err := s.DeleteBucket(s3, "alice", "kept"); !errors.Is(err, adapter.ErrBucketNotEmpty) {
+		t.Errorf("with a version kept: %v", err)
+	}
+	if err := vol.RemoveVersion(sys, vfs.VersionsOf("/b/kept/f")+"/v1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteBucket(s3, "alice", "kept"); err != nil {
+		t.Errorf("with none: %v", err)
+	}
+}

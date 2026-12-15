@@ -45,6 +45,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("PoolAndSettings", func(t *testing.T) { poolAndSettings(t, store(t)) })
 	t.Run("Shares", func(t *testing.T) { shares(t, store(t)) })
 	t.Run("Buckets", func(t *testing.T) { buckets(t, store(t)) })
+	t.Run("BucketVersioning", func(t *testing.T) { bucketVersioning(t, store(t)) })
 	t.Run("Disks", func(t *testing.T) { disks(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
@@ -1053,6 +1054,46 @@ func buckets(t *testing.T, s systemstore.Store) {
 	})
 }
 
+// bucketVersioning: a share's bucket versioning, set on its own, kept
+// when the share changes and carried in its users' grants (ADR-0073).
+func bucketVersioning(t *testing.T, s systemstore.Store) {
+	mustUser(t, s, systemstore.User{Name: "amy", Hash: []byte("h"), Created: t0})
+	update(t, s, func(tx systemstore.Tx) error {
+		if _, err := tx.CreateShare(systemstore.Share{Name: "logs", Volume: "media", Path: "/logs", Created: t0,
+			Access: []systemstore.Access{{User: "amy", Writable: true}}}); err != nil {
+			return err
+		}
+		_, err := tx.CreateShare(systemstore.Share{Name: "kept", Volume: "media", Path: "/kept", Created: t0,
+			Access: []systemstore.Access{{User: "amy"}}, Versioning: "Suspended"})
+		return err
+	})
+	versioning := func(want ...string) {
+		t.Helper()
+		view(t, s, func(tx systemstore.Tx) error {
+			all, _ := tx.Shares()
+			gs, _ := tx.GrantsFor("amy")
+			if len(all) != 2 || len(gs) != 2 {
+				t.Fatalf("shares %+v, grants %+v", all, gs)
+			}
+			for i := range all {
+				if all[i].Versioning != want[i] || gs[i].Versioning != want[i] {
+					t.Errorf("%s: share %q, grant %q; want %q", all[i].Name, all[i].Versioning, gs[i].Versioning, want[i])
+				}
+			}
+			return nil
+		})
+	}
+	versioning("Suspended", "")
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetShareVersioning("logs", "Enabled") })
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "logs", Volume: "media", Path: "/logs2", Access: []systemstore.Access{{User: "amy"}}})
+	})
+	versioning("Suspended", "Enabled")
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetShareVersioning("ghost", "Enabled") }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a missing share: %v", err)
+	}
+}
+
 // disks: disks served over NVMe/TCP and the machines that may use them
 // (ADR-0056).
 func disks(t *testing.T, s systemstore.Store) {
@@ -1654,7 +1695,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		id, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
 			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true, Links: true,
-			Maker: "bob", Tags: []byte(`{"k":"v"}`), CORS: []byte("<CORSConfiguration/>")})
+			Maker: "bob", Tags: []byte(`{"k":"v"}`), CORS: []byte("<CORSConfiguration/>"), Versioning: "Enabled"})
 		if err != nil {
 			return err
 		}
@@ -1718,6 +1759,10 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		// make buckets (ADR-0072).
 		if sh, _ := tx.Shares(); len(sh) != 1 || sh[0].Maker != "bob" || string(sh[0].Tags) != `{"k":"v"}` || string(sh[0].CORS) != "<CORSConfiguration/>" {
 			t.Errorf("merged bucket = %+v", sh)
+		}
+		// And its versioning (ADR-0073).
+		if sh, _ := tx.Shares(); len(sh) != 1 || sh[0].Versioning != "Enabled" {
+			t.Errorf("merged versioning = %+v", sh)
 		}
 		if a, _ := tx.UserByName("alice"); !a.Buckets {
 			t.Errorf("merged alice may not make buckets: %+v", a)

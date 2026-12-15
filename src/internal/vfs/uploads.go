@@ -20,10 +20,11 @@ import (
 const UploadArea = ".tritondrive-uploads"
 
 // areas are the hidden folders at the top of every volume: uploads, the
-// disks (ADR-0056, disks.go), the trash (ADR-0060, trash.go) and the
-// thumbnails (ADR-0062, thumbs.go). Each is reached only through the
-// method that returns its view.
-var areas = []string{UploadArea, DiskArea, TrashArea, ThumbArea}
+// disks (ADR-0056, disks.go), the trash (ADR-0060, trash.go), the
+// thumbnails (ADR-0062, thumbs.go) and S3's kept versions (ADR-0073,
+// versions.go). Each is reached only through the method that returns its
+// view.
+var areas = []string{UploadArea, DiskArea, TrashArea, ThumbArea, VersionArea}
 
 // areaOf returns the hidden area the path p is, or is in; "" if none.
 func areaOf(p string) string {
@@ -36,7 +37,7 @@ func areaOf(p string) string {
 }
 
 // InArea reports whether p, a path in a volume, is one of its hidden
-// areas or in one: the trash, uploads, disks or thumbnails.
+// areas or in one: the trash, uploads, disks, thumbnails or versions.
 func InArea(p string) bool { return areaOf(path.Clean("/"+p)) != "" }
 
 // hides reports whether name in the directory parent is a hidden area,
@@ -117,6 +118,11 @@ func (v *Volume) openArea(ctx context.Context, name string, create bool) (*Volum
 // it binding (ADR-0028). With exclusive, a file already at p fails it with
 // fs.ErrExist.
 func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) error {
+	return v.placeFrom(ctx, UploadArea, upload, p, exclusive)
+}
+
+// placeFrom is Place from the hidden area named from.
+func (v *Volume) placeFrom(ctx context.Context, from, upload, p string, exclusive bool) error {
 	uc, err := clean(upload)
 	if err != nil {
 		return pathErr("place", upload, err)
@@ -131,7 +137,7 @@ func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) er
 	if err != nil {
 		return pathErr("place", p, err)
 	}
-	area, err := v.Uploads(ctx)
+	area, err := v.areaView(ctx, from)
 	if err != nil {
 		return pathErr("place", nc, err)
 	}
@@ -177,11 +183,15 @@ func (v *Volume) Place(ctx context.Context, upload, p string, exclusive bool) er
 		return pathErr("place", nc, err)
 	}
 	defer done()
-	if err := v.fs.meta.SetOwner(ctx, src.ID, made.Owner, made.Group); err != nil {
-		return pathErr("place", nc, err)
-	}
-	if _, err := v.fs.meta.SetACL(ctx, src.ID, made.ACL); err != nil {
-		return pathErr("place", nc, err)
+	// A kept version put back keeps its owner and ACL (ADR-0073); an
+	// upload is as if ctx's actor made it there.
+	if from != VersionArea {
+		if err := v.fs.meta.SetOwner(ctx, src.ID, made.Owner, made.Group); err != nil {
+			return pathErr("place", nc, err)
+		}
+		if _, err := v.fs.meta.SetACL(ctx, src.ID, made.ACL); err != nil {
+			return pathErr("place", nc, err)
+		}
 	}
 	if err := v.fs.meta.Apply(ctx, ch); err != nil {
 		return pathErr("place", nc, err)

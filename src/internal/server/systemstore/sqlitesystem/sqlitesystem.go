@@ -307,6 +307,10 @@ var migrations = []string{
 	ALTER TABLE shares ADD COLUMN tags BLOB;
 	ALTER TABLE shares ADD COLUMN cors BLOB;
 	ALTER TABLE users ADD COLUMN buckets INTEGER NOT NULL DEFAULT 0;`,
+
+	// 19: bucket versioning (ADR-0073): "Enabled", "Suspended", or "" if
+	// never turned on.
+	`ALTER TABLE shares ADD COLUMN versioning TEXT NOT NULL DEFAULT '';`,
 }
 
 // Store is the SQLite system store.
@@ -430,6 +434,12 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors)
 				SELECT os.name, os.volume, os.path, os.created, os.smb_no_caching, os.nfs_wait, os.links,
 					(SELECT u.id FROM imported.users ou JOIN users u ON u.name = ou.name WHERE ou.id = os.maker_id), os.tags, os.cors
+				FROM imported.shares os`
+		}
+		if version >= 19 {
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors, versioning)
+				SELECT os.name, os.volume, os.path, os.created, os.smb_no_caching, os.nfs_wait, os.links,
+					(SELECT u.id FROM imported.users ou JOIN users u ON u.name = ou.name WHERE ou.id = os.maker_id), os.tags, os.cors, os.versioning
 				FROM imported.shares os`
 		}
 		res, err = tx.ExecContext(ctx, copyShares)
@@ -584,7 +594,7 @@ func (t *txn) rows(query string, args ...any) (*sql.Rows, error) {
 const (
 	sessionQuery    = `SELECT ` + userCols + `, s.user_id, s.expires, s.kind, s.authed, s.created, s.used, s.address, s.agent FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?`
 	userByNameQuery = `SELECT ` + userCols + ` FROM users u WHERE u.name = ?`
-	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created, s.links FROM shares s
+	grantsQuery     = `SELECT s.id, s.name, s.volume, s.path, a.writable, s.created, s.links, s.versioning FROM shares s
 		JOIN share_access a ON a.share_id = s.id JOIN users u ON u.id = a.user_id WHERE u.name = ? ORDER BY s.name`
 	nfsGrantsQuery = `SELECT s.id, s.name, s.volume, s.path, n.network, n.writable, COALESCE(u.name, ''), s.nfs_wait FROM shares s
 		JOIN share_nfs n ON n.share_id = s.id LEFT JOIN users u ON u.id = n.user_id ORDER BY s.name, n.network`
@@ -1529,7 +1539,7 @@ func (t *txn) DeletePool() error {
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
 	rows, err := t.tx.QueryContext(t.ctx, `SELECT s.id, s.name, s.volume, s.path, s.created, s.smb_no_caching, s.nfs_wait, s.links,
-		COALESCE(u.name, ''), s.tags, s.cors FROM shares s LEFT JOIN users u ON u.id = s.maker_id ORDER BY s.name`)
+		COALESCE(u.name, ''), s.tags, s.cors, s.versioning FROM shares s LEFT JOIN users u ON u.id = s.maker_id ORDER BY s.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1538,7 +1548,7 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 		var sh systemstore.Share
 		var created int64
 		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait, &sh.Links,
-			&sh.Maker, &sh.Tags, &sh.CORS); err != nil {
+			&sh.Maker, &sh.Tags, &sh.CORS, &sh.Versioning); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1634,9 +1644,9 @@ func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
 		}
 		maker = id
 	}
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links, maker, blobOrNull(sh.Tags), blobOrNull(sh.CORS))
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors, versioning)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links, maker, blobOrNull(sh.Tags), blobOrNull(sh.CORS), sh.Versioning)
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -1672,6 +1682,11 @@ func (t *txn) SetShareTags(name string, tags []byte) error {
 
 func (t *txn) SetShareCORS(name string, cors []byte) error {
 	res, err := t.exec(`UPDATE shares SET cors = ? WHERE name = ?`, blobOrNull(cors), name)
+	return mustAffect(res, err, "share %s", name)
+}
+
+func (t *txn) SetShareVersioning(name, status string) error {
+	res, err := t.exec(`UPDATE shares SET versioning = ? WHERE name = ?`, status, name)
 	return mustAffect(res, err, "share %s", name)
 }
 
@@ -1798,7 +1813,7 @@ func (t *txn) GrantsFor(user string) ([]systemstore.Grant, error) {
 	for rows.Next() {
 		var g systemstore.Grant
 		var created int64
-		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Writable, &created, &g.Links); err != nil {
+		if err := rows.Scan(&g.ID, &g.Share, &g.Volume, &g.Path, &g.Writable, &created, &g.Links, &g.Versioning); err != nil {
 			return nil, err
 		}
 		g.Created = fromNS(created)

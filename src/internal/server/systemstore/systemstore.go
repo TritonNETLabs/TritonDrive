@@ -189,6 +189,9 @@ type Share struct {
 	// Tags are the bucket's tags, encoded by the caller; CORS its CORS
 	// rules as S3 clients sent them. Nil when it has none (ADR-0072).
 	Tags, CORS []byte
+	// Versioning is the bucket's versioning (ADR-0073): "Enabled",
+	// "Suspended", or "" if it was never turned on.
+	Versioning string
 }
 
 // Access is one user's access to a share.
@@ -236,7 +239,8 @@ type Grant struct {
 	Share, Volume, Path string
 	Writable            bool
 	Created             time.Time
-	Links               bool // the share's Links
+	Links               bool   // the share's Links
+	Versioning          string // the share's Versioning
 }
 
 // NFSGrant is one network's access to a share.
@@ -530,16 +534,18 @@ type Tx interface {
 
 	// Shares.
 	Shares() ([]Share, error) // by name, access by user name, NFS access by network
-	// CreateShare adds a share, with its maker, tags and CORS rules;
-	// ErrNotFound if its maker is not a user.
+	// CreateShare adds a share, with its maker, tags, CORS rules and
+	// versioning; ErrNotFound if its maker is not a user.
 	CreateShare(sh Share) (int64, error)
 	// UpdateShare changes a share's volume, folder and access lists. Its
-	// maker, tags and CORS rules stay.
+	// maker, tags, CORS rules and versioning stay.
 	UpdateShare(sh Share) error
 	// SetShareTags and SetShareCORS replace a share's bucket tags or CORS
 	// rules; nil removes them (ADR-0072).
 	SetShareTags(name string, tags []byte) error
 	SetShareCORS(name string, cors []byte) error
+	// SetShareVersioning sets a share's bucket versioning (ADR-0073).
+	SetShareVersioning(name, status string) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.

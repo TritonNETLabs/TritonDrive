@@ -55,9 +55,10 @@ type conditions struct{ ifMatch, ifNoneMatch *string }
 
 // stored is an object just put in place.
 type stored struct {
-	etag  string
-	size  int64
-	entry vfs.Entry
+	etag    string
+	size    int64
+	entry   vfs.Entry
+	version string // its version id; "" if the bucket never kept versions
 }
 
 // write copies body into a new file in g's volume's upload area, with its
@@ -145,7 +146,17 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 	if err != nil {
 		return fail(toS3(err))
 	}
-	if err := area.SetXattr(sctx, name, metaAttr, encodeMeta(h.meta(etag, e)), vfs.XattrAny); err != nil {
+	// A bucket with versioning on gives the object an id; suspended, it is
+	// the null version (ADR-0073).
+	m, version := h.meta(etag, e), ""
+	switch g.Versioning {
+	case "Enabled":
+		m.VersionID = newID()
+		version = m.VersionID
+	case "Suspended":
+		version = nullVersion
+	}
+	if err := area.SetXattr(sctx, name, metaAttr, encodeMeta(m), vfs.XattrAny); err != nil {
 		return fail(toS3(err))
 	}
 	if len(h.Tags) > 0 {
@@ -172,7 +183,24 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 			return fail(err)
 		}
 	}
+	// The object replaced is kept first, in a bucket that keeps versions.
+	var h0 history
+	var kept string
+	if g.Versioning != "" {
+		if h0, err = b.history(g, vp); err == nil {
+			kept, err = b.keep(g, h0, vp, g.Versioning == "Enabled")
+		}
+		if err != nil {
+			unlock()
+			return fail(err)
+		}
+	}
 	err = g.Volume.Place(uctx, name, vp, cond.ifNoneMatch != nil)
+	if err != nil {
+		b.undo(g, kept)
+	} else if g.Versioning == "Suspended" {
+		b.dropNull(g, h0) // the new object is the null version
+	}
 	unlock()
 	if errors.Is(err, fs.ErrExist) {
 		return fail(s3err.GetPreconditionFailedErr(s3err.ConditionIfNoneMatch))
@@ -185,7 +213,7 @@ func (b *Backend) placeOr(g adapter.Grant, name, p string, etag string, h header
 	if err := g.Volume.SaveFile(uctx, vp); err != nil {
 		return stored{}, toS3(err)
 	}
-	return stored{etag: etag, size: e.Size, entry: e}, nil
+	return stored{etag: etag, size: e.Size, entry: e, version: version}, nil
 }
 
 // store writes body as the object at p.
@@ -240,7 +268,7 @@ func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (
 	if err != nil {
 		return out, err
 	}
-	return s3response.PutObjectOutput{ETag: s.etag, Size: ptr(s.size)}, nil
+	return s3response.PutObjectOutput{ETag: s.etag, Size: ptr(s.size), VersionID: s.version}, nil
 }
 
 // putFolder makes the folder a key ending in "/" names: what S3 consoles
@@ -274,9 +302,13 @@ func (b *Backend) putFolder(g adapter.Grant, p string, body io.Reader, h headers
 // symbolic links followed within the share.
 type object struct {
 	g     adapter.Grant
+	vol   *vfs.Volume // g's, or its versions area for a kept version
 	vpath string
 	entry vfs.Entry
 	meta  objectMeta
+	// version is its version id: "" for the current object of a bucket
+	// that never kept versions.
+	version string
 }
 
 // find looks up the object a key names.
@@ -305,7 +337,8 @@ func (b *Backend) find(ctx context.Context, g adapter.Grant, key string) (object
 	if e.IsDir {
 		e.Size = 0 // a folder is an object of no data
 	}
-	return object{g: rg, vpath: vp, entry: e, meta: describe(uctx, rg.Volume, vp, e)}, nil
+	m := describe(uctx, rg.Volume, vp, e)
+	return object{g: rg, vol: rg.Volume, vpath: vp, entry: e, meta: m, version: versionOf(rg, m)}, nil
 }
 
 // missing is a lookup's error for a read: a path through a file, or links
@@ -324,15 +357,18 @@ func (b *Backend) HeadObject(ctx context.Context, in *s3.HeadObjectInput) (out *
 		return nil, err
 	}
 	defer func() { b.report(g.Share, "head", err) }()
-	o, err := b.find(ctx, g, str(in.Key))
+	o, err := b.findVersion(ctx, g, str(in.Key), str(in.VersionId))
 	if err != nil {
+		if id, at, ok := b.markerOf(g, str(in.Key), str(in.VersionId), err); ok {
+			return &s3.HeadObjectOutput{DeleteMarker: ptr(true), LastModified: ptr(at), VersionId: ptr(id)}, err
+		}
 		return nil, err
 	}
 	m, e := o.meta, o.entry
 	out = &s3.HeadObjectOutput{ContentLength: ptr(e.Size), ETag: ptr(m.ETag), LastModified: ptr(e.ModTime), Metadata: m.Meta,
 		ContentType: ptr(m.ContentType), ContentEncoding: nonEmpty(m.ContentEncoding), ContentDisposition: nonEmpty(m.ContentDisposition),
 		ContentLanguage: nonEmpty(m.ContentLanguage), CacheControl: nonEmpty(m.CacheControl), ExpiresString: nonEmpty(m.Expires),
-		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard}
+		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard, VersionId: nonEmpty(o.version)}
 	cond := backend.PreConditions{IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch, IfModSince: in.IfModifiedSince, IfUnmodeSince: in.IfUnmodifiedSince}
 	if err := backend.EvaluatePreconditions(m.ETag, e.ModTime, cond); err != nil {
 		return out, err
@@ -365,15 +401,18 @@ func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (out *s3
 		return nil, err
 	}
 	defer func() { b.report(g.Share, "get", err) }()
-	o, err := b.find(ctx, g, str(in.Key))
+	o, err := b.findVersion(ctx, g, str(in.Key), str(in.VersionId))
 	if err != nil {
+		if id, at, ok := b.markerOf(g, str(in.Key), str(in.VersionId), err); ok {
+			return &s3.GetObjectOutput{DeleteMarker: ptr(true), LastModified: ptr(at), VersionId: ptr(id)}, err
+		}
 		return nil, err
 	}
 	m, e := o.meta, o.entry
 	out = &s3.GetObjectOutput{ETag: ptr(m.ETag), LastModified: ptr(e.ModTime), Metadata: m.Meta,
 		ContentType: ptr(m.ContentType), ContentEncoding: nonEmpty(m.ContentEncoding), ContentDisposition: nonEmpty(m.ContentDisposition),
 		ContentLanguage: nonEmpty(m.ContentLanguage), CacheControl: nonEmpty(m.CacheControl), ExpiresString: nonEmpty(m.Expires),
-		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard}
+		AcceptRanges: ptr("bytes"), StorageClass: types.StorageClassStandard, VersionId: nonEmpty(o.version)}
 	cond := backend.PreConditions{IfMatch: in.IfMatch, IfNoneMatch: in.IfNoneMatch, IfModSince: in.IfModifiedSince, IfUnmodeSince: in.IfUnmodifiedSince}
 	if err := backend.EvaluatePreconditions(m.ETag, e.ModTime, cond); err != nil {
 		return out, err
@@ -392,15 +431,15 @@ func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (out *s3
 		return out, nil
 	}
 	uctx := b.as(o.g)
-	if n := len(readTags(uctx, o.g.Volume, o.vpath)); n > 0 {
+	if n := len(readTags(uctx, o.vol, o.vpath)); n > 0 {
 		out.TagCount = ptr(int32(n))
 	}
 	if length > 0 {
-		if err := o.g.Volume.CheckLocks(uctx, e.ID, start, start+length-1, false); err != nil {
+		if err := o.vol.CheckLocks(uctx, e.ID, start, start+length-1, false); err != nil {
 			return nil, toS3(err)
 		}
 	}
-	f, err := o.g.Volume.OpenFile(uctx, o.vpath, os.O_RDONLY, 0)
+	f, err := o.vol.OpenFile(uctx, o.vpath, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, toS3(err)
 	}
@@ -449,47 +488,65 @@ func (r *reader) Close() error {
 
 // DeleteObject implements backend.Backend. Deleting what is not there
 // succeeds, as in S3; folders the delete leaves empty go too, as S3
-// clients expect prefixes to vanish, but not one made over S3 itself.
+// clients expect prefixes to vanish, but not one made over S3 itself. In
+// a bucket that keeps versions, the object is kept and a delete marker
+// added; a version id deletes that version for good (ADR-0073).
 func (b *Backend) DeleteObject(ctx context.Context, in *s3.DeleteObjectInput) (out *s3.DeleteObjectOutput, err error) {
 	g, _, err := b.share(ctx, str(in.Bucket))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { b.report(g.Share, "delete", err) }()
-	return &s3.DeleteObjectOutput{}, b.delete(g, str(in.Key), in.IfMatch)
+	var d deleted
+	if id := str(in.VersionId); id != "" {
+		d, err = b.deleteVersion(g, str(in.Key), id)
+	} else {
+		d, err = b.delete(g, str(in.Key), in.IfMatch)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out = &s3.DeleteObjectOutput{VersionId: nonEmpty(d.version)}
+	if d.marker {
+		out.DeleteMarker = ptr(true)
+	}
+	return out, nil
 }
 
-func (b *Backend) delete(g adapter.Grant, key string, ifMatch *string) error {
+func (b *Backend) delete(g adapter.Grant, key string, ifMatch *string) (deleted, error) {
 	p, folder, err := objectPath(key)
 	if err != nil {
-		return err
+		return deleted{}, err
 	}
 	if err := writable(g, p); err != nil {
-		return err
+		return deleted{}, err
 	}
 	uctx, vp := b.as(g), g.Path(p)
 	unlock := b.paths.Lock(fmt.Sprint(g.Volume.ID()) + ":" + vp)
 	defer unlock()
+	if g.Versioning != "" && !folder {
+		return b.deleteKept(g, p, vp, ifMatch)
+	}
 	e, err := g.Volume.Stat(uctx, vp)
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, vfs.ErrNotDir) || err == nil && e.IsDir != folder {
-		return nil
+		return deleted{}, nil
 	}
 	if err != nil {
-		return toS3(err)
+		return deleted{}, toS3(err)
 	}
 	if ifMatch != nil {
 		if err := backend.EvaluateObjectPutPreconditions(describe(uctx, g.Volume, vp, e).ETag, ifMatch, nil, true); err != nil {
-			return err
+			return deleted{}, err
 		}
 	}
 	if err := g.Volume.Remove(uctx, vp); err != nil {
 		if errors.Is(err, vfs.ErrNotEmpty) {
-			return s3err.GetAPIError(s3err.ErrDirectoryNotEmpty)
+			return deleted{}, s3err.GetAPIError(s3err.ErrDirectoryNotEmpty)
 		}
-		return toS3(err)
+		return deleted{}, toS3(err)
 	}
 	b.prune(g, path.Dir(p))
-	return nil
+	return deleted{}, nil
 }
 
 // prune removes the folders a delete left empty, from p up to the share's
@@ -523,12 +580,21 @@ func (b *Backend) DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput) 
 	}
 	for _, o := range in.Delete.Objects {
 		key := str(o.Key)
-		err := b.delete(g, key, o.ETag)
+		var d deleted
+		var err error
+		if id := str(o.VersionId); id != "" {
+			d, err = b.deleteVersion(g, key, id)
+		} else {
+			d, err = b.delete(g, key, o.ETag)
+		}
 		b.report(g.Share, "delete", err)
 		var ae s3err.APIError
 		switch {
+		case err == nil && d.marker:
+			out.Deleted = append(out.Deleted, types.DeletedObject{Key: ptr(key), VersionId: o.VersionId,
+				DeleteMarker: ptr(true), DeleteMarkerVersionId: ptr(d.version)})
 		case err == nil:
-			out.Deleted = append(out.Deleted, types.DeletedObject{Key: ptr(key)})
+			out.Deleted = append(out.Deleted, types.DeletedObject{Key: ptr(key), VersionId: o.VersionId})
 		case errors.As(err, &ae):
 			out.Error = append(out.Error, types.Error{Key: ptr(key), Code: ptr(ae.Code), Message: ptr(ae.Description)})
 		default:
@@ -544,14 +610,11 @@ func (b *Backend) source(ctx context.Context, copySource string) (object, error)
 	if err != nil {
 		return object{}, err
 	}
-	if version != "" {
-		return object{}, s3err.GetAPIError(s3err.ErrNoSuchVersion)
-	}
 	g, _, err := b.share(ctx, bucket)
 	if err != nil {
 		return object{}, err
 	}
-	o, err := b.find(ctx, g, key)
+	o, err := b.findVersion(ctx, g, key, version)
 	if err == nil && o.entry.IsDir {
 		err = s3err.GetAPIError(s3err.ErrNoSuchKey)
 	}
@@ -598,12 +661,12 @@ func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput)
 			return out, err
 		}
 	} else {
-		h.Tags = readTags(sctx, src.g.Volume, src.vpath)
+		h.Tags = readTags(sctx, src.vol, src.vpath)
 	}
-	if err := src.g.Volume.CheckLocks(sctx, src.entry.ID, 0, src.entry.Size-1, false); err != nil && src.entry.Size > 0 {
+	if err := src.vol.CheckLocks(sctx, src.entry.ID, 0, src.entry.Size-1, false); err != nil && src.entry.Size > 0 {
 		return out, toS3(err)
 	}
-	f, err := src.g.Volume.OpenFile(sctx, src.vpath, os.O_RDONLY, 0)
+	f, err := src.vol.OpenFile(sctx, src.vpath, os.O_RDONLY, 0)
 	if err != nil {
 		return out, toS3(err)
 	}
@@ -622,5 +685,6 @@ func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput)
 	if err != nil {
 		return out, err
 	}
-	return s3response.CopyObjectOutput{CopyObjectResult: &s3response.CopyObjectResult{ETag: ptr(s.etag), LastModified: ptr(s.entry.ModTime)}}, nil
+	return s3response.CopyObjectOutput{CopyObjectResult: &s3response.CopyObjectResult{ETag: ptr(s.etag), LastModified: ptr(s.entry.ModTime)},
+		VersionId: nonEmpty(s.version), CopySourceVersionId: nonEmpty(src.version)}, nil
 }

@@ -160,6 +160,23 @@ describe("Buckets made over S3 (ADR-0072)", () => {
     expect(screen.getByRole("menuitem", { name: "Stop making buckets over S3" })).toBeInTheDocument();
   });
 
+  it("says which shares keep versions over S3", async () => {
+    const share = (name: string, versioning?: "Enabled" | "Suspended"): Share => ({
+      name, volume: "family", path: "/" + name, access: [], created: "", webdav: "/dav/" + name, versioning,
+    });
+    fakeServer({
+      "GET /api/shares": [share("kept", "Enabled"), share("paused", "Suspended"), share("plain")],
+      "GET /api/users": [],
+      "GET /api/volumes": [family],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+    });
+    render(<Shares sftpPort={0} s3={endpoint} />);
+    expect(await screen.findByText("S3 keeps earlier versions")).toBeInTheDocument();
+    expect(screen.getByText("S3 versions paused: the ones kept stay")).toBeInTheDocument();
+    expect(screen.getAllByText(/S3 keeps|S3 versions/)).toHaveLength(2);
+  });
+
   it("tells a user who may make buckets that they can", async () => {
     fakeServer({ "GET /api/me/shares": [], "GET /api/me/s3-keys": [] });
     render(<MyShares user={{ ...bob, buckets: true }} sftpPort={0} s3={endpoint} />);

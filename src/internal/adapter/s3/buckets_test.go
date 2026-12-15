@@ -28,6 +28,8 @@ type buckets struct {
 	made   map[string]*made
 	peers  []adapter.Peer
 	next   int64
+	// versioning is each share's (ADR-0073); alice manages docs.
+	versioning map[string]string
 }
 
 type made struct {
@@ -52,7 +54,23 @@ func (d *directory) Grants(ctx context.Context, user string) ([]adapter.Grant, e
 			gs = append(gs, adapter.Grant{ID: m.id, Share: name, Volume: d.vol, Root: "/buckets/" + name, Writable: true, Actor: actors[user]})
 		}
 	}
+	for i := range gs {
+		gs[i].Versioning = d.versioning[gs[i].Share]
+	}
 	return gs, nil
+}
+
+func (d *buckets) SetBucketVersioning(_ context.Context, user, name, status string) error {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	if _, err := d.mine(user, name); err != nil && !(name == "docs" && user == "alice") {
+		return err
+	}
+	if d.versioning == nil {
+		d.versioning = map[string]string{}
+	}
+	d.versioning[name] = status
+	return nil
 }
 
 func (d *buckets) MakeBucket(ctx context.Context, user, name string) error {
@@ -94,7 +112,16 @@ func (d *buckets) DeleteBucket(ctx context.Context, user, name string) error {
 	if _, err := d.mine(user, name); err != nil {
 		return err
 	}
-	if err := d.vol.Remove(vfs.WithActor(ctx, vfs.System), "buckets/"+name); errors.Is(err, vfs.ErrNotEmpty) {
+	// As the server does: not while versions are kept (ADR-0073).
+	sys := vfs.WithActor(ctx, vfs.System)
+	if area, err := d.vol.KeptVersions(sys); err != nil {
+		return err
+	} else if area != nil {
+		if es, _ := area.List(sys, vfs.VersionsUnder("/buckets/"+name)); len(es) > 0 {
+			return adapter.ErrBucketNotEmpty
+		}
+	}
+	if err := d.vol.Remove(sys, "buckets/"+name); errors.Is(err, vfs.ErrNotEmpty) {
 		return adapter.ErrBucketNotEmpty
 	} else if err != nil {
 		return err
@@ -110,7 +137,7 @@ func (d *buckets) Bucket(_ context.Context, user, name string) (adapter.Bucket, 
 	if !ok {
 		return adapter.Bucket{}, nil
 	}
-	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Manage: m.maker == user}, nil
+	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Versioning: d.versioning[name], Manage: m.maker == user}, nil
 }
 
 func (d *buckets) SetBucketTags(_ context.Context, user, name string, tags map[string]string) error {

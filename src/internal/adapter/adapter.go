@@ -49,6 +49,9 @@ type Grant struct {
 	// Links says whether the share's users may make public links in it
 	// (ADR-0061).
 	Links bool
+	// Versioning is the share's S3 versioning (ADR-0073): "Enabled",
+	// "Suspended", or "" if it was never turned on.
+	Versioning string
 	// Actor is who uses the share: the user, with their groups, whom ACLs
 	// are checked for and who owns what they make (ADR-0026). NFS clients
 	// act as the user their network's access names, or nobody.
@@ -163,6 +166,10 @@ type S3Directory interface {
 	// administrator.
 	SetBucketTags(ctx context.Context, user, name string, tags map[string]string) error
 	SetBucketCORS(ctx context.Context, user, name string, cors []byte) error
+	// SetBucketVersioning turns a bucket's versioning on ("Enabled") or
+	// suspends it ("Suspended") (ADR-0073). ErrDenied unless user made it
+	// or is an administrator.
+	SetBucketVersioning(ctx context.Context, user, name, status string) error
 	// BucketCORS returns a bucket's CORS rules for anyone, since browsers
 	// ask for them before they sign; nil if it has none or there is no
 	// such bucket.
@@ -174,6 +181,9 @@ type Bucket struct {
 	Tags map[string]string
 	// CORS is the bucket's CORS rules, as an S3 client sent them.
 	CORS []byte
+	// Versioning is "Enabled", "Suspended", or "" if never turned on
+	// (ADR-0073).
+	Versioning string
 	// Manage says whether the caller may change the settings and delete
 	// the bucket: its maker and administrators may.
 	Manage bool

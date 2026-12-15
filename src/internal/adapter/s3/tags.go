@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/versity/versitygw/s3err"
-
 	"github.com/TritonNETLabs/TritonDrive/src/internal/adapter"
 	"github.com/TritonNETLabs/TritonDrive/src/internal/vfs"
 )
@@ -36,15 +34,6 @@ func readTags(ctx context.Context, v *vfs.Volume, p string) map[string]string {
 	return tags
 }
 
-// noVersions refuses a version id other than "null": buckets keep no
-// versions yet.
-func noVersions(versionID string) error {
-	if versionID != "" && versionID != "null" {
-		return s3err.GetAPIError(s3err.ErrNoSuchVersion)
-	}
-	return nil
-}
-
 // GetObjectTagging implements backend.Backend.
 func (b *Backend) GetObjectTagging(ctx context.Context, bucket, object, versionID string) (_ map[string]string, err error) {
 	g, _, err := b.share(ctx, bucket)
@@ -52,14 +41,11 @@ func (b *Backend) GetObjectTagging(ctx context.Context, bucket, object, versionI
 		return nil, err
 	}
 	defer func() { b.report(g.Share, "get-tags", err) }()
-	if err := noVersions(versionID); err != nil {
-		return nil, err
-	}
-	o, err := b.find(ctx, g, object)
+	o, err := b.findVersion(ctx, g, object, versionID)
 	if err != nil {
 		return nil, err
 	}
-	tags := readTags(b.as(o.g), o.g.Volume, o.vpath)
+	tags := readTags(b.as(o.g), o.vol, o.vpath)
 	if tags == nil {
 		tags = map[string]string{}
 	}
@@ -87,12 +73,9 @@ func (b *Backend) DeleteObjectTagging(ctx context.Context, bucket, object, versi
 	return b.setTags(ctx, g, object, versionID, nil)
 }
 
-// setTags replaces an object's tags, as the caller: it needs write access
-// and the right to change attributes.
+// setTags replaces an object's tags, or a kept version's, as the caller:
+// it needs write access and the right to change attributes.
 func (b *Backend) setTags(ctx context.Context, g adapter.Grant, key, versionID string, tags map[string]string) error {
-	if err := noVersions(versionID); err != nil {
-		return err
-	}
 	p, _, err := objectPath(key)
 	if err != nil {
 		return err
@@ -100,16 +83,16 @@ func (b *Backend) setTags(ctx context.Context, g adapter.Grant, key, versionID s
 	if err := writable(g, p); err != nil {
 		return err
 	}
-	o, err := b.find(ctx, g, key)
+	o, err := b.findVersion(ctx, g, key, versionID)
 	if err != nil {
 		return err
 	}
 	uctx := b.as(o.g)
 	if len(tags) == 0 {
-		if err := o.g.Volume.RemoveXattr(uctx, o.vpath, tagsAttr); err != nil && !errors.Is(err, vfs.ErrNoAttr) {
+		if err := o.vol.RemoveXattr(uctx, o.vpath, tagsAttr); err != nil && !errors.Is(err, vfs.ErrNoAttr) {
 			return toS3(err)
 		}
 		return nil
 	}
-	return toS3(o.g.Volume.SetXattr(uctx, o.vpath, tagsAttr, encodeTags(tags), vfs.XattrAny))
+	return toS3(o.vol.SetXattr(uctx, o.vpath, tagsAttr, encodeTags(tags), vfs.XattrAny))
 }

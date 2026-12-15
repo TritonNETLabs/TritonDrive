@@ -102,6 +102,11 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
                     {s.volume}:{s.path}
                   </div>
                   {s.maker && <div className="faint small truncate">Bucket made by {s.maker} with S3</div>}
+                  {s.versioning && (
+                    <div className="faint small truncate">
+                      {s.versioning === "Enabled" ? "S3 keeps earlier versions" : "S3 versions paused: the ones kept stay"}
+                    </div>
+                  )}
                 </div>
                 <Menu
                   label={`Actions for ${s.name}`}

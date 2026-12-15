@@ -45,6 +45,10 @@ type objectMeta struct {
 	// Staged marks a multipart upload's part written into its staging
 	// file, at its place (ADR-0035), not a file of its own.
 	Staged bool `json:"staged,omitempty"`
+
+	// VersionID is the object's version id, if a write to a bucket with
+	// versioning on made it (ADR-0073); otherwise it is the null version.
+	VersionID string `json:"version_id,omitempty"`
 }
 
 // headers is objectMeta without the ETag: what a request sets. Tags are
