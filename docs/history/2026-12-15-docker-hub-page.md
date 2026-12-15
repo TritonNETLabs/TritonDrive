@@ -41,7 +41,9 @@ find TritonDrive there had nothing to go on.
   it sends, with the version and date filled in, the summary, the sign-in,
   and what it says when the sign-in or the change is refused.
 - The page's links and badges were checked to load.
-- Not checked yet: the workflow with actionlint, and the script with
-  shellcheck.
+- shellcheck finds nothing in the script. actionlint finds nothing in the
+  new step; its one note is about the existing *Work out the image names*
+  step, where shellcheck takes `OWNER`, set in the step's `env`, for a
+  misspelling of `owner`.
 - Not tested: the real Docker Hub. The first release on `master` will show
   whether it takes the page, and whether it shows the badges.

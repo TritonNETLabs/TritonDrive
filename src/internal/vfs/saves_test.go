@@ -131,6 +131,12 @@ func TestSavesWaitForTheClouds(t *testing.T) {
 	}
 	sync := inBackground(f.Sync)
 	stillWaiting(t, sync, "a sync")
+	// The save begins once the sync has committed, and only then do other
+	// handles see the writes: on a busy machine, maybe after the 50 ms.
+	saves := s.begunAtLeast(1)
+	if len(saves) != 1 {
+		t.Fatalf("%d saves begun, want 1", len(saves))
+	}
 	// Another handle reads and writes the file meanwhile; this one reads.
 	other := mustOpen(t, v, "f", os.O_RDWR)
 	got := make([]byte, len(data))
@@ -139,10 +145,6 @@ func TestSavesWaitForTheClouds(t *testing.T) {
 	}
 	if _, err := f.ReadAt(got[:5], 0); err != nil {
 		t.Fatalf("the saving handle could not read while its save waited: %v", err)
-	}
-	saves := s.begunAtLeast(1)
-	if len(saves) != 1 {
-		t.Fatalf("%d saves begun, want 1", len(saves))
 	}
 	if ids := x.blocksOfFile(v, "f"); !sameIDs(saves[0], ids) {
 		t.Errorf("the save waits for %d blocks, want the file's %d", len(saves[0]), len(ids))
@@ -288,7 +290,7 @@ func TestCommitIsNoSave(t *testing.T) {
 	committed := x.blocksOfFile(v, "f")
 	closed := inBackground(f.Close)
 	stillWaiting(t, closed, "the close after a commit")
-	if saves := s.begun(); len(saves) != 1 || !sameIDs(saves[0], committed) {
+	if saves := s.begunAtLeast(1); len(saves) != 1 || !sameIDs(saves[0], committed) {
 		t.Errorf("the close waits for %v, want the commit's blocks", saves)
 	}
 	s.open()
@@ -365,7 +367,7 @@ func TestUploadWaitsForItsName(t *testing.T) {
 		return err
 	})
 	stillWaiting(t, done, "putting an upload in place")
-	saves := s.begun()[before:]
+	saves := s.begunAtLeast(before + 1)[before:]
 	if len(saves) != 1 || len(saves[0]) != 2 {
 		t.Errorf("putting an upload in place began %v, want one save of its two blocks", saves)
 	}

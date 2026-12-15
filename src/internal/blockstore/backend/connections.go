@@ -1,6 +1,9 @@
 package backend
 
-import "net/http"
+import (
+	"crypto/tls"
+	"net/http"
+)
 
 // Connections returns an HTTP transport for one account (ADR-0069). An
 // account's uploads go up together; sharing Go's default transport, every
@@ -19,6 +22,13 @@ func Connections(http1 bool) *http.Transport {
 		var p http.Protocols
 		p.SetHTTP1(true)
 		tr.Protocols, tr.ForceAttemptHTTP2 = &p, false
+		// The clone offers HTTP/2 in the TLS handshake, as the default
+		// transport does. Servers that speak it, Google's among them, take
+		// the offer, and would then be sent HTTP/1.1.
+		if tr.TLSClientConfig == nil {
+			tr.TLSClientConfig = new(tls.Config)
+		}
+		tr.TLSClientConfig.NextProtos = []string{"http/1.1"}
 	}
 	return tr
 }
