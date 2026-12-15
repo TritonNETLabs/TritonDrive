@@ -178,6 +178,23 @@ describe("Buckets made over S3 (ADR-0072)", () => {
     expect(screen.getAllByText(/S3 keeps|S3 versions/)).toHaveLength(2);
   });
 
+  it("says which buckets clear out old files by lifecycle rules", async () => {
+    const share = (name: string, lifecycle_rules?: number): Share => ({
+      name, volume: "family", path: "/" + name, access: [], created: "", webdav: "/dav/" + name, lifecycle_rules,
+    });
+    fakeServer({
+      "GET /api/shares": [share("logs", 1), share("backups", 3), share("plain")],
+      "GET /api/users": [],
+      "GET /api/volumes": [family],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+    });
+    render(<Shares sftpPort={0} s3={endpoint} />);
+    expect(await screen.findByText("S3 clears out old files by 1 rule")).toBeInTheDocument();
+    expect(screen.getByText("S3 clears out old files by 3 rules")).toBeInTheDocument();
+    expect(screen.getAllByText(/S3 clears out/)).toHaveLength(2);
+  });
+
   it("says which buckets lock files, and lets an administrator lift governance locks", async () => {
     const share = (name: string, object_lock?: ObjectLock): Share => ({
       name, volume: "family", path: "/" + name, access: [], created: "", webdav: "/dav/" + name, versioning: object_lock && "Enabled", object_lock,

@@ -32,6 +32,10 @@ type buckets struct {
 	// Object Lock (ADR-0074); alice manages docs.
 	versioning map[string]string
 	locks      map[string][]byte
+	// lifecycles are the buckets' lifecycle rules, and ran what they last
+	// did (ADR-0075).
+	lifecycles map[string][]byte
+	ran        map[string]adapter.LifecycleReport
 }
 
 type made struct {
@@ -167,7 +171,51 @@ func (d *buckets) Bucket(_ context.Context, user, name string) (adapter.Bucket, 
 	if !ok {
 		return adapter.Bucket{}, nil
 	}
-	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Versioning: d.versioning[name], ObjectLock: d.locks[name], Manage: m.maker == user}, nil
+	return adapter.Bucket{Tags: m.tags, CORS: m.cors, Versioning: d.versioning[name], ObjectLock: d.locks[name], Lifecycle: d.lifecycles[name],
+		Manage: m.maker == user}, nil
+}
+
+func (d *buckets) SetBucketLifecycle(_ context.Context, user, name string, rules []byte) error {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	if _, err := d.mine(user, name); err != nil {
+		return err
+	}
+	if d.lifecycles == nil {
+		d.lifecycles = map[string][]byte{}
+	}
+	d.lifecycles[name] = rules
+	if rules == nil {
+		delete(d.lifecycles, name)
+	}
+	return nil
+}
+
+func (d *buckets) Lifecycles(context.Context) ([]adapter.Lifecycle, error) {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	var out []adapter.Lifecycle
+	for name, rules := range d.lifecycles {
+		out = append(out, adapter.Lifecycle{Rules: rules, Grant: adapter.Grant{ID: d.made[name].id, Share: name, Volume: d.vol,
+			Root: "/buckets/" + name, Writable: true, Versioning: d.versioning[name], ObjectLock: d.locks[name], Actor: vfs.System}})
+	}
+	return out, nil
+}
+
+func (d *buckets) LifecycleRan(_ context.Context, name string, did adapter.LifecycleReport) {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	if d.ran == nil {
+		d.ran = map[string]adapter.LifecycleReport{}
+	}
+	d.ran[name] = did
+}
+
+// lastRun is what a bucket's lifecycle rules last did.
+func (d *buckets) lastRun(name string) adapter.LifecycleReport {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	return d.ran[name]
 }
 
 func (d *buckets) SetBucketTags(_ context.Context, user, name string, tags map[string]string) error {

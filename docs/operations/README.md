@@ -647,7 +647,26 @@ Copies of a locked file aren't locked. Locks don't stop someone who has
 the storage accounts' keys or this machine's disk. They end by this
 machine's clock: keep it right.
 
-**What it doesn't do.** Lifecycle rules, and bucket policies and ACLs. Multipart
+**Lifecycle rules.** S3 tools use them to clear out old data on their
+own. The person who made a bucket, or an administrator, sets them with
+an S3 tool (`aws s3api put-bucket-lifecycle-configuration`). A rule can:
+
+- delete files some days after they were last written, or from a date;
+- delete earlier versions some days after they were replaced, keeping
+  the newest few;
+- delete a delete marker once it is all that is left of a file;
+- clear uploads that never finished.
+
+A rule can pick files by the start of their name, a tag or their size.
+This machine applies the rules when it starts and then once a day. They
+act on every file in the share, whoever wrote it and however: a rule for
+files older than 30 days also deletes files written over SMB 30 days
+ago. Locked files are left until their lock ends. Rules that move files
+to cheaper storage are refused: everything stays where it is. The
+*Shares* page shows which buckets have rules, and the audit log shows
+what each day's run deleted.
+
+**What it doesn't do.** Bucket policies and ACLs. Multipart
 uploads are written twice -- the parts, then the object -- and unfinished
 ones are cleared after 7 days. Keys aren't carried over by a pool import;
 make new ones.

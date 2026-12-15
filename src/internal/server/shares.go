@@ -64,6 +64,9 @@ type Share struct {
 	// ObjectLock is the share's S3 Object Lock (ADR-0074); nil if it was
 	// never turned on.
 	ObjectLock *ObjectLock `json:"object_lock,omitempty"`
+	// LifecycleRules is how many S3 lifecycle rules the share has
+	// (ADR-0075).
+	LifecycleRules int `json:"lifecycle_rules,omitempty"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -144,7 +147,7 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 		all, err := tx.Shares()
 		for _, r := range all {
 			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
-				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning, ObjectLock: objectLockOf(r.ObjectLock)}
+				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning, ObjectLock: objectLockOf(r.ObjectLock), LifecycleRules: lifecycleRules(r.Lifecycle)}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}

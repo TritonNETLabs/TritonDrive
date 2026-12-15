@@ -463,3 +463,85 @@ func TestBucketObjectLock(t *testing.T) {
 		t.Errorf("delete a volume holding a locked file: %v", err)
 	}
 }
+
+// TestBucketLifecycle (ADR-0075): a bucket's maker and administrators set
+// its lifecycle rules; the share list counts them; the S3 gateway gets
+// every bucket's, with a grant to apply them; what they did, and their
+// changes, are in the audit log.
+func TestBucketLifecycle(t *testing.T) {
+	x := newFixture(t)
+	s := x.s
+	x.admin()
+	x.pool(1)
+	if _, err := s.CreateVolume(ctx, "v", "single", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.CreateUser(ctx, "alice", "alice password", false)
+	s.CreateUser(ctx, "bob", "bob password", false)
+	s3 := adapter.WithPeer(ctx, adapter.Peer{Addr: netip.MustParseAddr("192.0.2.7"), Protocol: "s3"})
+	admin := actingFrom("admin", "192.0.2.1")
+	if _, err := s.SetBucketPlace(admin, BucketPlace{Volume: "v", Folder: "/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MakeBucket(s3, "alice", "logs", false); err != nil {
+		t.Fatal(err)
+	}
+	if ls, err := s.Lifecycles(ctx); err != nil || len(ls) != 0 {
+		t.Errorf("before = %+v, %v", ls, err)
+	}
+	two := []byte(`{"rules":[{"id":"a","status":"Enabled"},{"id":"b","status":"Disabled"}]}`)
+	if err := s.SetBucketLifecycle(s3, "bob", "logs", two); !errors.Is(err, adapter.ErrDenied) {
+		t.Errorf("bob: %v", err)
+	}
+	if err := s.SetBucketLifecycle(s3, "alice", "logs", two); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.Action != "bucket.lifecycle" || e.By != "alice" || len(e.Changes) != 1 ||
+		e.Changes[0] != (Change{What: "Lifecycle rules", From: "none", To: "2 rules"}) {
+		t.Errorf("the entry: %+v", e)
+	}
+	before := len(x.audit(AuditQuery{}))
+	if err := s.SetBucketLifecycle(s3, "alice", "logs", two); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(x.audit(AuditQuery{})); n != before {
+		t.Errorf("the same again made %d entries", n-before)
+	}
+	if b, err := s.Bucket(ctx, "alice", "logs"); err != nil || string(b.Lifecycle) != string(two) {
+		t.Errorf("bucket = %+v, %v", b, err)
+	}
+	all, _ := s.Shares(ctx)
+	if len(all) != 1 || all[0].LifecycleRules != 2 {
+		t.Errorf("shares = %+v", all)
+	}
+	ls, err := s.Lifecycles(ctx)
+	if err != nil || len(ls) != 1 || ls[0].Grant.Share != "logs" || ls[0].Grant.Root != "/b/logs" || !ls[0].Grant.Actor.System ||
+		!ls[0].Grant.Writable || ls[0].Grant.Volume == nil || string(ls[0].Rules) != string(two) {
+		t.Fatalf("lifecycles = %+v, %v", ls, err)
+	}
+
+	before = len(x.audit(AuditQuery{}))
+	s.LifecycleRan(ctx, "logs", adapter.LifecycleReport{})
+	if n := len(x.audit(AuditQuery{})); n != before {
+		t.Error("rules that did nothing made an entry")
+	}
+	s.LifecycleRan(ctx, "logs", adapter.LifecycleReport{Expired: 3, Versions: 1, Uploads: 2})
+	if e := x.latest(); e.Action != "bucket.lifecycle-run" || e.By != "" ||
+		e.Text != "The lifecycle rules of bucket logs deleted 3 files, deleted 1 earlier version and cleared 2 unfinished uploads." {
+		t.Errorf("the run's entry: %+v", e)
+	}
+
+	if err := s.SetBucketLifecycle(admin, "admin", "logs", nil); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.By != "admin" || !strings.Contains(e.Text, "Removed the lifecycle rules of bucket logs") ||
+		e.Changes[0] != (Change{What: "Lifecycle rules", From: "2 rules", To: "none"}) {
+		t.Errorf("the removal's entry: %+v", e)
+	}
+	if ls, _ := s.Lifecycles(ctx); len(ls) != 0 {
+		t.Errorf("after = %+v", ls)
+	}
+}

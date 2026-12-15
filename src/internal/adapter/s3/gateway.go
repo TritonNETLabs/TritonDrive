@@ -52,7 +52,8 @@ func Serve(ctx context.Context, cfg Config) error {
 		cfg.UploadExpiry = 7 * 24 * time.Hour
 	}
 	be := &Backend{dir: cfg.Dir, observe: cfg.Observe, base: context.WithoutCancel(ctx)}
-	opts := []s3api.Option{}
+	// The gateway leaves the lifecycle calls unimplemented (ADR-0075).
+	opts := []s3api.Option{s3api.WithMiddleware("/", be.lifecycleCalls)}
 	if cfg.Listening != nil {
 		opts = append(opts, s3api.WithOnListenAddrs(func(addrs []net.Addr) {
 			if len(addrs) > 0 {
@@ -77,9 +78,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		VirtualDomain:            cfg.Domain,
 		S3Options:                opts,
 	}
-	if cfg.Volumes != nil {
-		go sweep(ctx, cfg)
-	}
+	go sweep(ctx, cfg, be)
 	return embedgw.RunVersityGW(ctx, be, ecfg)
 }
 
@@ -91,12 +90,23 @@ func random(n int) string {
 
 // sweep clears unfinished uploads now and then: multipart uploads nobody
 // completed or aborted, and single uploads an interruption left behind.
-func sweep(ctx context.Context, cfg Config) {
+// It applies the buckets' lifecycle rules when it starts, and once a day
+// (ADR-0075).
+func sweep(ctx context.Context, cfg Config, be *Backend) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	var applied time.Time
 	for {
-		if err := Sweep(ctx, cfg.Volumes, cfg.UploadExpiry, time.Now()); err != nil && cfg.Log != nil && ctx.Err() == nil {
-			cfg.Log.Warn("S3: clearing unfinished uploads", "err", err)
+		if cfg.Volumes != nil {
+			if err := Sweep(ctx, cfg.Volumes, cfg.UploadExpiry, time.Now()); err != nil && cfg.Log != nil && ctx.Err() == nil {
+				cfg.Log.Warn("S3: clearing unfinished uploads", "err", err)
+			}
+		}
+		if time.Since(applied) >= lifecycleEvery {
+			applied = time.Now()
+			if err := be.Expire(ctx, applied); err != nil && cfg.Log != nil && ctx.Err() == nil {
+				cfg.Log.Warn("S3: applying lifecycle rules", "err", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

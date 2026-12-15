@@ -310,6 +310,7 @@ func (s *Server) Bucket(ctx context.Context, user, name string) (adapter.Bucket,
 			return err
 		}
 		out.Tags, out.CORS, out.Versioning, out.ObjectLock = decodeTags(sh.Tags), sh.CORS, sh.Versioning, sh.ObjectLock
+		out.Lifecycle = sh.Lifecycle
 		return nil
 	})
 	return out, err

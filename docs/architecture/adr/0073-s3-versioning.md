@@ -3,7 +3,8 @@
 **Status:** Accepted — 2026-12-15. Amends ADR-0032: buckets can keep
 earlier versions of their objects. Amended by ADR-0074: a version locked
 by Object Lock can't be deleted, and a bucket with Object Lock can't
-suspend its versioning.
+suspend its versioning. Amended by ADR-0075: lifecycle rules delete
+earlier versions and delete markers.
 
 ## Context
 

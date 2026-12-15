@@ -897,6 +897,8 @@ export interface Share {
   versioning?: "Enabled" | "Suspended";
   /** Its S3 Object Lock (ADR-0074): absent if never turned on. */
   object_lock?: ObjectLock;
+  /** How many S3 lifecycle rules it has (ADR-0075): absent if none. */
+  lifecycle_rules?: number;
 }
 
 /** ObjectLock is a bucket's S3 Object Lock (ADR-0074): on, with how long

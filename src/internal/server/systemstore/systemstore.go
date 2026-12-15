@@ -195,6 +195,9 @@ type Share struct {
 	// ObjectLock is the bucket's Object Lock configuration, encoded by the
 	// caller; nil if it was never turned on (ADR-0074).
 	ObjectLock []byte
+	// Lifecycle is the bucket's lifecycle rules, encoded by the caller; nil
+	// if it has none (ADR-0075).
+	Lifecycle []byte
 }
 
 // Access is one user's access to a share.
@@ -553,6 +556,9 @@ type Tx interface {
 	// SetShareObjectLock sets a share's bucket Object Lock configuration
 	// (ADR-0074).
 	SetShareObjectLock(name string, config []byte) error
+	// SetShareLifecycle sets a share's bucket lifecycle rules; nil removes
+	// them (ADR-0075).
+	SetShareLifecycle(name string, rules []byte) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.

@@ -180,6 +180,17 @@ type S3Directory interface {
 	// ErrDenied unless user made it or is an administrator; ErrVersioningOff
 	// unless the bucket keeps versions.
 	SetBucketObjectLock(ctx context.Context, user, name string, config []byte) error
+	// SetBucketLifecycle replaces a bucket's lifecycle rules, as the S3
+	// adapter encodes them; nil removes them (ADR-0075). ErrDenied unless
+	// user made it or is an administrator.
+	SetBucketLifecycle(ctx context.Context, user, name string, rules []byte) error
+	// Lifecycles returns every bucket with lifecycle rules, for the server
+	// to apply them: each with a grant acting as the System actor. A bucket
+	// whose volume can't be opened is left out.
+	Lifecycles(ctx context.Context) ([]Lifecycle, error)
+	// LifecycleRan tells what a bucket's lifecycle rules did, for the
+	// audit log; nothing is recorded if they did nothing.
+	LifecycleRan(ctx context.Context, name string, did LifecycleReport)
 	// BucketCORS returns a bucket's CORS rules for anyone, since browsers
 	// ask for them before they sign; nil if it has none or there is no
 	// such bucket.
@@ -197,10 +208,35 @@ type Bucket struct {
 	// ObjectLock is the Object Lock configuration, as the S3 gateway
 	// encodes it; nil if never turned on (ADR-0074).
 	ObjectLock []byte
+	// Lifecycle is the bucket's lifecycle rules, as the S3 adapter encodes
+	// them; nil if it has none (ADR-0075).
+	Lifecycle []byte
 	// Manage says whether the caller may change the settings and delete
 	// the bucket: its maker and administrators may.
 	Manage bool
 }
+
+// Lifecycle is a bucket's lifecycle rules, with a grant to apply them as
+// the System actor (ADR-0075).
+type Lifecycle struct {
+	Grant Grant
+	Rules []byte
+}
+
+// LifecycleReport is what a bucket's lifecycle rules did in one pass.
+type LifecycleReport struct {
+	// Expired is how many objects were deleted, or replaced by a delete
+	// marker in a bucket that keeps versions.
+	Expired int
+	// Versions is how many earlier versions were deleted, and Markers how
+	// many delete markers.
+	Versions, Markers int
+	// Uploads is how many unfinished multipart uploads were cleared.
+	Uploads int
+}
+
+// Any reports whether the rules did anything.
+func (r LifecycleReport) Any() bool { return r != LifecycleReport{} }
 
 // Errors of buckets made over S3 (ADR-0072).
 var (
