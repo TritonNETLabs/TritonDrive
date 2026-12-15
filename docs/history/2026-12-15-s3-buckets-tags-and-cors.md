@@ -49,6 +49,11 @@ objects with tags, and web pages uploading from the browser, didn't work.
 - **Read-only users can't read tags.** versitygw follows S3's ACLs, where a
   read grant reads objects but not their tags. Kept, and written in the
   ADR; bucket policies could open them later.
+- **A save test checked too soon.** `vfs.TestSharedHandleSaves` failed
+  once in the full run: it counted the saves begun 50 ms after starting
+  them in the background, and under load the second hadn't begun. It and
+  two tests like it now wait until the saves have begun. Under the whole
+  suite's load they passed 100 times in a row.
 
 ## Tests
 

@@ -65,6 +65,20 @@ func (s *saverStore) begun() [][]blockstore.BlockID {
 	return slices.Clone(s.saves)
 }
 
+// begunAtLeast returns the saves begun once there are at least n, for
+// saves begun in the background: under a busy machine, the 50 ms a test
+// waits to see a save still waiting may pass before it has begun.
+func (s *saverStore) begunAtLeast(n int) [][]blockstore.BlockID {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		saves := s.begun()
+		if len(saves) >= n || time.Now().After(deadline) {
+			return saves
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func saverFixture(t *testing.T, wait time.Duration) (*fixture, *saverStore) {
 	s := &saverStore{gate: make(chan struct{})}
 	x := newFixture(t, func(o *Options) {
@@ -126,7 +140,7 @@ func TestSavesWaitForTheClouds(t *testing.T) {
 	if _, err := f.ReadAt(got[:5], 0); err != nil {
 		t.Fatalf("the saving handle could not read while its save waited: %v", err)
 	}
-	saves := s.begun()
+	saves := s.begunAtLeast(1)
 	if len(saves) != 1 {
 		t.Fatalf("%d saves begun, want 1", len(saves))
 	}
@@ -297,7 +311,7 @@ func TestSharedHandleSaves(t *testing.T) {
 	}
 	second := inBackground(func() error { return f.SyncRangeContext(ctx, tBlock, tBlock) })
 	stillWaiting(t, second, "the second writer's sync")
-	if n := len(s.begun()); n != 2 {
+	if n := len(s.begunAtLeast(2)); n != 2 {
 		t.Fatalf("%d saves begun, want one each", n)
 	}
 	s.open()
@@ -317,7 +331,7 @@ func TestFolderSave(t *testing.T) {
 	}
 	done := inBackground(func() error { return v.Save(ctx) })
 	stillWaiting(t, done, "a folder sync")
-	if saves := s.begun(); len(saves) != 1 || len(saves[0]) != 0 {
+	if saves := s.begunAtLeast(1); len(saves) != 1 || len(saves[0]) != 0 {
 		t.Errorf("a folder sync began %v, want a save of no blocks", saves)
 	}
 	s.open()
