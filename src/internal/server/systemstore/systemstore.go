@@ -198,6 +198,9 @@ type Share struct {
 	// Lifecycle is the bucket's lifecycle rules, encoded by the caller; nil
 	// if it has none (ADR-0075).
 	Lifecycle []byte
+	// Policy is the bucket's policy, with who set it, encoded by the
+	// caller; nil if it has none (ADR-0076).
+	Policy []byte
 }
 
 // Access is one user's access to a share.
@@ -559,6 +562,9 @@ type Tx interface {
 	// SetShareLifecycle sets a share's bucket lifecycle rules; nil removes
 	// them (ADR-0075).
 	SetShareLifecycle(name string, rules []byte) error
+	// SetSharePolicy sets a share's bucket policy; nil removes it
+	// (ADR-0076).
+	SetSharePolicy(name string, policy []byte) error
 	DeleteShare(name string) error
 	CountSharesOn(volume string) (int, error)
 	// GrantsFor lists the shares a user may access, by name.

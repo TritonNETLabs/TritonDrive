@@ -144,6 +144,8 @@ func (a *API) Handler() http.Handler {
 	auth("PUT /api/settings/links", a.setLinksSetting)
 	auth("GET /api/settings/buckets", a.bucketsSetting)
 	auth("PUT /api/settings/buckets", a.setBucketsSetting)
+	auth("GET /api/settings/public-buckets", a.publicBucketsSetting)
+	auth("PUT /api/settings/public-buckets", a.setPublicBucketsSetting)
 	open("GET /api/l/{code}", a.linkInfo)
 	open("POST /api/l/{code}/password", a.linkPassword)
 	open("GET /api/l/{code}/files", a.inLink(a.list, true, false))
@@ -1126,6 +1128,21 @@ func (a *API) setBucketsSetting(w http.ResponseWriter, r *http.Request) {
 	if decode(w, r, &p) {
 		p, err := a.S.SetBucketPlace(r.Context(), p)
 		a.respond(w, r, http.StatusOK, p, err)
+	}
+}
+
+// Whether bucket policies may let anyone read without a key (ADR-0076).
+func (a *API) publicBucketsSetting(w http.ResponseWriter, r *http.Request) {
+	on, err := a.S.PublicBucketsOn(r.Context())
+	a.respond(w, r, http.StatusOK, map[string]bool{"on": on}, err)
+}
+
+func (a *API) setPublicBucketsSetting(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		On bool `json:"on"`
+	}
+	if decode(w, r, &body) {
+		a.respond(w, r, http.StatusOK, map[string]bool{"on": body.On}, a.S.SetPublicBucketsOn(r.Context(), body.On))
 	}
 }
 

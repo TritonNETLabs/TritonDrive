@@ -21,7 +21,7 @@ var errManaged = errors.New("s3: access keys are managed in TritonDrive")
 
 // GetUserAccount implements auth.IAMService.
 func (k keys) GetUserAccount(access string) (auth.Account, error) {
-	_, secret, err := k.dir.S3Key(context.Background(), access)
+	user, secret, err := k.dir.S3Key(context.Background(), access)
 	if errors.Is(err, adapter.ErrDenied) {
 		return auth.Account{}, auth.ErrNoSuchUser
 	}
@@ -30,8 +30,8 @@ func (k keys) GetUserAccount(access string) (auth.Account, error) {
 	}
 	// "userplus" lets versitygw pass CreateBucket on to the backend,
 	// whose Directory decides who may make buckets (ADR-0072); it changes
-	// nothing else.
-	return auth.Account{Access: access, Secret: secret, Role: auth.RoleUserPlus}, nil
+	// nothing else. The ARN names the user in bucket policies (ADR-0076).
+	return auth.Account{Access: access, Secret: secret, Role: auth.RoleUserPlus, Arn: userARN + user}, nil
 }
 
 // ResolveAccounts implements auth.IAMService.

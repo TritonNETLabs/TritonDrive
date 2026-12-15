@@ -36,6 +36,16 @@ type buckets struct {
 	// did (ADR-0075).
 	lifecycles map[string][]byte
 	ran        map[string]adapter.LifecycleReport
+	// policies are the buckets' policies, and publicOn whether they may
+	// let anyone read without a key (ADR-0076).
+	policies map[string]policy
+	publicOn bool
+}
+
+type policy struct {
+	by     string
+	public bool
+	doc    []byte
 }
 
 type made struct {
@@ -209,6 +219,53 @@ func (d *buckets) LifecycleRan(_ context.Context, name string, did adapter.Lifec
 		d.ran = map[string]adapter.LifecycleReport{}
 	}
 	d.ran[name] = did
+}
+
+func (d *buckets) SetBucketPolicy(_ context.Context, user, name string, doc []byte, public bool) error {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	if _, err := d.mine(user, name); err != nil && !(name == "docs" && user == "alice") {
+		return err
+	}
+	if public && !d.publicOn {
+		return adapter.ErrPublicOff
+	}
+	if d.policies == nil {
+		d.policies = map[string]policy{}
+	}
+	d.policies[name] = policy{by: user, public: public, doc: doc}
+	if doc == nil {
+		delete(d.policies, name)
+	}
+	return nil
+}
+
+func (d *buckets) BucketPolicy(_ context.Context, name string) ([]byte, error) {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	return d.policies[name].doc, nil
+}
+
+func (d *buckets) PublicReader(_ context.Context, name string) (string, error) {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	p := d.policies[name]
+	if !p.public || !d.publicOn {
+		return "", adapter.ErrDenied
+	}
+	return p.by, nil
+}
+
+func (d *buckets) UserExists(_ context.Context, name string) (bool, error) {
+	_, ok := actors[name]
+	return ok, nil
+}
+
+// setPublic turns public buckets on or off.
+func (d *buckets) setPublic(on bool) {
+	d.bmu.Lock()
+	defer d.bmu.Unlock()
+	d.publicOn = on
 }
 
 // lastRun is what a bucket's lifecycle rules last did.

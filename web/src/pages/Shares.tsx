@@ -116,6 +116,11 @@ export function Shares({ sftpPort, nfsPort = 0, nfsLocks = false, smb = false, s
                     </div>
                   )}
                   {s.object_lock && <div className="faint small truncate">{objectLockText(s.object_lock)}</div>}
+                  {s.policy && (
+                    <div className="faint small truncate">
+                      {s.public ? "Its S3 policy lets anyone read it without a key, while public buckets are on" : "Its S3 policy limits what can be done in it"}
+                    </div>
+                  )}
                   {!!s.lifecycle_rules && (
                     <div className="faint small truncate">
                       S3 clears out old files by {s.lifecycle_rules} {s.lifecycle_rules === 1 ? "rule" : "rules"}

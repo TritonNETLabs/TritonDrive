@@ -195,6 +195,26 @@ type S3Directory interface {
 	// ask for them before they sign; nil if it has none or there is no
 	// such bucket.
 	BucketCORS(ctx context.Context, name string) ([]byte, error)
+
+	// Bucket policies (ADR-0076).
+
+	// SetBucketPolicy replaces a bucket's policy, as an S3 client sent it;
+	// nil removes it. public says it lets anyone read the bucket without a
+	// key: user's rights are what those reads get. ErrDenied unless user
+	// made it or is an administrator; ErrPublicOff for a public policy
+	// while public buckets are off.
+	SetBucketPolicy(ctx context.Context, user, name string, policy []byte, public bool) error
+	// BucketPolicy returns a bucket's policy for anyone, since the gateway
+	// checks it before it knows who may use the bucket; nil if it has none
+	// or there is no such bucket.
+	BucketPolicy(ctx context.Context, name string) ([]byte, error)
+	// PublicReader returns the user whose rights reads of a public bucket
+	// without a key get: who set its policy. ErrDenied while public
+	// buckets are off, or if its policy isn't public.
+	PublicReader(ctx context.Context, name string) (string, error)
+	// UserExists says whether there is a user of the name, for the users
+	// policies name.
+	UserExists(ctx context.Context, name string) (bool, error)
 }
 
 // Bucket is a share's settings as an S3 bucket (ADR-0072).
@@ -247,6 +267,9 @@ var (
 	// Object Lock needs versioning on, and keeps it on (ADR-0074).
 	ErrVersioningOff = errors.New("adapter: the bucket doesn't keep versions")
 	ErrObjectLockOn  = errors.New("adapter: the bucket has Object Lock, so its versioning stays on")
+	// ErrPublicOff refuses a policy that would let anyone read a bucket
+	// without a key while public buckets are off (ADR-0076).
+	ErrPublicOff = errors.New("adapter: public buckets are off")
 )
 
 // SnapshotDir is the hidden directory at the top of each share, over every

@@ -899,6 +899,10 @@ export interface Share {
   object_lock?: ObjectLock;
   /** How many S3 lifecycle rules it has (ADR-0075): absent if none. */
   lifecycle_rules?: number;
+  /** Whether it has an S3 bucket policy, and whether that lets anyone read
+   * it without a key while public buckets are on (ADR-0076). */
+  policy?: boolean;
+  public?: boolean;
 }
 
 /** ObjectLock is a bucket's S3 Object Lock (ADR-0074): on, with how long
@@ -1323,6 +1327,9 @@ export const api = {
   /** Where buckets made over S3 go (ADR-0072). */
   bucketPlace: () => request<BucketPlace>("GET", "/api/settings/buckets"),
   setBucketPlace: (p: BucketPlace) => request<BucketPlace>("PUT", "/api/settings/buckets", p),
+  /** Whether bucket policies may let anyone read without a key (ADR-0076). */
+  publicBucketsSetting: () => request<{ on: boolean }>("GET", "/api/settings/public-buckets"),
+  setPublicBucketsSetting: (on: boolean) => request<{ on: boolean }>("PUT", "/api/settings/public-buckets", { on }),
   /** Opening a link, for anyone with its address: list, downloadURL, zipURL and thumbnailURL take { link: code }. */
   linkInfo: (code: string) => request<LinkInfo>("GET", `/api/l/${enc(code)}`),
   linkPassword: (code: string, password: string) => request<void>("POST", `/api/l/${enc(code)}/password`, { password }),

@@ -545,3 +545,124 @@ func TestBucketLifecycle(t *testing.T) {
 		t.Errorf("after = %+v", ls)
 	}
 }
+
+// TestBucketPolicy (ADR-0076): a bucket's maker and administrators set its
+// policy; one that lets anyone read needs public buckets on, and reads as
+// whoever set it; the switch and every change are in the audit log; the
+// share list says which shares have one.
+func TestBucketPolicy(t *testing.T) {
+	x := newFixture(t)
+	s := x.s
+	x.admin()
+	x.pool(1)
+	if _, err := s.CreateVolume(ctx, "v", "single", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.CreateUser(ctx, "alice", "alice password", false)
+	s.CreateUser(ctx, "bob", "bob password", false)
+	s3 := adapter.WithPeer(ctx, adapter.Peer{Addr: netip.MustParseAddr("192.0.2.7"), Protocol: "s3"})
+	admin := actingFrom("admin", "192.0.2.1")
+	if _, err := s.SetBucketPlace(admin, BucketPlace{Volume: "v", Folder: "/b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateUser(admin, "alice", UserUpdate{Buckets: ptr(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MakeBucket(s3, "alice", "site", false); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.UserExists(ctx, "alice"); !ok || err != nil {
+		t.Errorf("alice exists: %v, %v", ok, err)
+	}
+	if ok, err := s.UserExists(ctx, "mallory"); ok || err != nil {
+		t.Errorf("mallory exists: %v, %v", ok, err)
+	}
+
+	closed := []byte(`{"Statement":[{"Effect":"Deny"}]}`)
+	if err := s.SetBucketPolicy(s3, "bob", "site", closed, false); !errors.Is(err, adapter.ErrDenied) {
+		t.Errorf("bob: %v", err)
+	}
+	if err := s.SetBucketPolicy(s3, "alice", "site", closed, false); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.Action != "bucket.policy" || e.By != "alice" || e.Text != "Set the policy of bucket site." || len(e.Changes) != 1 ||
+		e.Changes[0] != (Change{What: "Bucket policy", From: "none", To: "set"}) {
+		t.Errorf("the entry: %+v", e)
+	}
+	before := len(x.audit(AuditQuery{}))
+	if err := s.SetBucketPolicy(s3, "alice", "site", closed, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(x.audit(AuditQuery{})); n != before {
+		t.Errorf("the same again made %d entries", n-before)
+	}
+	if doc, err := s.BucketPolicy(ctx, "site"); err != nil || string(doc) != string(closed) {
+		t.Errorf("policy = %s, %v", doc, err)
+	}
+	if doc, err := s.BucketPolicy(ctx, "nope"); err != nil || doc != nil {
+		t.Errorf("no bucket's policy = %s, %v", doc, err)
+	}
+	if _, err := s.PublicReader(ctx, "site"); !errors.Is(err, adapter.ErrDenied) {
+		t.Errorf("reader of a closed bucket: %v", err)
+	}
+
+	open := []byte(`{"Statement":[{"Effect":"Allow","Principal":"*"}]}`)
+	if err := s.SetBucketPolicy(s3, "alice", "site", open, true); !errors.Is(err, adapter.ErrPublicOff) {
+		t.Errorf("public while off: %v", err)
+	}
+	if on, _ := s.PublicBucketsOn(ctx); on {
+		t.Error("public buckets start on")
+	}
+	if err := s.SetPublicBucketsOn(admin, true); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.Action != "buckets.public-on" || e.By != "admin" {
+		t.Errorf("the switch's entry: %+v", e)
+	}
+	if err := s.SetBucketPolicy(s3, "alice", "site", open, true); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); !strings.Contains(e.Text, "anyone can read it over S3, without a key, with alice's access") || len(e.Changes) != 2 ||
+		e.Changes[0] != (Change{What: "Bucket policy"}) || e.Changes[1] != (Change{What: "Read without a key", From: "no", To: "yes"}) {
+		t.Errorf("the public entry: %+v", e)
+	}
+	if r, err := s.PublicReader(ctx, "site"); r != "alice" || err != nil {
+		t.Errorf("reader = %q, %v", r, err)
+	}
+	all, _ := s.Shares(ctx)
+	if len(all) != 1 || !all[0].Policy || !all[0].Public {
+		t.Errorf("shares = %+v", all)
+	}
+
+	// The same policy, set by an administrator: reads act as them now.
+	if err := s.SetBucketPolicy(admin, "admin", "site", open, true); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); len(e.Changes) != 1 || e.Changes[0] != (Change{What: "Public reads act as", From: "alice", To: "admin"}) {
+		t.Errorf("the administrator's entry: %+v", e)
+	}
+	if err := s.SetPublicBucketsOn(admin, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PublicReader(ctx, "site"); !errors.Is(err, adapter.ErrDenied) {
+		t.Errorf("reader once off: %v", err)
+	}
+	if doc, _ := s.BucketPolicy(ctx, "site"); string(doc) != string(open) {
+		t.Errorf("policy once off = %s", doc)
+	}
+
+	if err := s.SetBucketPolicy(s3, "alice", "site", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if e := x.latest(); e.Text != "Removed the policy of bucket site." || len(e.Changes) != 2 ||
+		e.Changes[0] != (Change{What: "Bucket policy", From: "set", To: "none"}) {
+		t.Errorf("the removal's entry: %+v", e)
+	}
+	if doc, _ := s.BucketPolicy(ctx, "site"); doc != nil {
+		t.Errorf("policy after = %s", doc)
+	}
+	all, _ = s.Shares(ctx)
+	if all[0].Policy || all[0].Public {
+		t.Errorf("shares after = %+v", all)
+	}
+}

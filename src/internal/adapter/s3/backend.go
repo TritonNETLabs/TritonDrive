@@ -83,8 +83,13 @@ func preflight(ctx context.Context) bool {
 	return !ok || acct.Access == ""
 }
 
-// share is a request's bucket: one of the caller's shares.
+// share is a request's bucket: one of the caller's shares; for an unsigned
+// request to a public bucket, read-only, as who made it public (ADR-0076).
 func (b *Backend) share(ctx context.Context, bucket string) (adapter.Grant, auth.Account, error) {
+	if public(ctx) {
+		g, err := b.publicShare(ctx, bucket)
+		return g, auth.Account{}, err
+	}
 	acct, user, err := b.caller(ctx)
 	if err != nil {
 		return adapter.Grant{}, acct, err
@@ -240,15 +245,17 @@ func (b *Backend) HeadBucket(ctx context.Context, in *s3.HeadBucketInput) (*s3.H
 // every operation on the bucket, so it is made for the caller from their
 // grant. A writable share's is the caller's own: the gateway lets only a
 // bucket's owner list and abort multipart uploads. What an owner may do
-// beyond objects -- deleting the bucket, changing its tags and CORS rules
-// -- the Directory allows only its maker and administrators (ADR-0072);
-// policies and ACLs this backend refuses. A read-only share's grants the
-// caller read.
+// beyond objects -- deleting the bucket, changing its tags, CORS rules and
+// policy -- the Directory allows only its maker and administrators
+// (ADR-0072, ADR-0076); ACLs this backend refuses. A read-only share's
+// grants the caller read.
 //
 // A browser's CORS preflight is unsigned (ADR-0072): it gets an ACL that
-// grants nothing, so the gateway can answer it from the bucket's rules.
+// grants nothing, so the gateway can answer it from the bucket's rules. So
+// does an unsigned request its policy let through for a public bucket
+// (ADR-0076).
 func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([]byte, error) {
-	if preflight(ctx) {
+	if preflight(ctx) || public(ctx) {
 		return json.Marshal(auth.ACL{Owner: Owner})
 	}
 	g, acct, err := b.share(ctx, str(in.Bucket))
@@ -261,11 +268,6 @@ func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([
 		acl.Grantees = append(acl.Grantees, auth.Grantee{Permission: auth.PermissionWrite, Access: acct.Access, Type: types.TypeCanonicalUser})
 	}
 	return json.Marshal(acl)
-}
-
-// GetBucketPolicy implements backend.Backend: shares have none.
-func (b *Backend) GetBucketPolicy(context.Context, string) ([]byte, error) {
-	return nil, s3err.GetAPIError(s3err.ErrNoSuchBucketPolicy)
 }
 
 // GetBucketWebsite implements backend.Backend: shares have none.

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { KeyRound, Trash2 } from "lucide-react";
 import { api, type NewS3Key, type S3Key } from "../api";
-import { Alert, Button, Card, Confirm, CopyField, ErrorBanner, SelectField, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
+import { Alert, Button, Card, Checkbox, Confirm, CopyField, ErrorBanner, SelectField, Skeleton, TextField, useAction, useLoad, useToast } from "../components";
 import { formatAgo } from "../format";
 
 /** S3Keys lists S3 access keys and makes new ones (ADR-0032). S3 tools sign
@@ -156,6 +156,31 @@ export function BucketsSetting() {
           Save
         </Button>
       </div>
+    </div>
+  );
+}
+
+/** PublicBucketsSetting turns public buckets on or off (ADR-0076): whether a
+ * bucket's S3 policy can let anyone read it without a key. */
+export function PublicBucketsSetting() {
+  const setting = useLoad(() => api.publicBucketsSetting());
+  const act = useAction();
+  const toast = useToast();
+  const set = (on: boolean) =>
+    act.run(async () => {
+      setting.setData(await api.setPublicBucketsSetting(on));
+      toast("ok", on ? "Public buckets are on" : "Public buckets are off", on ? undefined : "No bucket can be read without a key until they're on again.");
+    });
+  if (!setting.data) return setting.error ? <ErrorBanner error={setting.error} /> : <Skeleton height={14} width="50%" />;
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <Checkbox
+        label="Let a bucket be read by anyone, without a key"
+        checked={setting.data.on}
+        onChange={set}
+        help="A bucket's S3 policy can then let anyone read it, with the access of whoever set the policy. Nobody can write without a key. Off, no bucket can be read without one, and the policies stay."
+      />
+      <ErrorBanner error={act.error} />
     </div>
   );
 }

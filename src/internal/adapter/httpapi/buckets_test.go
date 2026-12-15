@@ -30,6 +30,20 @@ func TestBucketRoutes(t *testing.T) {
 	bob.call("GET", "/api/settings/buckets", nil, http.StatusForbidden, nil)
 	bob.call("PUT", "/api/settings/buckets", server.BucketPlace{}, http.StatusForbidden, nil)
 
+	// Public buckets (ADR-0076): off until an administrator turns them on.
+	var public map[string]bool
+	e.call("GET", "/api/settings/public-buckets", nil, http.StatusOK, &public)
+	if public["on"] {
+		t.Errorf("public buckets start %v", public)
+	}
+	e.call("PUT", "/api/settings/public-buckets", map[string]bool{"on": true}, http.StatusOK, nil)
+	e.call("GET", "/api/settings/public-buckets", nil, http.StatusOK, &public)
+	if !public["on"] {
+		t.Errorf("public buckets set %v", public)
+	}
+	bob.call("GET", "/api/settings/public-buckets", nil, http.StatusForbidden, nil)
+	bob.call("PUT", "/api/settings/public-buckets", map[string]bool{"on": false}, http.StatusForbidden, nil)
+
 	e.call("PATCH", "/api/users/bob", map[string]bool{"buckets": true}, http.StatusNoContent, nil)
 	var me server.User
 	bob.call("GET", "/api/me", nil, http.StatusOK, &me)

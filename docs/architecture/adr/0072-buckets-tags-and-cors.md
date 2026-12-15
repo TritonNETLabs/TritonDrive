@@ -3,6 +3,7 @@
 **Status:** Accepted — 2026-12-15. Amends ADR-0032: buckets can be made
 and deleted over S3, objects and buckets have tags, and buckets have CORS
 rules. Amended by ADR-0074: a bucket can be made with Object Lock.
+Amended by ADR-0076: a bucket policy can let readers read tags.
 
 ## Context
 

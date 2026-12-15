@@ -67,6 +67,11 @@ type Share struct {
 	// LifecycleRules is how many S3 lifecycle rules the share has
 	// (ADR-0075).
 	LifecycleRules int `json:"lifecycle_rules,omitempty"`
+	// Policy says the share has an S3 bucket policy, and Public that it
+	// lets anyone read the share over S3 without a key, while public
+	// buckets are on (ADR-0076).
+	Policy bool `json:"policy,omitempty"`
+	Public bool `json:"public,omitempty"`
 	// WebDAV is the address to map as a network drive; SFTP the address
 	// for SFTP clients (user@ goes before the host); SMB and NFS are
 	// smb:// and nfs:// addresses. Each is empty when the node does not
@@ -148,6 +153,9 @@ func (s *Server) Shares(ctx context.Context) ([]Share, error) {
 		for _, r := range all {
 			sh := Share{Name: r.Name, Volume: r.Volume, Path: r.Path, Created: r.Created, Access: []Access{}, NFSClients: []NFSAccess{}, SMBNoCaching: r.SMBNoCaching, NFSWait: r.NFSWait,
 				Links: r.Links, Maker: r.Maker, Versioning: r.Versioning, ObjectLock: objectLockOf(r.ObjectLock), LifecycleRules: lifecycleRules(r.Lifecycle)}
+			if p, ok := decodePolicy(r.Policy); ok {
+				sh.Policy, sh.Public = true, p.Public
+			}
 			for _, a := range r.Access {
 				sh.Access = append(sh.Access, Access(a))
 			}

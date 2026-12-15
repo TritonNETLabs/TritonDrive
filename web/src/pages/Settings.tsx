@@ -12,7 +12,7 @@ import { AppPasswords, RequireSecondStep, SecondStepSettings } from "./SecondSte
 import { SecurityLevel } from "./Security";
 import { Sessions, SignInProtection } from "./SignIns";
 import { TangServers } from "./Tang";
-import { BucketsSetting, S3Keys } from "./S3Keys";
+import { BucketsSetting, PublicBucketsSetting, S3Keys } from "./S3Keys";
 
 function Section({ icon: Icon, title, subtitle, children }: { icon: typeof Cloud; title: string; subtitle: ReactNode; children: ReactNode }) {
   return (
@@ -179,8 +179,11 @@ export function Settings({
           </Section>
         )}
         {user.admin && s3 && (
-          <Section icon={Package} title="S3 buckets" subtitle="S3 tools can make their own buckets. Choose where the new buckets go.">
-            <BucketsSetting />
+          <Section icon={Package} title="S3 buckets" subtitle="S3 tools can make their own buckets. Choose where the new buckets go, and whether a bucket can be public.">
+            <div className="stack" style={{ gap: 16 }}>
+              <BucketsSetting />
+              <PublicBucketsSetting />
+            </div>
           </Section>
         )}
         {user.admin && (

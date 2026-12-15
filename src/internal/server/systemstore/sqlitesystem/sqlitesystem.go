@@ -319,6 +319,10 @@ var migrations = []string{
 	// 21: bucket lifecycle rules (ADR-0075), encoded by the S3 gateway;
 	// NULL if it has none.
 	`ALTER TABLE shares ADD COLUMN lifecycle BLOB;`,
+
+	// 22: bucket policies (ADR-0076), with who set them, encoded by the
+	// server; NULL if it has none.
+	`ALTER TABLE shares ADD COLUMN policy BLOB;`,
 }
 
 // Store is the SQLite system store.
@@ -461,6 +465,13 @@ func (s *Store) Merge(ctx context.Context, path string) (users, shares int, err 
 				SELECT os.name, os.volume, os.path, os.created, os.smb_no_caching, os.nfs_wait, os.links,
 					(SELECT u.id FROM imported.users ou JOIN users u ON u.name = ou.name WHERE ou.id = os.maker_id), os.tags, os.cors, os.versioning, os.object_lock,
 					os.lifecycle
+				FROM imported.shares os`
+		}
+		if version >= 22 {
+			copyShares = `INSERT OR IGNORE INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors, versioning, object_lock, lifecycle, policy)
+				SELECT os.name, os.volume, os.path, os.created, os.smb_no_caching, os.nfs_wait, os.links,
+					(SELECT u.id FROM imported.users ou JOIN users u ON u.name = ou.name WHERE ou.id = os.maker_id), os.tags, os.cors, os.versioning, os.object_lock,
+					os.lifecycle, os.policy
 				FROM imported.shares os`
 		}
 		res, err = tx.ExecContext(ctx, copyShares)
@@ -1560,7 +1571,7 @@ func (t *txn) DeletePool() error {
 
 func (t *txn) Shares() ([]systemstore.Share, error) {
 	rows, err := t.tx.QueryContext(t.ctx, `SELECT s.id, s.name, s.volume, s.path, s.created, s.smb_no_caching, s.nfs_wait, s.links,
-		COALESCE(u.name, ''), s.tags, s.cors, s.versioning, s.object_lock, s.lifecycle FROM shares s LEFT JOIN users u ON u.id = s.maker_id ORDER BY s.name`)
+		COALESCE(u.name, ''), s.tags, s.cors, s.versioning, s.object_lock, s.lifecycle, s.policy FROM shares s LEFT JOIN users u ON u.id = s.maker_id ORDER BY s.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -1569,7 +1580,7 @@ func (t *txn) Shares() ([]systemstore.Share, error) {
 		var sh systemstore.Share
 		var created int64
 		if err := rows.Scan(&sh.ID, &sh.Name, &sh.Volume, &sh.Path, &created, &sh.SMBNoCaching, &sh.NFSWait, &sh.Links,
-			&sh.Maker, &sh.Tags, &sh.CORS, &sh.Versioning, &sh.ObjectLock, &sh.Lifecycle); err != nil {
+			&sh.Maker, &sh.Tags, &sh.CORS, &sh.Versioning, &sh.ObjectLock, &sh.Lifecycle, &sh.Policy); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -1665,10 +1676,10 @@ func (t *txn) CreateShare(sh systemstore.Share) (int64, error) {
 		}
 		maker = id
 	}
-	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors, versioning, object_lock, lifecycle)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	res, err := t.exec(`INSERT INTO shares (name, volume, path, created, smb_no_caching, nfs_wait, links, maker_id, tags, cors, versioning, object_lock, lifecycle, policy)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sh.Name, sh.Volume, sh.Path, ns(sh.Created), sh.SMBNoCaching, sh.NFSWait, sh.Links, maker, blobOrNull(sh.Tags), blobOrNull(sh.CORS), sh.Versioning,
-		blobOrNull(sh.ObjectLock), blobOrNull(sh.Lifecycle))
+		blobOrNull(sh.ObjectLock), blobOrNull(sh.Lifecycle), blobOrNull(sh.Policy))
 	if isUnique(err) {
 		return 0, fmt.Errorf("%w: share %s", systemstore.ErrExists, sh.Name)
 	}
@@ -1719,6 +1730,11 @@ func (t *txn) SetShareObjectLock(name string, config []byte) error {
 
 func (t *txn) SetShareLifecycle(name string, rules []byte) error {
 	res, err := t.exec(`UPDATE shares SET lifecycle = ? WHERE name = ?`, blobOrNull(rules), name)
+	return mustAffect(res, err, "share %s", name)
+}
+
+func (t *txn) SetSharePolicy(name string, policy []byte) error {
+	res, err := t.exec(`UPDATE shares SET policy = ? WHERE name = ?`, blobOrNull(policy), name)
 	return mustAffect(res, err, "share %s", name)
 }
 

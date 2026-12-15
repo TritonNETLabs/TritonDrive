@@ -5,7 +5,7 @@ import type { BucketPlace, ObjectLock, S3Key, Share, User, Volume } from "../api
 import { ToastProvider } from "../components";
 import { fakeServer } from "../test/fakeServer";
 import { MyShares } from "./MyShares";
-import { BucketsSetting } from "./S3Keys";
+import { BucketsSetting, PublicBucketsSetting } from "./S3Keys";
 import { Shares, strictBucketName } from "./Shares";
 
 const bob: User = { name: "bob", admin: false, created: "", sso: false, share_password: true };
@@ -176,6 +176,46 @@ describe("Buckets made over S3 (ADR-0072)", () => {
     expect(await screen.findByText("S3 keeps earlier versions")).toBeInTheDocument();
     expect(screen.getByText("S3 versions paused: the ones kept stay")).toBeInTheDocument();
     expect(screen.getAllByText(/S3 keeps|S3 versions/)).toHaveLength(2);
+  });
+
+  it("lets an administrator turn public buckets on and off", async () => {
+    let on = false;
+    const calls = fakeServer({
+      "GET /api/settings/public-buckets": () => ({ on }),
+      "PUT /api/settings/public-buckets": (b: unknown) => {
+        on = (b as { on: boolean }).on;
+        return { on };
+      },
+    });
+    render(
+      <ToastProvider>
+        <PublicBucketsSetting />
+      </ToastProvider>,
+    );
+    const user = userEvent.setup();
+    const box = await screen.findByRole("checkbox", { name: /Let a bucket be read by anyone, without a key/ });
+    expect(box).not.toBeChecked();
+    await user.click(box);
+    await waitFor(() => expect(calls.find((c) => c.method === "PUT")?.body).toEqual({ on: true }));
+    expect(await screen.findByText("Public buckets are on")).toBeInTheDocument();
+    await waitFor(() => expect(box).toBeChecked());
+  });
+
+  it("says which buckets have a policy, and which anyone can read", async () => {
+    const share = (name: string, policy?: boolean, pub?: boolean): Share => ({
+      name, volume: "family", path: "/" + name, access: [], created: "", webdav: "/dav/" + name, policy, public: pub,
+    });
+    fakeServer({
+      "GET /api/shares": [share("site", true, true), share("closed", true), share("plain")],
+      "GET /api/users": [],
+      "GET /api/volumes": [family],
+      "GET /api/groups": [],
+      "GET /api/locks": [],
+    });
+    render(<Shares sftpPort={0} s3={endpoint} />);
+    expect(await screen.findByText("Its S3 policy lets anyone read it without a key, while public buckets are on")).toBeInTheDocument();
+    expect(screen.getByText("Its S3 policy limits what can be done in it")).toBeInTheDocument();
+    expect(screen.getAllByText(/Its S3 policy/)).toHaveLength(2);
   });
 
   it("says which buckets clear out old files by lifecycle rules", async () => {

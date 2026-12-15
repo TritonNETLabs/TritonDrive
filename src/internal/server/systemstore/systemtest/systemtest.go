@@ -48,6 +48,7 @@ func Run(t *testing.T, open Opener) {
 	t.Run("BucketVersioning", func(t *testing.T) { bucketVersioning(t, store(t)) })
 	t.Run("BucketObjectLock", func(t *testing.T) { bucketObjectLock(t, store(t)) })
 	t.Run("BucketLifecycle", func(t *testing.T) { bucketLifecycle(t, store(t)) })
+	t.Run("BucketPolicy", func(t *testing.T) { bucketPolicy(t, store(t)) })
 	t.Run("Disks", func(t *testing.T) { disks(t, store(t)) })
 	t.Run("Groups", func(t *testing.T) { groups(t, store(t)) })
 	t.Run("States", func(t *testing.T) { states(t, store(t)) })
@@ -1167,6 +1168,35 @@ func bucketLifecycle(t *testing.T, s systemstore.Store) {
 	}
 }
 
+// bucketPolicy: a share's bucket policy, set and removed on its own, and
+// kept when the share changes (ADR-0076).
+func bucketPolicy(t *testing.T, s systemstore.Store) {
+	policy := []byte(`{"by":"alice","doc":"e30="}`)
+	update(t, s, func(tx systemstore.Tx) error {
+		_, err := tx.CreateShare(systemstore.Share{Name: "site", Volume: "media", Path: "/site", Created: t0, Policy: policy})
+		return err
+	})
+	has := func(want string) {
+		t.Helper()
+		view(t, s, func(tx systemstore.Tx) error {
+			if all, _ := tx.Shares(); len(all) != 1 || string(all[0].Policy) != want {
+				t.Errorf("shares %+v; want policy %q", all, want)
+			}
+			return nil
+		})
+	}
+	has(string(policy))
+	update(t, s, func(tx systemstore.Tx) error {
+		return tx.UpdateShare(systemstore.Share{Name: "site", Volume: "media", Path: "/site2"})
+	})
+	has(string(policy))
+	update(t, s, func(tx systemstore.Tx) error { return tx.SetSharePolicy("site", nil) })
+	has("")
+	if err := s.Update(ctx, func(tx systemstore.Tx) error { return tx.SetSharePolicy("ghost", policy) }); !errors.Is(err, systemstore.ErrNotFound) {
+		t.Errorf("a missing share: %v", err)
+	}
+}
+
 // disks: disks served over NVMe/TCP and the machines that may use them
 // (ADR-0056).
 func disks(t *testing.T, s systemstore.Store) {
@@ -1769,7 +1799,7 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		id, err := tx.CreateShare(systemstore.Share{Name: "photos", Volume: "media", Path: "/", Created: t0, Access: []systemstore.Access{{User: "bob", Writable: true}},
 			NFS: []systemstore.NFSAccess{{Network: "192.168.1.0/24", Writable: true, User: "carol"}}, NFSWait: true, Links: true,
 			Maker: "bob", Tags: []byte(`{"k":"v"}`), CORS: []byte("<CORSConfiguration/>"), Versioning: "Enabled",
-			ObjectLock: []byte(`{"Enabled":true}`), Lifecycle: []byte(`{"rules":[]}`)})
+			ObjectLock: []byte(`{"Enabled":true}`), Lifecycle: []byte(`{"rules":[]}`), Policy: []byte(`{"by":"bob"}`)})
 		if err != nil {
 			return err
 		}
@@ -1836,8 +1866,8 @@ func exportAndMerge(t *testing.T, from, into systemstore.Store) {
 		}
 		// And its versioning (ADR-0073).
 		if sh, _ := tx.Shares(); len(sh) != 1 || sh[0].Versioning != "Enabled" || string(sh[0].ObjectLock) != `{"Enabled":true}` ||
-			string(sh[0].Lifecycle) != `{"rules":[]}` {
-			t.Errorf("merged versioning, Object Lock and lifecycle = %+v", sh)
+			string(sh[0].Lifecycle) != `{"rules":[]}` || string(sh[0].Policy) != `{"by":"bob"}` {
+			t.Errorf("merged versioning, Object Lock, lifecycle and policy = %+v", sh)
 		}
 		if a, _ := tx.UserByName("alice"); !a.Buckets {
 			t.Errorf("merged alice may not make buckets: %+v", a)

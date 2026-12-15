@@ -666,7 +666,31 @@ to cheaper storage are refused: everything stays where it is. The
 *Shares* page shows which buckets have rules, and the audit log shows
 what each day's run deleted.
 
-**What it doesn't do.** Bucket policies and ACLs. Multipart
+**Bucket policies.** S3 tools use them to narrow what a bucket allows:
+no deletes, only from one network, only over HTTPS. The person who made a
+bucket, or an administrator, sets one with an S3 tool
+(`aws s3api put-bucket-policy`). A policy names users as
+`arn:aws:iam::tritondrive:user/alice`, and everyone as `"*"`.
+
+A policy can only take away. It can't let in someone the share doesn't,
+or let someone who only reads write; give them the share for that. The
+person who made the bucket, and administrators, can always change or
+remove its policy.
+
+**Public buckets.** A policy can let anyone read a bucket without a key,
+for a web site's images or a download folder. That only works after you
+turn on *Let a bucket be read by anyone, without a key* in
+*Settings → S3 buckets*. It's off at first. Then:
+
+- Only reading can be public. A policy that lets everyone write is
+  refused.
+- Reads without a key get the access of the person who set the policy.
+- Anyone who can reach this machine's S3 port can read what the policy
+  allows. The *Shares* page shows which buckets are public.
+- Turning it off stops every read without a key at once. The policies
+  stay, and work again when it's turned back on.
+
+**What it doesn't do.** ACLs. Multipart
 uploads are written twice -- the parts, then the object -- and unfinished
 ones are cleared after 7 days. Keys aren't carried over by a pool import;
 make new ones.
