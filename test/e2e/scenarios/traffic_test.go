@@ -19,6 +19,10 @@ import (
 func TestSmokeTrafficMatchesTheClouds(t *testing.T) {
 	r := bench.Start(t, "smoke", "clouds", "tritond")
 	ctx := r.Ctx
+	// Today's counts start again at midnight UTC: not close before it.
+	if t := time.Now().UTC(); t.Add(10*time.Minute).Day() != t.Day() {
+		time.Sleep(time.Until(t.Truncate(24 * time.Hour).Add(24*time.Hour + time.Second)))
+	}
 	day := time.Now().UTC().Format(time.DateOnly)
 	if _, err := bench.Settle(ctx, 5*time.Minute); err != nil {
 		r.Fatalf("before: %v", err)

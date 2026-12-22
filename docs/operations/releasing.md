@@ -12,7 +12,8 @@ a GitHub release. Nobody tags anything by hand.
    - Go: the format check and vet; the race-enabled unit tests, in four
      parts (`make test-part`); the file tests with the write log; the CSI
      driver;
-   - the FUSE, SMB and NFS share tests;
+   - the FUSE, SMB and NFS share tests, and disks over NVMe/TCP, with
+     Linux's own clients. A test that skips itself fails them, and the bench;
    - the web app's type-check, tests and build;
    - the end-to-end bench's **smoke and files suites**: TritonDrive against
      simulated clouds, used through every client, and files used over several

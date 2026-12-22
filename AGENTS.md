@@ -132,7 +132,8 @@ All four layers work end to end (November 2026); `tritond` is a usable NAS.
   `Changed()` fires. One machine at a time; locking a private volume lets
   go of its disks first (`releaseDisksOn`). Off unless `TD_NVME_LISTEN`.
   The kernel tests (service `disks`) need nvme-tcp in the Docker host's
-  kernel and skip without it.
+  kernel and skip without it; in CI a skip fails (`SKIPS=fail`,
+  `test/noskips.sh`).
 - **Sign-in protection** (ADR-0057): every password check goes through
   `auth/guard`, in memory, by address and by account: `refuseGuessing`
   before the check, `wrongPassword` after a wrong one, `signedInFrom`
@@ -600,8 +601,8 @@ test sh -c 'go vet ./... && go test -race ./cloudsim/'`.
 CI is the *Test and release* workflow (`.github/workflows/ci.yml`). Its
 jobs run at once: `make check` split up (format and vet; the unit tests
 in four parts with `make test-part PART=<n> PARTS=4`, part 1 being
-`./src/internal/server/...`; `test-writelog`; `csi-test`), the `shares`
-and `web` services, the bench's smoke and files suites, and the runtime images
+`./src/internal/server/...`; `test-writelog`; `csi-test`), the `shares`,
+`disks` and `web` services, the bench's smoke and files suites, and the runtime images
 (`runtime`, and `runtime-smb` with tags ending in `-smb`), each built for
 linux/amd64 and linux/arm64 and smoke-tested. Every push to `master` that
 passes is a release: the *Release* job publishes the images from the build

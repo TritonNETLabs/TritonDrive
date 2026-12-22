@@ -108,9 +108,9 @@ The gaps that are not one missing scenario but a shape in the coverage.
    multipart uploads.
 2. **A scenario that skipped was reported as passed.** *Fixed 2026-12-22:*
    the report lists it as skipped, and why (`Results.Finish`,
-   `runner/report.go`). A skip still fails no CI run: CI notes a missing
-   `nvme-tcp` module and goes on, and the `disks` compose service is in no CI
-   job.
+   `runner/report.go`). In CI a skip fails the run (`E2E_SKIPS=fail`,
+   `SKIPS=fail`; `test/noskips.sh`), so does a kernel module that is not
+   there (`test/modules.sh`), and the `disks` compose service has a job.
 3. **No real client renames, truncates, appends or deletes.** Over SMB, NFS,
    SFTP and S3 the bench writes whole files, reads them, lists them. Renames,
    a file replaced by a rename, a shorter overwrite, appends, deletes and
@@ -180,9 +180,9 @@ Small changes to the bench and CI, before any new scenario.
 
 | # | Change | Why |
 | --- | --- | --- |
-| 0.1 | Done: a skipped scenario is skipped in the report. Left: fail a CI run on a skip it did not expect | Finding 2 (CI-05, CI-12) |
+| 0.1 | Done: a skipped scenario is skipped in the report, and fails a CI run | Finding 2 (CI-05, CI-12) |
 | 0.2 | Done: `TestAcrossFrom*` and `TestAcrossReread*` run on every push, in the files suite | Finding 1 (FS-44, FS-45, FS-48, FS-49) |
-| 0.3 | Load `nfs`, `nfsv4` and `nvme-tcp` where the `shares` service and the bench run in CI, add the `disks` service to a job, and fail when a module is missing | CI-02, CI-05, CI-06 |
+| 0.3 | Done: load `nfs`, `nfsv4` and `nvme-tcp` where the `shares` service and the bench run in CI, add the `disks` service to a job, and fail when a module is missing | CI-02, CI-05, CI-06 |
 | 0.4 | At the end of every suite, search the kept logs (tritond, cloudsim, the CSI driver) for every secret in `bench.json` | SEC-65, OBS-26, K8S-22 |
 | 0.5 | Parse the saved `tritond-metrics.txt` and check a few families against the run | OBS-02 |
 | 0.6 | Decide which weekly suites a release should wait for. Kill recovery, locked starts, imports and lost blocks hold nothing back today | CI-07 to CI-09, CI-11 |
@@ -340,8 +340,5 @@ lists are there.
   then decide what is right.
 - **The proposed names are proposals.** Many close one gap each; scenarios
   that share a setup should be written as one.
-- **Not known**: whether GitHub's runners have the `nfs` and `nvme-tcp`
-  modules, which decides whether the kernel NFS tests and the disk scenarios
-  run in CI at all.
 - The checkout had uncommitted changes (the FUSE mount, `sqlitedb`, the
   workflows, the runner's clients); they were read as they were.

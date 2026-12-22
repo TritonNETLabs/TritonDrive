@@ -32,6 +32,8 @@
 #                                     suite and each fault's report
 #   E2E_PATTERN=NFS ./run.sh          only scenarios matching a pattern
 #   E2E_SKIP=SMB ./run.sh             not those matching one
+#   E2E_SKIPS=fail ./run.sh           fail when a scenario skips itself, as
+#                                     CI does: disks do without nvme-tcp
 #   E2E_SCALE=0.05 ./run.sh speed     smaller files and fewer, for a quick run
 #   E2E_KEEP=1 ./run.sh               leave the bench running afterwards
 #   E2E_NFS_DELEGATIONS=off ./run.sh  TritonDrive without NFSv4 read
@@ -137,6 +139,14 @@ if [ "$suite" = conformance ]; then
 		echo '```'
 	} >"$report/summary.md"
 fi
+
+if [ "${E2E_SKIPS:-}" = fail ] && ! sh ../noskips.sh check "$report/logs/runner.log" >"$report/.skips"; then
+	if [ "$status" = 0 ]; then status=1; fi
+	# A new file: the client container wrote the summary as root.
+	cat "$report/summary.md" "$report/.skips" >"$report/.summary" 2>/dev/null || true
+	mv -f "$report/.summary" "$report/summary.md"
+fi
+rm -f "$report/.skips"
 
 echo
 if [ -f "$report/summary.md" ]; then

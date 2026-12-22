@@ -87,6 +87,7 @@ Options:
 ```bash
 E2E_PATTERN=NFS sh test/e2e/run.sh        # only scenarios matching NFS
 E2E_SKIP=SMB sh test/e2e/run.sh speed     # all but those matching SMB
+E2E_SKIPS=fail sh test/e2e/run.sh         # fail when a scenario skips itself, as in CI
 E2E_SCALE=0.05 sh test/e2e/run.sh speed   # files and counts at 5%, for a quick run
 E2E_KEEP=1 sh test/e2e/run.sh             # leave the bench running afterwards
 E2E_NFS_DELEGATIONS=off sh test/e2e/run.sh files  # without NFSv4 read delegations, to compare
@@ -326,7 +327,8 @@ visitor is a client with no session and its own cookies.
 **Disks** (`disks_test.go`; ADR-0056) go through Linux's own NVMe/TCP
 client: nvme-cli in the client container and the `nvme-tcp` module in the
 Docker host's kernel, which every container shares. They skip unless it
-is loaded, and the report lists them as skipped; it is not loaded for you. On Docker Desktop:
+is loaded, and the report lists them as skipped; it is not loaded for you.
+With `E2E_SKIPS=fail`, as in CI, a skip fails the run. On Docker Desktop:
 
 ```bash
 docker run --rm --privileged -v /lib/modules:/lib/modules:ro alpine modprobe nvme-tcp
