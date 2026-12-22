@@ -64,6 +64,16 @@ func (b *Bench) S3User(t *testing.T, name string) (*Bench, error) {
 	return &u, nil
 }
 
+// NewSMBPassword makes the user of S3User an SMB password.
+func (b *Bench) NewSMBPassword(ctx context.Context) error {
+	var smb struct {
+		Password string `json:"password"`
+	}
+	err := b.API(ctx, "POST", "/api/users/"+url.PathEscape(b.Creds.User)+"/smb-password", nil, &smb)
+	b.Creds.SMBPassword = smb.Password
+	return err
+}
+
 // OnShare is the bench as its user's clients see another share.
 func (b *Bench) OnShare(name string) *Bench {
 	c := *b
@@ -85,6 +95,9 @@ func (b *Bench) AWSJSON(ctx context.Context, t *testing.T, out any, args ...stri
 	got, err := b.AWS(ctx, t, append([]string{"--output", "json", "s3api"}, args...)...)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(got) == "" { // an answer with nothing in it
+		return nil
 	}
 	if err := json.Unmarshal([]byte(got), out); err != nil {
 		return fmt.Errorf("aws s3api %s: %w: %s", args[0], err, b.Redact(got))

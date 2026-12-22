@@ -178,13 +178,24 @@ const davLockBody = `<?xml version="1.0" encoding="utf-8"?>
 // dav makes a WebDAV request for a file of the share, as the share user:
 // the status and a header's value.
 func (b *Bench) dav(ctx context.Context, method, p string, body []byte, want string, hdr ...string) (int, string, error) {
+	status, h, _, err := b.davCall(ctx, method, p, body, hdr...)
+	return status, h.Get(want), err
+}
+
+// davURL is the address of a file of the share over WebDAV.
+func (b *Bench) davURL(p string) string {
 	parts := strings.Split(p, "/")
 	for i := range parts {
 		parts[i] = url.PathEscape(parts[i])
 	}
-	req, err := http.NewRequestWithContext(ctx, method, b.URL+"/dav/"+url.PathEscape(b.Creds.Share)+"/"+strings.Join(parts, "/"), bytes.NewReader(body))
+	return b.URL + "/dav/" + url.PathEscape(b.Creds.Share) + "/" + strings.Join(parts, "/")
+}
+
+// davCall is dav with the whole answer: its headers and its body.
+func (b *Bench) davCall(ctx context.Context, method, p string, body []byte, hdr ...string) (int, http.Header, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, b.davURL(p), bytes.NewReader(body))
 	if err != nil {
-		return 0, "", err
+		return 0, nil, nil, err
 	}
 	req.SetBasicAuth(b.Creds.User, b.Creds.Password)
 	for i := 0; i+1 < len(hdr); i += 2 {
@@ -193,11 +204,11 @@ func (b *Bench) dav(ctx context.Context, method, p string, body []byte, want str
 	c := &http.Client{Transport: b.api.Transport, Timeout: time.Minute} // no cookies
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, "", err
+		return 0, nil, nil, err
 	}
-	io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-	return resp.StatusCode, resp.Header.Get(want), nil
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, got, err
 }
 
 // DAVLock takes a WebDAV lock on a file of the share for ten minutes: its

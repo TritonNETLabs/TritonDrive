@@ -403,15 +403,18 @@ func (b *Bench) S3Curl(t *testing.T) Client {
 	}
 }
 
+// sftpBatch runs a batch of OpenSSH's sftp as the share user. It stops at
+// the first command that fails, unless the command starts with "-".
+func (b *Bench) sftpBatch(ctx context.Context, t *testing.T, batch string) (string, error) {
+	file := private(t, fmt.Sprintf("batch-%d", time.Now().UnixNano()), batch)
+	return b.Run(ctx, []string{"SSHPASS=" + b.Creds.Password}, "sshpass", "-e", "sftp", "-q", "-oBatchMode=no", "-oStrictHostKeyChecking=no",
+		"-oUserKnownHostsFile=/dev/null", "-oLogLevel=ERROR", "-P", "2222", "-b", file, b.Creds.User+"@"+b.Host)
+}
+
 // SFTP is OpenSSH's sftp, given the password by sshpass, one batch each
 // way.
 func (b *Bench) SFTP(t *testing.T) Client {
-	env := []string{"SSHPASS=" + b.Creds.Password}
-	sftp := func(ctx context.Context, batch string) (string, error) {
-		file := private(t, fmt.Sprintf("batch-%d", time.Now().UnixNano()), batch)
-		return b.Run(ctx, env, "sshpass", "-e", "sftp", "-q", "-oBatchMode=no", "-oStrictHostKeyChecking=no",
-			"-oUserKnownHostsFile=/dev/null", "-oLogLevel=ERROR", "-P", "2222", "-b", file, b.Creds.User+"@"+b.Host)
-	}
+	sftp := func(ctx context.Context, batch string) (string, error) { return b.sftpBatch(ctx, t, batch) }
 	q := func(s string) string { return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"` }
 	in := func(remote string) string { return "/" + b.Creds.Share + "/" + remote }
 	return Client{Protocol: "sftp", Name: "openssh",
