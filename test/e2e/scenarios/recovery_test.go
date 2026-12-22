@@ -6,7 +6,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -994,6 +997,163 @@ func TestRecoveryLevels(t *testing.T) {
 		r.Errorf("at Automatic after a restart: %+v, %v", st, err)
 	}
 	reads("NFS 4.2 reads every file, back at Automatic", r.B.NFSKernel(t, "4.2"))
+}
+
+// TestRecoveryS3Lifecycle: a bucket's lifecycle rules (ADR-0075) are applied
+// when TritonDrive starts, then daily. A versioned bucket has rules for
+// files from a date gone by, by prefix and by tag, for delete markers with
+// nothing left behind them, and ones that aren't due: a date to come, a
+// disabled rule, earlier versions and unfinished uploads after a day. A
+// bucket without versioning has one for everything. Setting them deletes
+// nothing yet; TritonDrive killed and started again, what is due goes --
+// a file written over WebDAV too -- and the rest stays, byte for byte. The
+// versioned bucket keeps what expired as earlier versions. The activity log
+// says what each run deleted. It runs before TestRecoveryFromTheClouds,
+// which loses the machine.
+func TestRecoveryS3Lifecycle(t *testing.T) {
+	r := bench.Start(t, "recovery", "lifecycle rules", "a restart")
+	ctx := r.Ctx
+	since := "&since=" + url.QueryEscape(time.Now().UTC().Add(-time.Second).Format(time.RFC3339))
+	b := newBucket(r, "expiring", "expiry-maker")
+	plain := newBucket(r, "expiring-plain", "plain-maker")
+	t.Cleanup(func() {
+		for _, name := range []string{b.name, plain.name} {
+			r.B.VolumeFiles().Remove(context.Background(), path.Join(bucketFolder, name))
+		}
+	})
+	if err := b.run("put-bucket-versioning", "--versioning-configuration", "Status=Enabled"); err != nil {
+		r.Fatalf("turning versioning on: %v", err)
+	}
+
+	// What goes, and what stays.
+	const byWebDAV, marker, upload = "logs/webdav.log", "gone/marker.txt", "data/unfinished.bin"
+	old := random(100 << 10)
+	expires := map[string]string{"logs/2019/old.log": b.put("logs/2019/old.log", old), "data/scratch.bin": b.put("data/scratch.bin", old, "--tagging", "kind=scratch")}
+	stays := map[string][]byte{"data/kept.bin": random(100 << 10), "later/report.txt": random(10 << 10), "logs.txt": random(10 << 10)}
+	first := b.put("data/kept.bin", old)
+	for key, data := range stays {
+		b.put(key, data)
+	}
+	if err := b.u.WebDAVHand().Write(ctx, byWebDAV, old); err != nil {
+		r.Fatalf("writing over WebDAV: %v", err)
+	}
+	lone := b.put(marker, old)
+	for _, args := range [][]string{{}, {"--version-id", lone}} { // a delete marker, and then nothing behind it
+		if err := b.run("delete-object", append([]string{"--key", marker}, args...)...); err != nil {
+			r.Fatalf("leaving a delete marker alone: %v", err)
+		}
+	}
+	if v, m := b.versions(marker); len(v) != 0 || len(m) != 1 {
+		r.Fatalf("%s has the versions %q and markers %q, want one marker alone", marker, v, m)
+	}
+	if err := b.run("create-multipart-upload", "--key", upload); err != nil {
+		r.Fatalf("beginning an upload: %v", err)
+	}
+	plain.put("tmp/file.txt", old)
+
+	// The rules.
+	const past, future = `"Expiration": {"Date": "2020-01-01T00:00:00Z"}`, `"Expiration": {"Date": "2099-01-01T00:00:00Z"}`
+	set := func(b s3Bucket, rules ...string) error {
+		return b.run("put-bucket-lifecycle-configuration", "--lifecycle-configuration", "file://"+r.LocalFile("rules.json", []byte(`{"Rules": [`+strings.Join(rules, ",")+`]}`)))
+	}
+	rules := []string{
+		`{"ID": "old-logs", "Status": "Enabled", "Filter": {"Prefix": "logs/"}, ` + past + `}`,
+		`{"ID": "scratch", "Status": "Enabled", "Filter": {"Tag": {"Key": "kind", "Value": "scratch"}}, ` + past + `}`,
+		`{"ID": "markers", "Status": "Enabled", "Filter": {"Prefix": "gone/"}, "Expiration": {"ExpiredObjectDeleteMarker": true}}`,
+		`{"ID": "not-yet", "Status": "Enabled", "Filter": {"Prefix": "later/"}, ` + future + `}`,
+		`{"ID": "off", "Status": "Disabled", "Filter": {"Prefix": "data/"}, ` + past + `}`,
+		`{"ID": "after-a-day", "Status": "Enabled", "Filter": {"Prefix": ""}, "NoncurrentVersionExpiration": {"NoncurrentDays": 1}, "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}`,
+	}
+	if err := set(b, rules...); err != nil {
+		r.Fatalf("setting the rules: %v", err)
+	}
+	if err := set(plain, `{"ID": "all", "Status": "Enabled", "Filter": {"Prefix": ""}, `+past+`}`); err != nil {
+		r.Fatalf("setting the other bucket's rule: %v", err)
+	}
+	wantS3(r, "a rule that moves files to other storage", set(b, `{"ID": "cold", "Status": "Enabled", "Filter": {"Prefix": ""}, "Transitions": [{"Days": 30, "StorageClass": "GLACIER"}]}`), "InvalidRequest")
+	var got struct{ Rules []struct{ ID string } }
+	if err := b.ask(&got, "get-bucket-lifecycle-configuration"); err != nil || len(got.Rules) != len(rules) || got.Rules[0].ID != "old-logs" {
+		r.Errorf("the bucket's rules: %+v %v, want the %d set", got.Rules, err, len(rules))
+	}
+	if sh, ok, err := r.B.BucketShare(ctx, b.name); err != nil || !ok || sh.LifecycleRules != len(rules) {
+		r.Errorf("the Shares page counts %d rules (%v), want %d", sh.LifecycleRules, err, len(rules))
+	}
+	for key := range expires {
+		b.wantObject("with the rules just set", key, old)
+	}
+
+	ran := func(b s3Bucket) []string {
+		t.Helper()
+		es, err := r.B.Audit(ctx, "area=shares&q="+url.QueryEscape("rules of bucket "+b.name)+since)
+		if err != nil {
+			r.Fatalf("reading the activity log: %v", err)
+		}
+		return slices.DeleteFunc(texts(es), func(text string) bool { // the rules set, and the other bucket's
+			return !strings.HasPrefix(text, "The lifecycle rules of bucket "+b.name+" ")
+		})
+	}
+	r.Measure("kill TritonDrive and start it again", 0, 0, func() (runner.Ops, error) {
+		return nil, r.B.KillAndRestart(ctx)
+	})
+	r.Measure("the rules applied after the restart", 0, 0, func() (runner.Ops, error) {
+		for deadline := time.Now().Add(2 * time.Minute); len(ran(b)) == 0 || len(ran(plain)) == 0; time.Sleep(time.Second) {
+			if time.Now().After(deadline) {
+				return nil, fmt.Errorf("two minutes after the restart the activity log has %q and %q, want a run of each bucket's rules", ran(b), ran(plain))
+			}
+		}
+		return nil, nil
+	})
+	for _, want := range []struct {
+		b    s3Bucket
+		text string
+	}{
+		{b, "The lifecycle rules of bucket expiring deleted 3 files and removed 1 delete marker."},
+		{plain, "The lifecycle rules of bucket expiring-plain deleted 1 file."},
+	} {
+		if got := ran(want.b); !slices.Equal(got, []string{want.text}) {
+			r.Errorf("the activity log: %q, want %q", got, want.text)
+		}
+	}
+
+	// Gone, and in the versioned bucket kept behind a delete marker.
+	missing := func(b s3Bucket, key string) {
+		t.Helper()
+		wantS3(r, "reading "+key+" once it expired", b.run("get-object", "--key", key, filepath.Join(r.Dir("expired"), "object")), "NoSuchKey")
+		if _, err := b.u.WebDAVHand().Read(ctx, key); !answered(err, http.StatusNotFound, "") {
+			r.Errorf("%s over WebDAV once it expired: %v, want 404", key, err)
+		}
+	}
+	for key, version := range expires {
+		missing(b, key)
+		if v, m := b.versions(key); !slices.Equal(v, []string{version}) || len(m) != 1 {
+			r.Errorf("%s once it expired has the versions %q and markers %q, want %s behind one marker", key, v, m, version)
+		}
+		b.wantObject("once it expired, by its version", key, old, "--version-id", version)
+	}
+	missing(b, byWebDAV)
+	missing(plain, "tmp/file.txt")
+	if v, m := plain.versions("tmp/file.txt"); len(v) != 0 || len(m) != 0 {
+		r.Errorf("the file expired without versioning has the versions %q and markers %q, want none", v, m)
+	}
+	if v, m := b.versions(marker); len(v) != 0 || len(m) != 0 {
+		r.Errorf("%s has the versions %q and markers %q after the run, want none", marker, v, m)
+	}
+
+	// Kept.
+	for key, data := range stays {
+		b.wantObject("after the run", key, data)
+	}
+	b.wantObject("after the run, its earlier version", "data/kept.bin", old, "--version-id", first)
+	var uploads struct{ Uploads []struct{ Key string } }
+	if err := b.ask(&uploads, "list-multipart-uploads"); err != nil || len(uploads.Uploads) != 1 || uploads.Uploads[0].Key != upload {
+		r.Errorf("the unfinished uploads after the run: %+v %v, want %s", uploads.Uploads, err, upload)
+	}
+
+	// Without rules.
+	if err := b.run("delete-bucket-lifecycle"); err != nil {
+		r.Errorf("removing the rules: %v", err)
+	}
+	wantS3(r, "reading the rules once removed", b.run("get-bucket-lifecycle-configuration"), "NoSuchLifecycleConfiguration")
 }
 
 // TestRecoveryFromTheClouds: files are written and a metadata snapshot

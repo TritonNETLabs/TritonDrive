@@ -159,6 +159,7 @@ type BucketShare struct {
 		User     string `json:"user"`
 		Writable bool   `json:"writable"`
 	} `json:"access"`
+	LifecycleRules int `json:"lifecycle_rules"`
 }
 
 // BucketShare finds a share by name; ok is false if there is none.

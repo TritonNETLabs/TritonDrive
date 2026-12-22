@@ -29,7 +29,13 @@ const bucketFolder = "/made-over-s3"
 // scenario ends.
 func placeBuckets(r *runner.Run) {
 	r.T.Helper()
-	if err := r.B.SetBucketPlace(r.Ctx, runner.BucketPlace{Volume: r.B.Creds.Volume, Folder: bucketFolder}); err != nil {
+	placeBucketsOn(r, r.B.Creds.Volume)
+}
+
+// placeBucketsOn is placeBuckets for a volume of the scenario's own.
+func placeBucketsOn(r *runner.Run, volume string) {
+	r.T.Helper()
+	if err := r.B.SetBucketPlace(r.Ctx, runner.BucketPlace{Volume: volume, Folder: bucketFolder}); err != nil {
 		r.Fatalf("choosing where buckets go: %v", err)
 	}
 	r.T.Cleanup(func() { r.B.SetBucketPlace(context.Background(), runner.BucketPlace{}) })
