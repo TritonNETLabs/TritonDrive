@@ -71,7 +71,7 @@ func TestSmokeTrafficMatchesTheClouds(t *testing.T) {
 	r.Res.Files, r.Res.Bytes = len(set.Files), set.Bytes()
 	after := now()
 	if today := time.Now().UTC().Format(time.DateOnly); today != day {
-		t.Skipf("the UTC day changed during the scenario, from %s to %s", day, today)
+		bench.Skipf(t, "the UTC day changed during the scenario, from %s to %s", day, today)
 	}
 
 	for name, c := range after.cloud {

@@ -155,6 +155,12 @@ func (b *Bench) RenameVolume(ctx context.Context, name, to string) error {
 	return b.API(ctx, "PATCH", "/api/volumes/"+url.PathEscape(name), map[string]string{"name": to}, nil)
 }
 
+// FastSaves turns a volume's faster saves on or off, as its card's How it
+// saves does (ADR-0067).
+func (b *Bench) FastSaves(ctx context.Context, name string, on bool) error {
+	return b.API(ctx, "PATCH", "/api/volumes/"+url.PathEscape(name), map[string]bool{"fast_saves": on}, nil)
+}
+
 // MakePrivate makes a volume private, as its card's Make private does.
 func (b *Bench) MakePrivate(ctx context.Context, name string) (VolumeState, error) {
 	var out VolumeState

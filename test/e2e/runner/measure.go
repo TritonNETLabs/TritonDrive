@@ -264,15 +264,22 @@ type Run struct {
 }
 
 // Start starts a scenario of a group for a client: its result goes to
-// the report when it ends, passed or failed.
+// the report when it ends: passed, failed or skipped.
 func (b *Bench) Start(t *testing.T, group, protocol, client string) *Run {
 	t.Helper()
 	r := &Run{B: b, T: t, Ctx: context.Background(), Res: Result{Scenario: t.Name(), Group: group, Protocol: protocol, Client: client}}
 	t.Cleanup(func() {
-		r.Res.Passed = !t.Failed()
-		b.Results.Add(r.Res)
+		b.Results.Finish(t, r.Res)
 	})
 	return r
+}
+
+// Skipf skips the scenario; the report says why.
+func (b *Bench) Skipf(t *testing.T, format string, args ...any) {
+	t.Helper()
+	why := b.Redact(fmt.Sprintf(format, args...))
+	b.Results.Skip(t.Name(), why)
+	t.Skip(why)
 }
 
 // Fatalf fails the scenario and ends it.

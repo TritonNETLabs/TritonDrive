@@ -21,7 +21,7 @@ import (
 // container.
 func disk(t *testing.T, b *runner.Bench, name string, size int64) *runner.Disk {
 	t.Helper()
-	runner.NeedNVMe(t)
+	b.NeedNVMe(t)
 	d, err := b.MakeDisk(context.Background(), t, name, size)
 	if err != nil {
 		t.Fatalf("making disk %s: %s", name, b.Redact(err.Error()))

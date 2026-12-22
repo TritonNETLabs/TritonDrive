@@ -45,8 +45,7 @@ func TestSmokeDataReachesTheClouds(t *testing.T) {
 	ctx := context.Background()
 	res := runner.Result{Scenario: t.Name(), Group: "smoke", Protocol: "clouds", Client: "tritond"}
 	defer func() {
-		res.Passed = !t.Failed()
-		bench.Results.Add(res)
+		bench.Results.Finish(t, res)
 	}()
 	var pool struct {
 		Accounts []struct {

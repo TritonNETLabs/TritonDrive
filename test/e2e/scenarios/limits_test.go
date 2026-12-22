@@ -209,7 +209,7 @@ func drives(r *runner.Run) []string {
 		}
 	}
 	if len(out) == 0 {
-		r.T.Skip("the topology has no Drive account")
+		r.B.Skipf(r.T, "the topology has no Drive account")
 	}
 	return out
 }

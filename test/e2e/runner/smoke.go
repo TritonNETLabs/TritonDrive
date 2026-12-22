@@ -24,8 +24,7 @@ func (b *Bench) Smoke(t *testing.T, c Client) {
 	t.Helper()
 	res := Result{Scenario: t.Name(), Group: "smoke", Protocol: c.Protocol, Client: c.Name}
 	t.Cleanup(func() {
-		res.Passed = !t.Failed()
-		b.Results.Add(res)
+		b.Results.Finish(t, res)
 	})
 	fail := func(format string, args ...any) {
 		t.Helper()

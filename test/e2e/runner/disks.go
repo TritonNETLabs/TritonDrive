@@ -26,10 +26,10 @@ const NVMePort = "4420"
 
 // NeedNVMe skips a scenario when the Docker host's kernel has no NVMe/TCP
 // client: modprobe nvme-tcp there first. It is not loaded for you.
-func NeedNVMe(t *testing.T) {
+func (b *Bench) NeedNVMe(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat("/sys/module/nvme_tcp"); err != nil {
-		t.Skip("the Docker host's kernel has no NVMe/TCP client loaded: modprobe nvme-tcp there to run disk scenarios")
+		b.Skipf(t, "the Docker host's kernel has no NVMe/TCP client loaded: modprobe nvme-tcp there to run disk scenarios")
 	}
 }
 

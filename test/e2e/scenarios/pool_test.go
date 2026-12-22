@@ -700,7 +700,7 @@ func spareDrive(r *runner.Run) string {
 			return c.Name
 		}
 	}
-	r.T.Skip("the topology has no spare Drive account")
+	r.B.Skipf(r.T, "the topology has no spare Drive account")
 	return ""
 }
 

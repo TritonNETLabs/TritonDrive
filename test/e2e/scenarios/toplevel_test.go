@@ -20,8 +20,7 @@ func TestSmokeWebDAVTopLevel(t *testing.T) {
 	ctx := context.Background()
 	res := runner.Result{Scenario: t.Name(), Group: "smoke", Protocol: "webdav", Client: "curl, rclone"}
 	defer func() {
-		res.Passed = !t.Failed()
-		bench.Results.Add(res)
+		bench.Results.Finish(t, res)
 	}()
 	fail := func(format string, args ...any) {
 		t.Helper()

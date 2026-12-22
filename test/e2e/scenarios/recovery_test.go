@@ -191,25 +191,50 @@ func TestRecoveryPrivateVolumeAfterARestart(t *testing.T) {
 }
 
 // TestRecoverySyncedSmallWritesSurviveAKill: four writers, as a database's,
-// write 4 KiB at random places in one file over NFS 3, each write synced.
-// TritonDrive keeps such writes in its write log and merges them into the
-// file's blocks a second later (ADR-0054). It is killed straight after the
-// last write, before that merge, and started again. It takes the writes
-// back from its log: fio reads back every write it was told was stable,
-// over NFS 3 at once and over NFS 4.2 once they are merged. It runs before
-// the machine is lost.
+// write 4 KiB at random places in one file over NFS 3, each write synced,
+// on a volume with faster saves (ADR-0067). TritonDrive keeps such writes
+// in its write log and merges them into the file's blocks a second later
+// (ADR-0054). It is killed straight after the last write, before that
+// merge, and started again. It takes the writes back from its log: fio
+// reads back every write it was told was stable, over NFS 3 at once and
+// over NFS 4.2 once they are merged. It runs before the machine is lost.
 func TestRecoverySyncedSmallWritesSurviveAKill(t *testing.T) {
 	r := bench.Start(t, "recovery", "synced small writes", "a kill")
-	ctx := r.Ctx
+	if err := r.B.FastSaves(r.Ctx, r.B.Creds.Volume, true); err != nil {
+		r.Fatalf("turning on faster saves: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := bench.FastSaves(context.Background(), bench.Creds.Volume, false); err != nil {
+			t.Errorf("turning faster saves off again: %v", err)
+		}
+	})
+	syncedWritesThroughAKill(r, "synced", bench.Size(2<<20), true)
+}
+
+// TestRecoverySyncedWritesWaitForTheClouds: the same on a volume as made,
+// without faster saves: each synced write returns once it is in the
+// accounts (ADR-0067), so nothing is left in the write log for TritonDrive
+// to take back, and every write is there after the kill. Each write stores
+// its block of the file again, so there are fewer of them.
+func TestRecoverySyncedWritesWaitForTheClouds(t *testing.T) {
+	r := bench.Start(t, "recovery", "synced small writes, no faster saves", "a kill")
+	syncedWritesThroughAKill(r, "synced-clouds", bench.Size(128<<10), false)
+}
+
+// syncedWritesThroughAKill is the synced small writes scenarios' work, in
+// recovery/<folder>: each of the four writers writes that many bytes. With
+// logged, the kill must find writes in the write log; without, none.
+func syncedWritesThroughAKill(r *runner.Run, folder string, writes int64, logged bool) {
+	t, ctx := r.T, r.Ctx
+	t.Helper()
 	// fio's verify_only reads back each job's writes, in the same random
 	// order, and checks the header fio wrote in each: its place and a hash.
 	const jobs, region = 4, 16 << 20
-	writes := bench.Size(2 << 20)
 	job := filepath.Join(r.Dir("fio"), "synced.fio")
 	// fio runs the job file on a client's mount; jobOn writes it for one.
 	jobOn := func(dir string) {
 		r.T.Helper()
-		work := filepath.Join(dir, "recovery", "synced")
+		work := filepath.Join(dir, "recovery", folder)
 		if err := os.MkdirAll(work, 0o755); err != nil {
 			r.Fatalf("%v", err)
 		}
@@ -241,12 +266,12 @@ func TestRecoverySyncedSmallWritesSurviveAKill(t *testing.T) {
 	// (through the web app) see it.
 	sized := func(when string) {
 		r.T.Helper()
-		fi, err := os.Stat(filepath.Join(dir, "recovery", "synced", "synced.data"))
+		fi, err := os.Stat(filepath.Join(dir, "recovery", folder, "synced.data"))
 		var mounted int64
 		if err == nil {
 			mounted = fi.Size()
 		}
-		got, derr := r.B.Download(ctx, r.B.Creds.Folder+"/recovery/synced/synced.data")
+		got, derr := r.B.Download(ctx, r.B.Creds.Folder+"/recovery/"+folder+"/synced.data")
 		r.Record(runner.Measure{What: fmt.Sprintf("%s: %d bytes over NFS 3 (%v), %d through the web app (%v)", when, mounted, err, len(got), derr)})
 		if err != nil || derr != nil || mounted != jobs*region || len(got) != jobs*region {
 			r.Errorf("%s: the file is %d bytes over NFS 3 (%v) and %d through the web app (%v); want %d", when, mounted, err, len(got), derr, jobs*region)
@@ -272,7 +297,9 @@ func TestRecoverySyncedSmallWritesSurviveAKill(t *testing.T) {
 	switch {
 	case err != nil:
 		r.Errorf("the write log's figures: %v", err)
-	case took <= 0:
+	case !logged && took != 0:
+		r.Errorf("%.0f bytes taken back from the write log on a volume without faster saves: its saves returned before they were in the accounts", took)
+	case logged && took <= 0:
 		r.Errorf("nothing taken back from the write log: the writes were merged before the kill, so the scenario proves nothing")
 	case dropped != 0:
 		r.Errorf("%.0f records of the write log dropped at the start; want none", dropped)
@@ -296,7 +323,7 @@ func TestRecoverySyncedSmallWritesSurviveAKill(t *testing.T) {
 	})
 }
 
-// syncedJob is TestRecoverySyncedSmallWritesSurviveAKill's fio job: jobs
+// syncedJob is syncedWritesThroughAKill's fio job: jobs
 // writers, each in its own part of one file, writing 4 KiB at random
 // places, every write stable (O_SYNC) before the next, and each place
 // written once. fio checks what it wrote only in the run FIO_DO_VERIFY=1
@@ -404,7 +431,7 @@ func TestRecoveryDiskFlushedWritesSurviveAKill(t *testing.T) {
 func TestRecoveryDiskOnALockedVolume(t *testing.T) {
 	r := bench.Start(t, "recovery", "disk", "a locked volume")
 	ctx := r.Ctx
-	runner.NeedNVMe(t)
+	r.B.NeedNVMe(t)
 	p, err := r.B.PrivateVolume(ctx, "vault", profile)
 	if err != nil {
 		r.Fatalf("the private volume: %v", err)

@@ -3,6 +3,7 @@ package runner
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -24,6 +26,9 @@ type Result struct {
 	// Profile is the clouds' conditions, when the scenario set them.
 	Profile string `json:"profile,omitempty"`
 	Passed  bool   `json:"passed"`
+	// Skipped says why the scenario did not run, when it did not: it then
+	// neither passed nor failed.
+	Skipped string `json:"skipped,omitempty"`
 	Error   string `json:"error,omitempty"`
 	// The smoke scenarios' figures.
 	Files int   `json:"files,omitempty"`
@@ -64,8 +69,11 @@ func machine() Machine {
 
 // Results are a run's results, written to its report directory.
 type Results struct {
-	mu       sync.Mutex
-	dir      string    // written to after each scenario, if set
+	mu  sync.Mutex
+	dir string // written to after each scenario, if set
+	// skips are the reasons given to Skip, by scenario, until the
+	// scenario's result is added.
+	skips    map[string]string
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished"`
 	Profile  string    `json:"profile"`
@@ -93,12 +101,40 @@ func (r *Results) Add(res Result) {
 	}
 }
 
+// Skip notes why a scenario is about to be skipped. A scenario skipped
+// before its result was started is in the report too.
+func (r *Results) Skip(scenario, why string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.skips == nil {
+		r.skips = map[string]string{}
+	}
+	r.skips[scenario] = why
+}
+
+// Finish adds a scenario's result as it ends: passed, failed, or skipped
+// and why.
+func (r *Results) Finish(t testing.TB, res Result) {
+	res.Passed = !t.Failed() && !t.Skipped()
+	r.mu.Lock()
+	why, noted := r.skips[res.Scenario]
+	delete(r.skips, res.Scenario)
+	r.mu.Unlock()
+	if t.Skipped() && !t.Failed() {
+		if !noted {
+			why = "no reason given"
+		}
+		res.Skipped = why
+	}
+	r.Add(res)
+}
+
 // Failed reports whether any scenario failed.
 func (r *Results) Failed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, x := range r.Results {
-		if !x.Passed {
+		if !x.Passed && x.Skipped == "" {
 			return true
 		}
 	}
@@ -121,6 +157,11 @@ var groups = []string{"smoke", "large file", "small files", "cloud profiles", "f
 func (r *Results) Write(dir string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	// Scenarios skipped before they started a result.
+	for _, name := range slices.Sorted(maps.Keys(r.skips)) {
+		r.Results = append(r.Results, Result{Scenario: name, Skipped: r.skips[name]})
+	}
+	r.skips = nil
 	return r.write(dir)
 }
 
@@ -141,15 +182,21 @@ func (r *Results) write(dir string) error {
 		return err
 	}
 	var b strings.Builder
-	passed := 0
+	passed, skipped := 0, 0
 	for _, x := range r.Results {
-		if x.Passed {
+		switch {
+		case x.Passed:
 			passed++
+		case x.Skipped != "":
+			skipped++
 		}
 	}
 	fmt.Fprintf(&b, "# End-to-end run %s\n\n", filepath.Base(dir))
 	fmt.Fprintf(&b, "%d of %d scenarios passed, in %s. Redundancy profile: %s.", passed, len(r.Results),
 		r.Finished.Sub(r.Started).Round(time.Second), r.Profile)
+	if skipped > 0 {
+		fmt.Fprintf(&b, " **%d skipped.**", skipped)
+	}
 	if r.Scale != 1 {
 		fmt.Fprintf(&b, " Scale %g.", r.Scale)
 	}
@@ -196,7 +243,7 @@ func (r *Results) write(dir string) error {
 		b.WriteString("| Scenario | Client | Result | Measure | Data | Time | MiB/s | Files/s | p50 | p95 | p99 | Cloud requests | Deletes | Up | Down |\n")
 		b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 		for _, x := range byGroup[g] {
-			client := x.Protocol + " " + x.Client
+			client := strings.TrimSpace(x.Protocol + " " + x.Client)
 			if x.Profile != "" {
 				client += " (" + x.Profile + ")"
 			}
@@ -211,6 +258,11 @@ func (r *Results) write(dir string) error {
 				fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", name, cl, st, m.What, data(m),
 					secs(m.Seconds), rate(m), filesPerSec(m), ms(m.P50), ms(m.P95), ms(m.P99), usage(m.Usage))
 			}
+		}
+	}
+	for _, x := range results {
+		if x.Skipped != "" {
+			fmt.Fprintf(&b, "\n**%s** was skipped: %s\n", x.Scenario, strings.TrimSpace(x.Skipped))
 		}
 	}
 	for _, x := range results {
@@ -298,6 +350,9 @@ func round(f float64) float64 {
 func status(x Result) string {
 	if x.Passed {
 		return "passed"
+	}
+	if x.Skipped != "" {
+		return "skipped"
 	}
 	return "**failed**"
 }
