@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -159,7 +160,9 @@ type BucketShare struct {
 		User     string `json:"user"`
 		Writable bool   `json:"writable"`
 	} `json:"access"`
-	LifecycleRules int `json:"lifecycle_rules"`
+	LifecycleRules int  `json:"lifecycle_rules"`
+	Policy         bool `json:"policy"`
+	Public         bool `json:"public"`
 }
 
 // BucketShare finds a share by name; ok is false if there is none.
@@ -217,6 +220,32 @@ func (p Page) send(ctx context.Context, method, u string, h http.Header) (int, h
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header, body, err
+}
+
+// SetPublicBuckets lets bucket policies open their buckets to anyone, or
+// no longer, as Settings, S3 buckets does.
+func (b *Bench) SetPublicBuckets(ctx context.Context, on bool) error {
+	return b.API(ctx, "PUT", "/api/settings/public-buckets", map[string]bool{"on": on}, nil)
+}
+
+// S3Unsigned sends an S3 request with no key, as anyone who reaches the
+// port can: p is a bucket and key, with a query if any. hdr is headers and
+// their values, in pairs.
+func (b *Bench) S3Unsigned(ctx context.Context, method, p string, body []byte, hdr ...string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(b.Creds.S3Endpoint, "/")+"/"+p, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	for i := 0; i+1 < len(hdr); i += 2 {
+		req.Header.Set(hdr[i], hdr[i+1])
+	}
+	resp, err := (&http.Client{Transport: b.api.Transport, Timeout: time.Minute}).Do(req) // no cookies
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, got, err
 }
 
 // LocalFile writes a file for a client to send, and returns its path.

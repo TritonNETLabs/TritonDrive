@@ -293,6 +293,8 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeS3Versioning` (`versions_test.go`) | A bucket's versions (ADR-0073): an object written over keeps the version before it, and one deleted leaves a delete marker and is gone from the web app. The versions are listed, and an old one reads byte for byte. Deleting the marker brings the object back; copying an old version over it restores that one. A change over WebDAV or SMB keeps no version and leaves the older ones as they were. The bucket is deleted only once its versions are |
 | `TestSmokeS3ObjectLock` (`versions_test.go`) | Object Lock (ADR-0074): a file with a governance retention and one with a legal hold read right over SMB, NFS 4.2, NFS 3, WebDAV, SFTP and the web app, and can't be written, renamed or deleted there, nor by an administrator, nor their folder deleted; a file beside them can. Over S3 a locked version isn't deleted, and writing its key adds a version. A hold released, a retention ended and one an administrator lifts let the file go |
 | `TestSmokeS3ObjectLockAdmin` (`versions_test.go`) | What an administrator can do about locks (ADR-0074), on a volume of its own. Over S3 a governance retention isn't shortened or bypassed, and lengthens; only an administrator lifts it, and a legal hold stays. A snapshot is restored beside a locked file, not over it, its folder or its volume. A compliance retention isn't lifted, shortened or made governance, and keeps the bucket from being deleted or leading elsewhere; the file's folder moved out, it keeps the volume, until it ends 45 s on |
+| `TestSmokeS3BucketPolicy` (`policies_test.go`) | Bucket policies (ADR-0076), set by a bucket's maker, not another writer; ones naming nobody, an access key or another bucket are refused. A policy keeps a writer from deleting, one by one or many at once, everyone from a folder, by presigned address and copy too, and everyone outside a network or without HTTPS; the maker can still remove it. One that allows lets a reader read tags, and nobody do more than their share. WebDAV takes no notice of it, and it stays through a change on the Shares page |
+| `TestSmokeS3PublicBucket` (`policies_test.go`) | A bucket anyone reads (ADR-0076): refused until an administrator turns public buckets on, and for more than reading. With no key, what the policy allows reads byte for byte, whole, in part and with the AWS CLI; the rest, listing, writing, deleting and other buckets are refused. It reads as who set the policy: with their access gone it stops, and with the switch off at once |
 | `TestSmokeCopiesShareBlocks` (`copies_test.go`) | Copies (ADR-0062): a 24 MiB file in the clouds is copied by the web app as an administrator and as the share's user, with WebDAV's `COPY` and with S3's `CopyObject`, and a folder once. The clouds take next to nothing for 100 MiB of copies (cloudsim's counters); every copy reads back over WebDAV; a copy changed leaves the file as it was |
 | `TestSmokeCopyToVolume` (`copies_test.go`) | A folder copied to another volume in the background ends done, with every file and byte counted, and reads back byte for byte over WebDAV from that volume's share |
 | `TestSmokeThumbnails` (`copies_test.go`) | Thumbnails of a JPEG and a PNG at most 256 pixels a side, in their shape, for an administrator and the share's user; none for a text file (404 `no_thumbnail`); a picture changed gets a new one |
@@ -328,8 +330,9 @@ WebDAV, or byte for byte against what it sent.
 **Buckets made over S3** (`buckets_test.go`; ADR-0072) go in a folder of
 the bench volume apart from its shares. Each scenario makes its own users,
 with S3 keys of their own, and removes them, its buckets and the setting
-when done. The versions and Object Lock scenarios (`versions_test.go`) do
-the same. Nobody can lift a compliance retention, so only
+when done. The versions and Object Lock scenarios (`versions_test.go`) and
+the policies' (`policies_test.go`) do the same; the latter turn public
+buckets on, and off again. Nobody can lift a compliance retention, so only
 `TestSmokeS3ObjectLockAdmin` sets one, of 45 s, on a volume of its own,
 and waits it out.
 
