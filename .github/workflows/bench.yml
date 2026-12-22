@@ -41,15 +41,11 @@ jobs:
           persist-credentials: false
       # The client container mounts shares with the runner's kernel.
       - name: Load the kernel modules for the bench's clients
-        run: |
-          sudo modprobe fuse
-          for m in cifs nfs nfsv3 nfsv4; do
-            sudo modprobe "$m" || echo "::warning::No $m module: its scenarios will fail."
-          done
-          sudo modprobe nvme-tcp || echo "::notice::No nvme-tcp module: the disk scenarios skip themselves."
+        run: sh test/modules.sh fuse cifs nfs nfsv3 nfsv4 nvme-tcp
       - name: Run the ${{ matrix.suite }} suite
         env:
           SUITE: ${{ matrix.suite }}
+          E2E_SKIPS: fail
         run: sh test/e2e/run.sh "$SUITE"
       - name: Add the report to the run's summary
         if: always()

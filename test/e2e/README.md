@@ -288,6 +288,8 @@ cache. Mounts are unmounted between writing and reading.
 | `TestSmokeTrashAndRestore` (`files_test.go`) | The web app's file browser (ADR-0060): an upload over a file is refused (409 `exists`), then replaces it or keeps both. Deleted, a file leaves WebDAV's listing for the trash, with the replaced one; restored, each is back, the second as "report (3).txt", as WebDAV reads them. The share's user sees what an administrator deleted in the share, not who; restores a folder with its file; deletes a file forever |
 | `TestSmokeUploadResumed` (`files_test.go`) | A 20 MiB file in 8 MiB pieces: a piece sent twice is refused (409 `offset`), finishing early too (409 `incomplete`). The connection drops 3 MiB into a piece; the upload says what it kept and goes on from there. WebDAV reads every byte sent. A cancelled upload is gone |
 | `TestSmokePublicLinks` (`links_test.go`) | Public links (ADR-0061): off, none is made; on, none in a share that doesn't allow them. The share's user links a folder: someone with no account lists it, downloads a file in two ranges and the folder as a zip, byte for byte, and the downloads are counted; nothing changes through it. An administrator links a file with a password: refused without it and with a wrong one, sent with it, to that browser only. The link's page isn't indexed. It expires; links off stop it, on bring it back; a file in the trash and a removed link open nothing |
+| `TestSmokeS3BucketsMade` (`buckets_test.go`) | Buckets made over S3 (ADR-0072): refused until an administrator picks a volume, and for a user they don't let. The AWS CLI and rclone each make one: a share on a new folder, its maker's alone. A name taken, by them or another user, a folder already there and a bad name are refused. Only the maker deletes a bucket, and only empty, its folder with it; a share made on the Shares page isn't its user's to delete. The activity log has each |
+| `TestSmokeS3TagsAndCORS` (`buckets_test.go`) | An object's tags (ADR-0072), given with an upload and a multipart upload, counted, replaced and deleted; copies keep them or take their own; a change over WebDAV keeps them, an S3 write doesn't; a read-only user neither reads nor changes them. A bucket's tags and CORS rules are its maker's to change, not another writer's, and stay through a change on the Shares page. A web page's preflight is answered as the rules say, and the page reads a presigned address |
 | `TestSmokeCopiesShareBlocks` (`copies_test.go`) | Copies (ADR-0062): a 24 MiB file in the clouds is copied by the web app as an administrator and as the share's user, with WebDAV's `COPY` and with S3's `CopyObject`, and a folder once. The clouds take next to nothing for 100 MiB of copies (cloudsim's counters); every copy reads back over WebDAV; a copy changed leaves the file as it was |
 | `TestSmokeCopyToVolume` (`copies_test.go`) | A folder copied to another volume in the background ends done, with every file and byte counted, and reads back byte for byte over WebDAV from that volume's share |
 | `TestSmokeThumbnails` (`copies_test.go`) | Thumbnails of a JPEG and a PNG at most 256 pixels a side, in their shape, for an administrator and the share's user; none for a text file (404 `no_thumbnail`); a picture changed gets a new one |
@@ -319,6 +321,11 @@ are left out.
 own in the bench share, as the administrator and as the share's user.
 Each scenario checks what the web app did from another side: over
 WebDAV, or byte for byte against what it sent.
+
+**Buckets made over S3** (`buckets_test.go`; ADR-0072) go in a folder of
+the bench volume apart from its shares. Each scenario makes its own users,
+with S3 keys of their own, and removes them, its buckets and the setting
+when done.
 
 **Public links** (`links_test.go`; ADR-0061) make a share of their own and
 turn links on, and turn them off and remove the share when done. The

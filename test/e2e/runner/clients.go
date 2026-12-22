@@ -520,9 +520,7 @@ func (b *Bench) SFTPRclone(t *testing.T) Client {
 
 // S3Rclone is rclone's S3 backend.
 func (b *Bench) S3Rclone(t *testing.T) Client {
-	return b.rclone("s3", []string{"RCLONE_CONFIG_TD_TYPE=s3", "RCLONE_CONFIG_TD_PROVIDER=Other",
-		"RCLONE_CONFIG_TD_ENDPOINT=" + b.Creds.S3Endpoint, "RCLONE_CONFIG_TD_REGION=us-east-1", "RCLONE_CONFIG_TD_FORCE_PATH_STYLE=true",
-		"RCLONE_CONFIG_TD_ACCESS_KEY_ID=" + b.Creds.S3AccessKey, "RCLONE_CONFIG_TD_SECRET_ACCESS_KEY=" + b.Creds.S3SecretKey}, b.Creds.Share)
+	return b.rclone("s3", b.s3RcloneEnv(), b.Creds.Share)
 }
 
 // mounted is a client that mounts the share with mount(8). The runner
@@ -697,12 +695,7 @@ var smbLine = regexp.MustCompile(`^  (.+?)\s+[A-Z]*\s+\d+\s+[A-Z][a-z]{2} [A-Z][
 
 // S3AWSCLI is the AWS CLI, path-style, copying the folder each way.
 func (b *Bench) S3AWSCLI(t *testing.T) Client {
-	config := private(t, "aws-config", "[default]\nregion = us-east-1\ns3 =\n    addressing_style = path\n")
-	env := []string{"AWS_ACCESS_KEY_ID=" + b.Creds.S3AccessKey, "AWS_SECRET_ACCESS_KEY=" + b.Creds.S3SecretKey,
-		"AWS_CONFIG_FILE=" + config, "AWS_SHARED_CREDENTIALS_FILE=/dev/null", "AWS_EC2_METADATA_DISABLED=true"}
-	aws := func(ctx context.Context, args ...string) (string, error) {
-		return b.Run(ctx, env, "aws", append([]string{"--endpoint-url", b.Creds.S3Endpoint}, args...)...)
-	}
+	aws := func(ctx context.Context, args ...string) (string, error) { return b.AWS(ctx, t, args...) }
 	bucket := "s3://" + b.Creds.Share + "/"
 	return Client{Protocol: "s3", Name: "awscli",
 		Put: func(ctx context.Context, j Job) (Ops, error) {

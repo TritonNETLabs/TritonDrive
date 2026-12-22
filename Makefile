@@ -105,6 +105,10 @@ run: ## Build and run a node at http://localhost:8080 (docker compose)
 e2e-smoke: ## End-to-end bench, smoke run: every protocol against cloudsim (test/e2e)
 	sh test/e2e/run.sh smoke
 
+.PHONY: e2e-files
+e2e-files: ## End-to-end bench, files run: files written over one protocol and read over the others
+	sh test/e2e/run.sh files
+
 .PHONY: e2e-speed
 e2e-speed: ## End-to-end bench, speed run: every client, cold and warm, cloud profiles, fio, browsing (under two hours)
 	sh test/e2e/run.sh speed
