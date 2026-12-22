@@ -65,9 +65,10 @@ conditions, outages and data
 faults on demand), and real clients over every protocol, in a Go module of
 its own that never imports TritonDrive's code. `make e2e-smoke` (or
 `sh test/e2e/run.sh`) runs it and writes a report to `test/e2e/reports/`.
-`make e2e-speed` measures: large and small files through every client,
-cold and warm, under cloud profiles, fio, browsing, files crossing
-protocols, and many clients at once, under two hours (`E2E_SCALE=0.05` for a
+`make e2e-files` writes and changes files over one protocol and reads them,
+every byte, over the others. `make e2e-speed` measures: large and small files through every client,
+cold and warm, under cloud profiles, fio, browsing,
+and many clients at once, under two hours (`E2E_SCALE=0.05` for a
 quick run); `test/e2e/baselines/` keeps a run's figures.
 `make e2e-pool` fills four Drive accounts and checks rebalancing and the
 daily limits: after adding an account, after an account grows, pausing at

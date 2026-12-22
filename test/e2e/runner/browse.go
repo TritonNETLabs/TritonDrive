@@ -16,8 +16,8 @@ import (
 )
 
 // The browsing scenarios (PLAN.md, phase 3): listing folders, walking a
-// tree, opening the first bytes of many files, and how long a file written
-// over one protocol takes to show over another.
+// tree and opening the first bytes of many files. And, for the files suite,
+// a file written over one protocol read over the others.
 
 // fixture makes a folder of files the browsing scenarios share: through
 // an NFS mount, then a marker naming what it holds, under browse/made. A

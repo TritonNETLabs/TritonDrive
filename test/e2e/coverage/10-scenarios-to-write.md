@@ -643,7 +643,7 @@ Hours long; by hand or nightly.
 | Scenario | Closes | Detail |
 | --- | --- | --- |
 | `TestSpeedFiguresMatchTheLine` | ACC-40 | [05](05-pool-accounts-encryption.md) |
-| `TestSpeedRereadNFS41Kernel` | NFS-66 | [01](01-smb-nfs.md) |
+| `TestAcrossRereadNFS41Kernel` | NFS-66 | [01](01-smb-nfs.md) |
 | `TestSpeedSmallCache` | POOL-104 | [05](05-pool-accounts-encryption.md) |
 
 ## 10.14 A new `browser` suite

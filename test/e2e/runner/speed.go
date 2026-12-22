@@ -169,7 +169,7 @@ const (
 	SmallFileCount    = 10000
 	SmallFileSize     = 20 << 10
 	ProfileSmallCount = 2000
-	RereadCount       = 2000
+	RereadCount       = 200
 	ManyFileSize      = 16 << 20
 	ThumbFiles        = 300
 	ThumbFileSize     = 3 << 20

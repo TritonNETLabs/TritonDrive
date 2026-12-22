@@ -12,6 +12,7 @@ Docker is all it needs. From the repository root:
 
 ```bash
 make e2e-smoke            # or: sh test/e2e/run.sh smoke
+make e2e-files            # or: sh test/e2e/run.sh files
 make e2e-speed            # or: sh test/e2e/run.sh speed
 make e2e-pool             # or: sh test/e2e/run.sh pool
 make e2e-losses           # or: sh test/e2e/run.sh losses
@@ -26,12 +27,15 @@ make e2e-conformance      # or: sh test/e2e/run.sh conformance
   administrator would -- and runs the
   scenarios from the client container. A few minutes. GitHub Actions runs
   it on every push and pull request, and a push to `master` is released
-  only if it passes (`docs/operations/releasing.md`); the other suites
-  but speed run there weekly.
+  only if it passes (`docs/operations/releasing.md`), as with files; the
+  other suites but speed run there weekly.
+- **files** runs the smoke bench with files used over several protocols at
+  once: written or changed over one, and read right, every byte, over the
+  others. A few minutes. It runs on every push too.
 - **speed** does the same with the speed topology and runs the speed and
   browsing scenarios: large and small files through every client, cold and
   warm, under cloud profiles; fio on the mounts; listing, walking and
-  thumbnailing; files crossing protocols; many clients at once. About an
+  thumbnailing; many clients at once. About an
   hour; `E2E_SCALE=0.05` makes it a few minutes.
 - **pool** runs the pool scenarios on the pool topology: rebalancing after
   an account is added or grows, within daily limits, and automatically
@@ -85,7 +89,7 @@ E2E_PATTERN=NFS sh test/e2e/run.sh        # only scenarios matching NFS
 E2E_SKIP=SMB sh test/e2e/run.sh speed     # all but those matching SMB
 E2E_SCALE=0.05 sh test/e2e/run.sh speed   # files and counts at 5%, for a quick run
 E2E_KEEP=1 sh test/e2e/run.sh             # leave the bench running afterwards
-E2E_NFS_DELEGATIONS=off sh test/e2e/run.sh speed  # without NFSv4 read delegations, to compare
+E2E_NFS_DELEGATIONS=off sh test/e2e/run.sh files  # without NFSv4 read delegations, to compare
 E2E_WRITE_LOG=off sh test/e2e/run.sh speed        # without the write log for small synced writes, to compare
 E2E_TOPOLOGY=mine sh test/e2e/run.sh      # topologies/mine.yaml instead of the suite's
 E2E_SUBNET=10.99.0.0/24 sh test/e2e/run.sh  # if 172.30.231.0/24 is taken
@@ -377,13 +381,19 @@ NFS 4.2, 4.1 and 3 with the kernel; S3 with the AWS CLI and rclone.
 | `TestSpeedRegionalNFS42Kernel`, `TestSpeedFarNFS42Kernel`, `TestSpeedCappedNFS42Kernel` | The 1 GiB file and 2,000 small files with every cloud account 50 ms away, 200 ms away, or 50 ms away with 20 Mbit/s up and 100 Mbit/s down each |
 | `TestSpeedFio<Mount>`: SMB kernel, NFS 4.2, 4.1, 3, NVMe kernel (ext4 on a disk) | fio, direct I/O: sequential 1 MiB writes and reads, random 4 KiB reads, random 4 KiB reads and writes mixed 70/30, 30 s each |
 | `TestSpeedManyClients` | NFS 4.2 and 3, SMB, davfs2, S3 (rclone) and the web app at once, four files at a time each: each one's speed and all together, writing and then reading cold |
-| `TestSpeedRereadNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 2,000 files of 20 KiB written over the web app, then read four times on one mount kept mounted; half changed over the web app, and all read again, every byte checked. NFS 4.2 reads them again under read delegations, without asking (ADR-0043); a run with `E2E_NFS_DELEGATIONS=off` has it without, to compare. NFSv3 has no delegations; SMB clients cache under leases on this share |
 | `TestSpeedLargeFileSMBKernelUncached`, `TestSpeedFioSMBKernelUncached` | The 1 GiB file and fio over SMB on the `crossed` share, which SMB clients may not cache, as new shares are (ADR-0036): what turning caching off costs, beside the main share's figures |
 
 The main share lets SMB clients cache, as shares did before ADR-0036, so
 its SMB figures compare with earlier runs'.
 
-**Browsing** (`browse_test.go`, the same bench). The folders listed and
+**Files over several protocols** (`across_test.go`, the files suite).
+
+| Scenarios | What |
+| --- | --- |
+| `TestAcrossFrom<Client>`: the web app, WebDAV curl, SFTP, SMB kernel, NFS 4.2, S3 curl | A file written with one, then written again, and how long until each of the other five reads it whole. SMB and NFS readers keep the folder mounted and listed, as an open folder window does. They use the `crossed` share, which SMB clients may not cache, as an administrator sets up a share edited over several protocols at once (ADR-0028) |
+| `TestAcrossRereadNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 200 files of 20 KiB written over the web app, then read four times on one mount kept mounted; half changed over the web app, and all read again, every byte checked. NFS 4.2 reads them again under read delegations, without asking (ADR-0043); a run with `E2E_NFS_DELEGATIONS=off` has it without, to compare. NFSv3 has no delegations; SMB clients cache under leases on this share |
+
+**Browsing** (`browse_test.go`, the speed suite's bench). The folders listed and
 walked are empty files, made once a run through NFS and shared; a marker
 under `browse/made` says a folder is complete.
 
@@ -392,7 +402,6 @@ under `browse/made` says a folder is complete.
 | `TestBrowseListings<Client>`, the thirteen, and `TestBrowseListingsWebAppUser` | Folders of 100, 1,000 and 10,000 files listed, from a fresh mount for a mount, with each file's details as a file browser asks |
 | `TestBrowseTreeWalkNFS42Kernel`, `...NFS3Kernel`, `...SMBKernel` | 100 folders of 1,000 files: `find`, `ls -lR`, `rsync --dry-run` |
 | `TestBrowseThumbnails<Client>`: NFS 4.2, SMB kernel, WebDAV curl, S3 curl, the web app | The first 64 KiB of 300 photos of 3 MiB, cold, again and a third time: a first read fetches only the frames it needs and keeps nothing, a second fetches and keeps the block (ADR-0034) |
-| `TestBrowseAcrossFrom<Client>`: the web app, WebDAV curl, SFTP, SMB kernel, NFS 4.2, S3 curl | A file written with one, then written again, and how long until each of the other five reads it whole. SMB and NFS readers keep the folder mounted and listed, as an open folder window does. They use the `crossed` share, which SMB clients may not cache, as an administrator sets up a share edited over several protocols at once (ADR-0028) |
 
 On the `bench` share, where SMB clients may cache, Linux's SMB client never
 sees a file changed over another protocol while it reads the file again

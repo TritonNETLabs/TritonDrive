@@ -573,6 +573,7 @@ docker compose -f build/docker/compose.test.yaml run --rm test \
   go test -race -count=1 -v ./src/internal/blockstore/...                 # Layer 1 only
 docker compose -f deployments/compose.yaml up --build                    # run a node on :8080
 sh test/e2e/run.sh smoke                                                 # the end-to-end bench (make e2e-smoke)
+sh test/e2e/run.sh files                                                 # files written over one protocol, read over the others (make e2e-files)
 E2E_SCALE=0.05 sh test/e2e/run.sh speed                                  # speed and browsing, quick (make e2e-speed: under two hours)
 sh test/e2e/run.sh pool                                                  # rebalancing and daily limits on Drive accounts that fill up (make e2e-pool: about five minutes)
 sh test/e2e/run.sh k8s                                                   # the CSI driver in a kind cluster (make e2e-k8s: about ten minutes)
@@ -600,7 +601,7 @@ CI is the *Test and release* workflow (`.github/workflows/ci.yml`). Its
 jobs run at once: `make check` split up (format and vet; the unit tests
 in four parts with `make test-part PART=<n> PARTS=4`, part 1 being
 `./src/internal/server/...`; `test-writelog`; `csi-test`), the `shares`
-and `web` services, the bench's smoke suite, and the runtime images
+and `web` services, the bench's smoke and files suites, and the runtime images
 (`runtime`, and `runtime-smb` with tags ending in `-smb`), each built for
 linux/amd64 and linux/arm64 and smoke-tested. Every push to `master` that
 passes is a release: the *Release* job publishes the images from the build

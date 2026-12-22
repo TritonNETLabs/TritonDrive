@@ -100,17 +100,16 @@ built image with real clouds under it.
 
 The gaps that are not one missing scenario but a shape in the coverage.
 
-1. **The cross-protocol checks run in no workflow.** `run.sh` gives
-   `TestBrowseAcrossFrom*` (a file written with one client, read with the
-   other five) and `TestSpeedReread*` to the speed suite, which CI and the
-   weekly bench leave out. On a schedule, NFS 3 and NFS 4.1 meet no protocol
-   but the web app. So do every ranged read over WebDAV and S3, every listing,
-   davfs2, rclone over WebDAV and SFTP, and S3 multipart uploads.
-2. **A scenario that skips is reported as passed.** `Bench.Start` records
-   `Passed = !t.Failed()` (`runner/measure.go`), and a skip is not a failure.
-   Without `nvme-tcp` in the host's kernel `TestSmokeDiskOneMachineAtATime`
-   shows as passed and `TestSmokeNVMeKernel` is missing from the report. CI
-   notes a missing module and goes on. The `disks` compose service is in no CI
+1. **The cross-protocol checks ran in no workflow.** *Fixed 2026-12-22:*
+   `TestAcrossFrom*` (a file written with one client, read with the other
+   five) and `TestAcrossReread*` are the files suite, which runs on every
+   push. Still by hand only, in the speed suite: every ranged read over
+   WebDAV and S3, every listing, davfs2, rclone over WebDAV and SFTP, and S3
+   multipart uploads.
+2. **A scenario that skipped was reported as passed.** *Fixed 2026-12-22:*
+   the report lists it as skipped, and why (`Results.Finish`,
+   `runner/report.go`). A skip still fails no CI run: CI notes a missing
+   `nvme-tcp` module and goes on, and the `disks` compose service is in no CI
    job.
 3. **No real client renames, truncates, appends or deletes.** Over SMB, NFS,
    SFTP and S3 the bench writes whole files, reads them, lists them. Renames,
@@ -181,8 +180,8 @@ Small changes to the bench and CI, before any new scenario.
 
 | # | Change | Why |
 | --- | --- | --- |
-| 0.1 | Record a skipped scenario as skipped in the report; fail a CI run on a skip it did not expect | Finding 2 (CI-05, CI-12) |
-| 0.2 | Move `TestBrowseAcrossFrom*` and `TestSpeedReread*` into a suite a workflow runs, at a small scale: they check bytes, not speed | Finding 1 (FS-44, FS-45, FS-48, FS-49) |
+| 0.1 | Done: a skipped scenario is skipped in the report. Left: fail a CI run on a skip it did not expect | Finding 2 (CI-05, CI-12) |
+| 0.2 | Done: `TestAcrossFrom*` and `TestAcrossReread*` run on every push, in the files suite | Finding 1 (FS-44, FS-45, FS-48, FS-49) |
 | 0.3 | Load `nfs`, `nfsv4` and `nvme-tcp` where the `shares` service and the bench run in CI, add the `disks` service to a job, and fail when a module is missing | CI-02, CI-05, CI-06 |
 | 0.4 | At the end of every suite, search the kept logs (tritond, cloudsim, the CSI driver) for every secret in `bench.json` | SEC-65, OBS-26, K8S-22 |
 | 0.5 | Parse the saved `tritond-metrics.txt` and check a few families against the run | OBS-02 |
@@ -276,7 +275,7 @@ fifteen, where only a browser can find the bug
 | Suite | New | Suggested cadence |
 | --- | --- | --- |
 | smoke | 167 new, 17 to extend | Every push. It will need splitting to stay a few minutes: by area, run side by side |
-| `files` (new: `TestFiles…`, `TestAcross…`) | 88 | Every push: small files, correctness only. Takes over `TestBrowseAcrossFrom*` |
+| `files` (new: `TestFiles…`, `TestAcross…`) | 88 | Every push: small files, correctness only. Beside `TestAcrossFrom*` and `TestAcrossReread*`, there now |
 | `shares` (new: `TestShares…`) | 50 | Every push or weekly |
 | losses, pool, recovery, k8s | 62, 30, 84, 12 | Weekly, or before a release (Stage 0.6) |
 | `oidc`, `upgrade`, `clock`, `soak` (new) | 14, 1, 1, 3 | `upgrade` before every release; the others weekly; `soak` by hand |
@@ -286,12 +285,9 @@ fifteen, where only a browser can find the bug
 ## Found on the way
 
 Things in the product, the bench or the documents that reading turned up.
-The first five were checked by hand; the rest are as the study reported them
+The first three were checked by hand; the rest are as the study reported them
 and deserve a look.
 
-- A skipped bench scenario is reported as passed (finding 2).
-- The speed suite, and with it the cross-protocol checks, runs in no
-  workflow (finding 1).
 - The web app asks `/api/state` once, on load (`web/src/App.tsx`). Nothing
   handles a 401, or a 503 `node_locked`, that arrives later: a session that
   ends, or a node that locks, under an open page shows errors until a reload

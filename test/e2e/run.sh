@@ -5,6 +5,9 @@
 #
 #   ./run.sh [smoke]                  TritonDrive from this checkout, its
 #                                     shares through every client (the default)
+#   ./run.sh files                    files over several protocols at once:
+#                                     written or changed over one, read right
+#                                     over the others
 #   ./run.sh speed                    how fast: large and small files through
 #                                     every client, cold and warm, under
 #                                     cloud profiles; fio; browsing; many
@@ -43,6 +46,10 @@ export MSYS_NO_PATHCONV=1 # Git Bash on Windows: leave container paths alone
 suite=${1:-smoke}
 case $suite in
 smoke) pattern=${E2E_PATTERN:-Smoke} ;;
+files)
+	pattern=${E2E_PATTERN:-'^Test(Across|Files)'}
+	E2E_TOPOLOGY=${E2E_TOPOLOGY:-smoke}
+	;;
 speed) pattern=${E2E_PATTERN:-'^Test(Speed|Browse)'} ;;
 pool) pattern=${E2E_PATTERN:-'^TestPool'} ;;
 losses) pattern=${E2E_PATTERN:-'^TestLoss'} ;;
@@ -53,7 +60,7 @@ k8s)
 	;;
 conformance) ;;
 *)
-	echo "run.sh: unknown suite $suite (smoke, speed, pool, losses, recovery, k8s, conformance)" >&2
+	echo "run.sh: unknown suite $suite (smoke, files, speed, pool, losses, recovery, k8s, conformance)" >&2
 	exit 2
 	;;
 esac
@@ -82,7 +89,7 @@ $dc $profiles down --remove-orphans >/dev/null 2>&1 || true
 for v in data disks cloud certs; do docker volume rm -f "tritondrive-e2e_$v" >/dev/null; done
 
 case $suite in
-smoke | speed | pool | losses | recovery | k8s)
+smoke | files | speed | pool | losses | recovery | k8s)
 	if [ "$suite" = k8s ]; then $dc --profile k8s build csi; fi
 	$dc --profile client build
 	$dc up -d --wait cloudsim tritond

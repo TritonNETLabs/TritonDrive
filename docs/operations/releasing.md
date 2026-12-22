@@ -14,8 +14,9 @@ a GitHub release. Nobody tags anything by hand.
      driver;
    - the FUSE, SMB and NFS share tests;
    - the web app's type-check, tests and build;
-   - the end-to-end bench's **smoke suite**: TritonDrive against simulated
-     clouds, used through every client (`test/e2e/README.md`);
+   - the end-to-end bench's **smoke and files suites**: TritonDrive against
+     simulated clouds, used through every client, and files used over several
+     protocols at once (`test/e2e/README.md`);
    - the two **images**, each for **linux/amd64 and linux/arm64**: the
      default one, and the one with Samba for SMB shares (ADR-0020), whose
      tags end in `-smb`. Each is started and smoke-tested: `/healthz`, the
