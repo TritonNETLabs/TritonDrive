@@ -63,6 +63,7 @@ type dir struct {
 	shares   map[string]map[string]bool
 	groups   []adapter.SMBGroup
 	uncached map[string]bool
+	added    map[string]adapter.Grant // shares beside media, by name
 	vol      *vfs.Volume
 	changeCh chan struct{}
 }
@@ -105,6 +106,12 @@ func (d *dir) SMBUser(ctx context.Context, uid int64) (string, error) {
 func (d *dir) ShareGrant(ctx context.Context, share string) (adapter.Grant, error) {
 	if share == "media" {
 		return adapter.Grant{ID: 1, Share: "media", Volume: d.vol, Root: "/media"}, nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if g, ok := d.added[share]; ok {
+		g.Writable = false
+		return g, nil
 	}
 	return adapter.Grant{}, adapter.ErrDenied
 }
@@ -425,6 +432,64 @@ func TestSMBWriteGivenWhileConnected(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 }
+
+// TestSMBShareMadeWhileConnected: a share made while a client is connected
+// opens on the connection it has, which stays.
+func TestSMBShareMadeWhileConnected(t *testing.T) {
+	e := newEnv(t)
+	e.vol.MkdirAll(ctx, "later", 0o755)
+	e.vol.WriteFile(ctx, "later/new.txt", []byte("made later"), 0o644)
+	cmd := exec.Command("smbclient", "//127.0.0.1/media", "-p", fmt.Sprint(e.port), "-U", "alice%"+e.pw["alice"], "-m", "SMB3", "--client-protection=encrypt")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var out strings.Builder
+	cmd.Stdout = writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.Write(p)
+	})
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		in.Close()
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	// asks sends a command until the client's output has what it should.
+	asks := func(what, command, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			fmt.Fprintln(in, command)
+			mu.Lock()
+			got := out.String()
+			mu.Unlock()
+			if strings.Contains(got, want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not after 20 s:\n%s", what, got[max(0, len(got)-1000):])
+			}
+		}
+	}
+	asks("connected to media", "ls", "hello.txt")
+	e.dir.change(func() {
+		later := adapter.Grant{ID: 2, Share: "later", Volume: e.vol, Root: "/later", Writable: true}
+		e.dir.added = map[string]adapter.Grant{"later": later}
+		e.dir.grants["alice"] = append([]adapter.Grant{later}, e.dir.grants["alice"]...)
+		e.dir.shares = map[string]map[string]bool{"media": {"alice": true, "bob": false}, "later": {"alice": true}}
+	})
+	asks("the new share opened", "tcon later", "tcon to later successful")
+	asks("the new share listed", "ls", "new.txt")
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
 // live starts a client session that runs for a while, and returns once
 // Samba lists it.

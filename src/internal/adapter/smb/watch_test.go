@@ -36,7 +36,7 @@ func TestChangeWhileUpdating(t *testing.T) {
 		shares:   map[string]map[string]bool{"media": {"alice": true}},
 		changeCh: make(chan struct{}),
 	}
-	s := &Server{cfg: Config{Directory: d, Logger: testLogger(t), Port: 445, Smbstatus: at("smbstatus"), Passwd: at("passwd"), Group: at("group")},
+	s := &Server{cfg: Config{Directory: d, Logger: testLogger(t), Port: 445, Smbstatus: at("smbstatus"), Smbcontrol: "true", Passwd: at("passwd"), Group: at("group")},
 		paths: paths{dir: tmp}, mount: &fuse.Mount{}, smbd: &daemon{}, start: time.Now(), hashes: map[string]samba{}, done: make(chan struct{})}
 	for _, p := range []string{s.paths.conf(), s.paths.passdb(), s.paths.usermap()} {
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

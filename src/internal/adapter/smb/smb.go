@@ -65,8 +65,9 @@ type Config struct {
 	// Port is where Samba listens; default 445, the only port Windows
 	// clients use.
 	Port int
-	// Smbd and Smbstatus are Samba's programs; default found on PATH.
-	Smbd, Smbstatus string
+	// Smbd, Smbstatus and Smbcontrol are Samba's programs; default found
+	// on PATH.
+	Smbd, Smbstatus, Smbcontrol string
 	// Dcerpcd is Samba's samba-dcerpcd, which runs its RPC servers; they
 	// are found beside it. Default /usr/libexec/samba/samba-dcerpcd,
 	// where Debian keeps it.
@@ -129,11 +130,14 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if cfg.Smbstatus == "" {
 		cfg.Smbstatus = "smbstatus"
 	}
+	if cfg.Smbcontrol == "" {
+		cfg.Smbcontrol = "smbcontrol"
+	}
 	if cfg.Dcerpcd == "" {
 		cfg.Dcerpcd = "/usr/libexec/samba/samba-dcerpcd"
 	}
 	var err error
-	for _, prog := range []*string{&cfg.Smbd, &cfg.Smbstatus, &cfg.Dcerpcd} {
+	for _, prog := range []*string{&cfg.Smbd, &cfg.Smbstatus, &cfg.Smbcontrol, &cfg.Dcerpcd} {
 		if *prog, err = exec.LookPath(*prog); err != nil {
 			return nil, fmt.Errorf("smb: Samba is not installed: %w", err)
 		}
@@ -240,12 +244,26 @@ func (s *Server) watch(changed <-chan struct{}) {
 		// smbd only: samba-dcerpcd stops on SIGHUP, and the share list it
 		// gives keeps up without one (TestSMBShareListAndNames).
 		if reload {
-			s.smbd.signal(syscall.SIGHUP)
+			s.reload(s.ctx)
 		}
 		// After the reload, so their clients come back to it.
 		if len(writers) > 0 {
 			s.endSessions(s.ctx, writers, "given write access")
 		}
+	}
+}
+
+// reload has smbd read its configuration again. SIGHUP reaches only the
+// smbd that listens, which new connections start from: the one that serves
+// each client already connected is told with smbcontrol, or a share made
+// since they connected wouldn't open for them (TestSMBShareMadeWhileConnected).
+func (s *Server) reload(ctx context.Context) {
+	s.smbd.signal(syscall.SIGHUP)
+	limited, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(limited, s.cfg.Smbcontrol, "-s", s.paths.conf(), "smbd", "reload-config").CombinedOutput()
+	if err != nil && ctx.Err() == nil {
+		s.cfg.Logger.Warn("SMB: telling connected clients' Samba of the change failed", "err", err, "output", string(bytes.TrimSpace(out)))
 	}
 }
 

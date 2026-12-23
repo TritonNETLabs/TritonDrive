@@ -593,9 +593,15 @@ func (b *Bench) mounted(t *testing.T, protocol, name string, mount func(ctx cont
 }
 
 // SMBKernel is Linux's SMB client: mount -t cifs, SMB 3.1.1, encrypted.
-func (b *Bench) SMBKernel(t *testing.T) Client {
+func (b *Bench) SMBKernel(t *testing.T) Client { return b.smbKernel(t, "kernel") }
+
+// SMBKernelAs is SMBKernel with a mount of its own beside SMBKernel's,
+// named after what it is for.
+func (b *Bench) SMBKernelAs(t *testing.T, what string) Client { return b.smbKernel(t, "kernel-"+what) }
+
+func (b *Bench) smbKernel(t *testing.T, name string) Client {
 	creds := private(t, "smb-credentials", fmt.Sprintf("username=%s\npassword=%s\n", b.Creds.User, b.Creds.SMBPassword))
-	return b.mounted(t, "smb", "kernel", func(ctx context.Context, dir string) error {
+	return b.mounted(t, "smb", name, func(ctx context.Context, dir string) error {
 		_, err := b.Run(ctx, nil, "mount", "-t", "cifs", "//"+b.Host+"/"+b.Creds.Share, dir,
 			"-o", "credentials="+creds+",vers=3.1.1,seal,uid=0,gid=0,file_mode=0644,dir_mode=0755")
 		return err

@@ -75,7 +75,9 @@ explicit:
 - **`adapter/fuse`** mounts the shares (go-fuse, as root, `allow_other`):
   one directory per share. **`adapter/smb`** writes Samba's configuration,
   runs smbd (`--foreground`), restarts it if it stops, and reloads it when
-  users, shares or SMB passwords change (`adapter.SMBDirectory.Changed`).
+  users, shares or SMB passwords change (`adapter.SMBDirectory.Changed`):
+  with SIGHUP for new connections, and `smbcontrol` for the smbd of each
+  client already connected, so new shares open for them too (2026-12-23).
 - **Samba acts as each user's own Unix account**, `td-<name>` (the prefix
   keeps a TritonDrive user called `root` from ever being the system's), with
   a user id given once and never again (`smb_uid`, `smb.last-uid`). The
