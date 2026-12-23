@@ -182,6 +182,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 	if s.mount, err = fuse.New(mountDir, fuse.Config{Users: cfg.Directory, Observe: cfg.Observe, Logger: cfg.Logger, Changes: cfg.Changes}); err != nil {
 		return nil, err
 	}
+	changed := cfg.Directory.Changed() // before sync reads the directory: see watch
 	if _, _, err := s.sync(ctx); err != nil {
 		s.mount.Close()
 		return nil, err
@@ -192,7 +193,7 @@ func Start(ctx context.Context, cfg Config) (*Server, error) {
 		s.mount.Close()
 		return nil, err
 	}
-	go s.watch()
+	go s.watch(changed)
 	cfg.Logger.Info("SMB: Samba serving the shares", "port", cfg.Port, "mount", mountDir)
 	return s, nil
 }
@@ -216,18 +217,21 @@ func unmountStale(dir string) {
 // ---- Keeping Samba in step ----------------------------------------------------------
 
 // watch rewrites Samba's files at every change, and every minute anyway.
-func (s *Server) watch() {
+// changed was taken before the files were last written, and is taken again
+// before each time: a change made while they are written, or while sessions
+// are ended, then has them written once more, not missed until the next.
+func (s *Server) watch(changed <-chan struct{}) {
 	defer close(s.done)
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
-		changed := s.cfg.Directory.Changed()
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-changed:
 		case <-t.C:
 		}
+		changed = s.cfg.Directory.Changed()
 		reload, writers, err := s.sync(s.ctx)
 		if err != nil {
 			s.cfg.Logger.Warn("SMB: updating Samba's configuration failed", "err", err)
